@@ -1,0 +1,37 @@
+{
+  "full_name": "Your Name",
+  "first_name": "Your",
+  "last_name": "Name",
+  "email": "you@example.com",
+  "phone": "+1-555-0100",
+  "location": "Bengaluru, India",
+  "linkedin": "https://www.linkedin.com/in/your-handle",
+  "github": "https://github.com/your-handle",
+  "current_company": "Your Current Company",
+  "current_title": "Senior Software Engineer",
+  "years_experience": "4",
+  "notice_period_days": "30",
+  "current_ctc_lpa": "",
+  "expected_ctc_lpa": "",
+  "work_authorization_india": "Yes",
+  "requires_sponsorship_india": "No",
+  "requires_sponsorship_global": "Yes",
+  "resume_default": "path/to/your-resume.pdf",
+  "resume_data": "path/to/your-data-resume.pdf",
+  "paths": {
+    "master_xlsx": "",
+    "tracker_xlsx": "",
+    "linkedin_xlsx": ""
+  },
+  "preferences": {
+    "include_keywords": [],
+    "exclude_keywords": [],
+    "strong_skills": [],
+    "allow_us_only": false
+  },
+  "safety": {
+    "max_daily_auto_apply": 15,
+    "skip_if_tracker_status_in": ["Applied", "Interviewing", "Offer"],
+    "referral_first_for_tier1_with_conns": true
+  }
+}
