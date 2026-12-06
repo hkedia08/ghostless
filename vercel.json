@@ -1,9 +1,9 @@
 {
-  "version": 2,
-  "rewrites": [
-    {
-      "source": "/(.*)",
-      "destination": "/api/index.py"
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "fastapi",
+  "functions": {
+    "api/index.py": {
+      "excludeFiles": "{tests/**,.github/**,feeds/**}"
     }
-  ]
+  }
 }
