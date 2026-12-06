@@ -39,7 +39,11 @@ def utc_now() -> str:
 def get_conn() -> sqlite3.Connection:
     db_file = active_db_path()
     db_file.parent.mkdir(parents=True, exist_ok=True)
-    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    if os.environ.get("JOBOS_DEMO") != "1":
+        try:
+            REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
     conn = sqlite3.connect(str(db_file), timeout=10.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL;")
