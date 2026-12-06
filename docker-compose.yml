@@ -1,0 +1,10 @@
+services:
+  jobos:
+    build: .
+    ports:
+      - "8765:8765"
+    volumes:
+      - ./state:/app/state
+      - ./reports:/app/reports
+      - ./jobos/profile.json:/app/jobos/profile.json:ro
+    restart: unless-stopped

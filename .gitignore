@@ -1,0 +1,19 @@
+# Personal profile, local state, databases, and spreadsheets (never commit)
+jobos/profile.json
+state/
+reports/
+*.db
+*.db-wal
+*.db-shm
+*.xlsx
+.env
+
+# Python / OS artifacts
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.log
+.DS_Store
+Thumbs.db

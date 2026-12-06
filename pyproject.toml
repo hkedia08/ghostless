@@ -1,0 +1,54 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ghostless"
+version = "0.1.0"
+description = "Zero ghost jobs — direct ATS job radar, original first_published freshness filter, referral matcher, and safe autofill"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Harsh Kedia", email = "harshkedia600@gmail.com" }]
+keywords = ["ghost-jobs", "jobs", "ats", "greenhouse", "ashby", "lever", "career", "fastapi", "sqlite"]
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn>=0.32",
+    "httpx>=0.27",
+    "pydantic>=2.6",
+    "openpyxl>=3.1",
+]
+
+[project.urls]
+Repository = "https://github.com/hkedia08/ghostless"
+Issues = "https://github.com/hkedia08/ghostless/issues"
+
+[project.optional-dependencies]
+apply = ["playwright>=1.48"]
+dev = [
+    "pytest>=8",
+    "ruff>=0.6",
+]
+
+[project.scripts]
+ghostless = "jobos.cli:main"
+jobos = "jobos.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["jobos*"]
+
+[tool.setuptools.package-data]
+jobos = ["ui/*.html", "profile.example.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP"]
+ignore = ["E501", "E702"]
