@@ -1,5 +1,9 @@
 # Ghostless — Zero Ghost Jobs · Direct ATS Radar
 
+[![Live Demo](https://img.shields.io/badge/live%20demo-Azure%20Container%20Apps-0078D4.svg)](https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io)
+
+**Live Zero-PII Demo (always-warm, zero login):** [ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io](https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io) — hosted on Azure Container Apps (`minReplicas=1`, auto-scaling up to `5` replicas).
+
 **Ghostless** scans **1,300+ company career APIs directly** (Greenhouse, Ashby, Lever, SmartRecruiters, Workday, Workable) — killing 30+ day ghost reposts using original `first_published` timestamps, matching your own 1st-degree referral contacts, firing real-time Slack/Discord/Telegram alerts, and safely pre-filling standard ATS forms.
 
 ## Why Ghostless?
