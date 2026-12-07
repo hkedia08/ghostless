@@ -1,6 +1,7 @@
 import os
 import sqlite3
 import json
+from contextvars import ContextVar, Token
 from pathlib import Path
 from datetime import datetime, UTC
 
@@ -9,9 +10,23 @@ STATE_DIR = ROOT_DIR / "state"
 REPORTS_DIR = ROOT_DIR / "reports"
 DB_PATH = STATE_DIR / "jobos.db"
 
+_SESSION_DB_PATH: ContextVar[Path | None] = ContextVar("_SESSION_DB_PATH", default=None)
+
+
+def set_session_db_path(path: Path | None) -> Token:
+    """Bind a per-request SQLite path (used for isolated multi-visitor demo sandboxes)."""
+    return _SESSION_DB_PATH.set(path)
+
+
+def reset_session_db_path(token: Token) -> None:
+    _SESSION_DB_PATH.reset(token)
+
 
 def active_db_path() -> Path:
-    """Resolve active SQLite path (honors JOBOS_DB_PATH for demo mode & isolated tests)."""
+    """Resolve active SQLite path (honors per-session sandbox, JOBOS_DB_PATH, or default)."""
+    session_path = _SESSION_DB_PATH.get()
+    if session_path is not None:
+        return session_path
     env_path = os.environ.get("JOBOS_DB_PATH", "").strip()
     return Path(env_path) if env_path else DB_PATH
 
