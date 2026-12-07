@@ -142,3 +142,38 @@ def test_webhook_alerts_ssrf_guard_and_formatting() -> None:
     )
     assert res is not None and res.sent is True
     assert "Ghostless" in sent_payloads[0]["content"] and "Stripe" in sent_payloads[0]["content"]
+
+def test_public_demo_session_isolation_autofill_and_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("JOBOS_DEMO", "1")
+    monkeypatch.setenv("JOBOS_DISABLE_SCHEDULER", "1")
+    monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "base.db"))
+    monkeypatch.setenv("JOBOS_DEMO_SESSIONS_DIR", str(tmp_path / "sessions"))
+
+    with TestClient(app) as visitor_a, TestClient(app) as visitor_b:
+        jobs_a = visitor_a.get("/api/jobs?page_size=50").json()
+        jobs_b = visitor_b.get("/api/jobs?page_size=50").json()
+        assert jobs_a["total"] == 14
+        assert jobs_b["total"] == 14
+
+        first_hash = jobs_a["items"][0]["job_hash"]
+        assert visitor_a.patch(f"/api/jobs/{first_hash}/status", json={"status": "SKIPPED"}).status_code == 200
+        assert visitor_a.get("/api/jobs?page_size=50").json()["total"] == 13
+        assert visitor_b.get("/api/jobs?page_size=50").json()["total"] == 14
+
+        r_apply = visitor_a.post(f"/api/apply/{first_hash}", json={"live": False})
+        assert r_apply.status_code == 200
+        assert r_apply.json()["status"] == "DEMO_DRY_RUN"
+
+        r_scan = visitor_a.post("/api/scan")
+        assert r_scan.status_code == 200
+        assert r_scan.json()["started"] is False
+        assert r_scan.json()["demo"] is True
+
+        assert visitor_a.put("/api/preferences", json={"include_keywords": ["rust"]}).status_code == 200
+        assert visitor_a.get("/api/preferences").json()["include_keywords"] == ["rust"]
+        assert visitor_b.get("/api/preferences").json()["include_keywords"] == []
+
+        r_add = visitor_a.post("/api/companies", json={"name": "Acme Demo", "career_url": "http://127.0.0.1:1/nope"})
+        assert r_add.status_code == 200 and r_add.json()["ok"] is True
+        assert visitor_a.get("/api/stats").json()["total_companies"] == 11
+        assert visitor_b.get("/api/stats").json()["total_companies"] == 10
