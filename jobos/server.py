@@ -3,11 +3,26 @@ import csv
 import io
 import json
 import os
+import re
+import shutil
+import tempfile
+import threading
+import uuid
 from contextlib import asynccontextmanager
+from pathlib import Path
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel, Field
-from .db import init_db, get_conn, get_stats, utc_now, ROOT_DIR
+from .db import (
+    init_db,
+    get_conn,
+    get_stats,
+    utc_now,
+    ROOT_DIR,
+    active_db_path,
+    set_session_db_path,
+    reset_session_db_path,
+)
 from .bootstrap import sync_master_and_existing_feeds, norm_name, detect_ats_from_url, probe_company, run_ats_discovery
 from .scanner import run_full_scan, fetch_feed, score_job, make_job_hash
 from .applier import append_to_job_tracker, fill_ats_form, load_profile
@@ -15,11 +30,81 @@ from .applier import append_to_job_tracker, fill_ats_form, load_profile
 UI_PATH = ROOT_DIR / "jobos" / "ui" / "index.html"
 SCAN_STATE = {"running": False, "last_result": None, "error": None}
 
+_DEMO_COOKIE = "ghostless_demo_sid"
+_DEMO_SID_RE = re.compile(r"^[0-9a-f]{32}$")
+_DEMO_MAX_SESSIONS = 128
+_DEMO_LOCK = threading.Lock()
+
+
+def _is_demo() -> bool:
+    return os.environ.get("JOBOS_DEMO") == "1"
+
+
+def _demo_sessions_dir() -> Path:
+    base = os.environ.get("JOBOS_DEMO_SESSIONS_DIR", "").strip()
+    return Path(base) if base else (Path(tempfile.gettempdir()) / "ghostless_demo_sessions")
+
+
+def _ensure_demo_template() -> Path:
+    sdir = _demo_sessions_dir()
+    sdir.mkdir(parents=True, exist_ok=True)
+    tmpl = sdir / "_template.db"
+    if tmpl.exists() and tmpl.stat().st_size > 0:
+        return tmpl
+    with _DEMO_LOCK:
+        if tmpl.exists() and tmpl.stat().st_size > 0:
+            return tmpl
+        staging = sdir / f"_template_build_{uuid.uuid4().hex[:8]}.db"
+        tok = set_session_db_path(staging)
+        try:
+            from .demo_seed import seed_demo_db
+            seed_demo_db()
+            conn = get_conn()
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            conn.execute("PRAGMA journal_mode=DELETE;")
+            conn.close()
+        finally:
+            reset_session_db_path(tok)
+        staging.replace(tmpl)
+        for ext in ("-wal", "-shm"):
+            p = Path(str(staging) + ext)
+            if p.exists():
+                p.unlink(missing_ok=True)
+    return tmpl
+
+
+def _resolve_demo_session(cookie_sid: str | None) -> tuple[str, Path, bool]:
+    sdir = _demo_sessions_dir()
+    tmpl = _ensure_demo_template()
+    is_new = not (cookie_sid and _DEMO_SID_RE.match(cookie_sid))
+    sid = cookie_sid if not is_new else uuid.uuid4().hex
+    db_file = sdir / f"{sid}.db"
+    if not db_file.exists():
+        with _DEMO_LOCK:
+            if not db_file.exists():
+                shutil.copy2(tmpl, db_file)
+                existing = sorted(
+                    (p for p in sdir.glob("*.db") if not p.name.startswith("_template")),
+                    key=lambda p: p.stat().st_mtime,
+                )
+                while len(existing) > _DEMO_MAX_SESSIONS:
+                    old = existing.pop(0)
+                    for suffix in ("", "-wal", "-shm"):
+                        Path(str(old) + suffix).unlink(missing_ok=True)
+                    old.with_suffix(".prefs.json").unlink(missing_ok=True)
+    else:
+        try:
+            db_file.touch()
+        except OSError:
+            pass
+    return sid, db_file, is_new
+
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     init_db()
-    if os.environ.get("JOBOS_DEMO") == "1":
+    if _is_demo():
+        _ensure_demo_template()
         from .demo_seed import seed_demo_db
         conn = get_conn()
         has_jobs = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
@@ -45,7 +130,27 @@ app = FastAPI(title="JobOS API", version="2.0.0", lifespan=_lifespan)
 
 @app.middleware("http")
 async def _security_headers(request: Request, call_next):
-    response = await call_next(request)
+    tok = None
+    new_sid = None
+    if _is_demo() and request.url.path != "/healthz":
+        sid, db_file, is_new = _resolve_demo_session(request.cookies.get(_DEMO_COOKIE))
+        tok = set_session_db_path(db_file)
+        if is_new:
+            new_sid = sid
+    try:
+        response = await call_next(request)
+    finally:
+        if tok is not None:
+            reset_session_db_path(tok)
+    if new_sid is not None:
+        response.set_cookie(
+            _DEMO_COOKIE,
+            new_sid,
+            httponly=True,
+            samesite="lax",
+            path="/",
+            max_age=86400 * 7,
+        )
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "no-referrer")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
@@ -140,9 +245,15 @@ def api_export_csv(status: str = "NEW", min_score: int = 60, limit: int = Query(
     )
 
 
+def _prefs_file() -> Path:
+    if _is_demo():
+        return active_db_path().with_suffix(".prefs.json")
+    return ROOT_DIR / "jobos" / "profile.json"
+
+
 @app.get("/api/preferences")
 def api_get_preferences():
-    p = ROOT_DIR / "jobos" / "profile.json"
+    p = _prefs_file()
     if not p.exists():
         return {"include_keywords": [], "exclude_keywords": [], "strong_skills": [], "allow_us_only": False}
     data = json.loads(p.read_text(encoding="utf-8"))
@@ -157,7 +268,8 @@ def api_get_preferences():
 
 @app.put("/api/preferences")
 def api_update_preferences(body: PreferencesUpdate):
-    p = ROOT_DIR / "jobos" / "profile.json"
+    p = _prefs_file()
+    p.parent.mkdir(parents=True, exist_ok=True)
     data = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
     data["preferences"] = {
         "include_keywords": [w.strip() for w in body.include_keywords if w.strip()],
@@ -407,8 +519,8 @@ async def api_add_company(req: AddCompanyRequest):
     ats_type, cfg = detect_ats_from_url(url)
     cfgs = [cfg] if cfg else []
 
-    # Auto-probe ATS if not already detected from URL
-    if ats_type == "portal_only":
+    # Auto-probe ATS if not already detected from URL (disabled in public demo to avoid outbound SSRF)
+    if ats_type == "portal_only" and not _is_demo():
         sem = asyncio.Semaphore(5)
         async with httpx.AsyncClient(headers={"User-Agent": "Mozilla/5.0 Chrome/131.0"}, follow_redirects=True) as client:
             res = await probe_company(client, sem, {"name": name, "career_url": url})
@@ -427,9 +539,9 @@ async def api_add_company(req: AddCompanyRequest):
           url or f"https://www.google.com/search?q={name}+careers", ats_type, json.dumps(cfgs), now))
     conn.commit()
 
-    # Instant live scan of the new company if ATS API detected
+    # Instant live scan of the new company if ATS API detected (disabled in public demo)
     jobs_added = 0
-    if ats_type != "portal_only" and cfgs:
+    if ats_type != "portal_only" and cfgs and not _is_demo():
         comp_row = dict(cur.execute("SELECT * FROM companies WHERE name = ?", (name,)).fetchone())
         async with httpx.AsyncClient(headers={"User-Agent": "Mozilla/5.0 Chrome/131.0"}, follow_redirects=True) as client:
             _, _, raw_jobs, ok = await fetch_feed(client, {}, asyncio.Semaphore(4), comp_row, cfgs[0])
@@ -468,6 +580,12 @@ async def _bg_scan():
 
 @app.post("/api/scan")
 async def api_trigger_scan():
+    if _is_demo():
+        return {
+            "started": False,
+            "demo": True,
+            "message": "Public demo uses zero-PII synthetic ATS data (10 companies, 14 roles). Run `ghostless scan` locally for 1,300+ live career APIs.",
+        }
     if SCAN_STATE["running"]:
         return {"started": False, "message": "Scan already in progress"}
     asyncio.create_task(_bg_scan())
@@ -481,7 +599,6 @@ def api_scan_status():
 
 @app.post("/api/apply/{job_hash}")
 async def api_auto_apply_one(job_hash: str, req: ApplyRequest):
-    from playwright.async_api import async_playwright
     conn = get_conn()
     cur = conn.cursor()
     job = cur.execute("SELECT * FROM jobs WHERE job_hash = ?", (job_hash,)).fetchone()
@@ -491,6 +608,26 @@ async def api_auto_apply_one(job_hash: str, req: ApplyRequest):
     if job["ats_type"] not in ("greenhouse", "ashby", "lever"):
         conn.close()
         return {"status": "PORTAL_ONLY", "note": f"ATS '{job['ats_type']}' requires direct portal apply"}
+
+    if _is_demo():
+        conn.close()
+        return {
+            "status": "DEMO_DRY_RUN",
+            "note": (
+                f"Simulated {job['ats_type'].title()} dry-run for {job['company_name']} — {job['title']} "
+                "(name, email, resume & links pre-filled; submit disabled in public demo). "
+                "Run `ghostless serve` locally with Playwright for live autofill."
+            ),
+        }
+
+    try:
+        from playwright.async_api import async_playwright
+    except ImportError:
+        conn.close()
+        return {
+            "status": "PLAYWRIGHT_MISSING",
+            "note": "Playwright is not installed in this environment. Run `pip install playwright && playwright install chromium` locally.",
+        }
 
     profile = load_profile()
     async with async_playwright() as p:
