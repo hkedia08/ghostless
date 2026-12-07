@@ -792,13 +792,20 @@ async function submitAddCompany() {
 async function triggerScan() {
   const btn = document.getElementById('scanBtn');
   btn.disabled = true; document.getElementById('scanTxt').textContent = 'Scanning...';
-  await fetch('/api/scan', {method:'POST'});
-  toast('Scanning 461 live ATS APIs...');
+  const res = await (await fetch('/api/scan', {method:'POST'})).json();
+  if (res.demo || !res.started) {
+    btn.disabled = false; document.getElementById('scanTxt').textContent = 'Scan Now';
+    toast(res.message || 'Scan not started');
+    return;
+  }
+  toast('Scanning live ATS APIs...');
   const poll = setInterval(async () => {
     const st = await (await fetch('/api/scan/status')).json();
     if (!st.running) {
-      clearInterval(poll); await loadStats(); await renderMain();
-      toast(st.error ? `Scan error: ${st.error}` : `Scan complete · ${st.last_result?.new_jobs ?? 0} new roles in ${st.last_result?.seconds}s`);
+      clearInterval(poll);
+      btn.disabled = false; document.getElementById('scanTxt').textContent = 'Scan Now';
+      await loadStats(); await renderMain();
+      toast(st.error ? `Scan error: ${st.error}` : `Scan complete · ${st.last_result?.new_jobs ?? 0} new roles in ${st.last_result?.seconds ?? 0}s`);
     }
   }, 2500);
 }
