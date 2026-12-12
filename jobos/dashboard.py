@@ -8,32 +8,41 @@ def generate_dashboard() -> Path:
     conn = get_conn()
     stats = get_stats()
 
-    hot_jobs = [dict(r) for r in conn.execute("""
+    hot_jobs = [
+        dict(r)
+        for r in conn.execute("""
         SELECT j.*, c.conns, c.recs, c.top_contacts, c.first_li_url, c.tracker_status, c.comp_band
         FROM jobs j
         JOIN companies c ON c.name = j.company_name
         WHERE j.fit_score >= 65 AND j.status = 'NEW'
         ORDER BY j.is_new_this_run DESC, j.fit_score DESC, c.recs DESC, c.conns DESC
         LIMIT 300
-    """).fetchall()]
+    """).fetchall()
+    ]
 
-    referral_jobs = [dict(r) for r in conn.execute("""
+    referral_jobs = [
+        dict(r)
+        for r in conn.execute("""
         SELECT j.*, c.conns, c.recs, c.top_contacts, c.first_li_url, c.tracker_status, c.comp_band
         FROM jobs j
         JOIN companies c ON c.name = j.company_name
         WHERE j.apply_lane = 'REFERRAL_FIRST' AND j.status = 'NEW'
         ORDER BY j.fit_score DESC, c.recs DESC, c.conns DESC
         LIMIT 150
-    """).fetchall()]
+    """).fetchall()
+    ]
 
-    auto_jobs = [dict(r) for r in conn.execute("""
+    auto_jobs = [
+        dict(r)
+        for r in conn.execute("""
         SELECT j.*, c.conns, c.recs, c.top_contacts, c.first_li_url, c.tracker_status, c.comp_band
         FROM jobs j
         JOIN companies c ON c.name = j.company_name
         WHERE j.apply_lane = 'AUTO_FORM' AND j.status = 'NEW' AND j.fit_score >= 65
         ORDER BY j.fit_score DESC, j.first_seen_at DESC
         LIMIT 150
-    """).fetchall()]
+    """).fetchall()
+    ]
 
     last_run = conn.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 1").fetchone()
     conn.close()
@@ -43,7 +52,11 @@ def generate_dashboard() -> Path:
         for r in rows:
             badge_new = '<span class="pill new">NEW</span>' if r.get("is_new_this_run") else ""
             tier_short = r["tier"].split(" - ")[0]
-            lane_cls = "lane-ref" if r["apply_lane"] == "REFERRAL_FIRST" else ("lane-auto" if r["apply_lane"] == "AUTO_FORM" else "lane-portal")
+            lane_cls = (
+                "lane-ref"
+                if r["apply_lane"] == "REFERRAL_FIRST"
+                else ("lane-auto" if r["apply_lane"] == "AUTO_FORM" else "lane-portal")
+            )
             ref_html = ""
             if r.get("conns", 0) > 0:
                 li = r.get("first_li_url") or ""
@@ -51,23 +64,27 @@ def generate_dashboard() -> Path:
                 if li.startswith("http"):
                     ref_html = f'<a href="{html.escape(li)}" target="_blank" class="ref-link">{r["conns"]} conns ({r["recs"]} rec) — {contacts}</a>'
                 else:
-                    ref_html = f'{r["conns"]} conns ({r["recs"]} rec)'
+                    ref_html = f"{r['conns']} conns ({r['recs']} rec)"
             else:
                 ref_html = '<span class="muted">—</span>'
 
             out.append(f"""
-            <tr data-tier="{html.escape(tier_short)}" data-lane="{html.escape(r['apply_lane'])}" data-text="{html.escape((r['company_name'] + ' ' + r['title'] + ' ' + r['location']).lower())}">
-              <td><span class="score s-{r['fit_label'].lower()}">{r['fit_score']}</span> {badge_new}</td>
-              <td><strong>{html.escape(r['company_name'])}</strong><br><span class="muted">{html.escape(tier_short)} · {html.escape(r.get('comp_band') or '')}</span></td>
-              <td><a href="{html.escape(r['url'])}" target="_blank" class="job-link">{html.escape(r['title'])}</a><br><span class="muted">{html.escape(r['location'] or 'Global')} · {html.escape(r['ats_type'] or '')}</span></td>
-              <td><span class="pill {lane_cls}">{html.escape(r['apply_lane'])}</span></td>
+            <tr data-tier="{html.escape(tier_short)}" data-lane="{html.escape(r["apply_lane"])}" data-text="{html.escape((r["company_name"] + " " + r["title"] + " " + r["location"]).lower())}">
+              <td><span class="score s-{r["fit_label"].lower()}">{r["fit_score"]}</span> {badge_new}</td>
+              <td><strong>{html.escape(r["company_name"])}</strong><br><span class="muted">{html.escape(tier_short)} · {html.escape(r.get("comp_band") or "")}</span></td>
+              <td><a href="{html.escape(r["url"])}" target="_blank" class="job-link">{html.escape(r["title"])}</a><br><span class="muted">{html.escape(r["location"] or "Global")} · {html.escape(r["ats_type"] or "")}</span></td>
+              <td><span class="pill {lane_cls}">{html.escape(r["apply_lane"])}</span></td>
               <td>{ref_html}</td>
-              <td><span class="muted">{html.escape(r.get('tracker_status') or 'Not Applied')}</span></td>
+              <td><span class="muted">{html.escape(r.get("tracker_status") or "Not Applied")}</span></td>
             </tr>""")
         return "\n".join(out)
 
     ats_pills = " ".join(f'<span class="ats-chip">{k}: <b>{v}</b></span>' for k, v in stats["ats_breakdown"].items())
-    run_info = f"Last scan: {last_run['finished_at']} ({last_run['duration_sec']}s · {last_run['feeds_ok']}/{last_run['feeds_ok']+last_run['feeds_err']} feeds OK)" if last_run else "Not scanned yet"
+    run_info = (
+        f"Last scan: {last_run['finished_at']} ({last_run['duration_sec']}s · {last_run['feeds_ok']}/{last_run['feeds_ok'] + last_run['feeds_err']} feeds OK)"
+        if last_run
+        else "Not scanned yet"
+    )
 
     page = f"""<!doctype html>
 <html lang="en">
@@ -110,14 +127,14 @@ def generate_dashboard() -> Path:
 </head>
 <body>
   <h1>JobOS — Worldwide Company ATS Command Center</h1>
-  <div class="sub">{html.escape(run_info)} · Generated {datetime.now().strftime('%Y-%m-%d %H:%M IST')}</div>
+  <div class="sub">{html.escape(run_info)} · Generated {datetime.now().strftime("%Y-%m-%d %H:%M IST")}</div>
 
   <div class="kpis">
-    <div class="kpi"><div class="val">{stats['total_companies']}</div><div class="lbl">Pure Target Companies</div></div>
-    <div class="kpi"><div class="val">{stats['api_companies']}</div><div class="lbl">Live Auto-API Companies</div></div>
-    <div class="kpi"><div class="val">{stats['total_jobs']}</div><div class="lbl">Matched SDE-2/Sr Jobs</div></div>
-    <div class="kpi"><div class="val">{stats['new_jobs']}</div><div class="lbl">Brand-New This Run</div></div>
-    <div class="kpi"><div class="val">{stats['hot_jobs']}</div><div class="lbl">HOT Queue (Score ≥70)</div></div>
+    <div class="kpi"><div class="val">{stats["total_companies"]}</div><div class="lbl">Pure Target Companies</div></div>
+    <div class="kpi"><div class="val">{stats["api_companies"]}</div><div class="lbl">Live Auto-API Companies</div></div>
+    <div class="kpi"><div class="val">{stats["total_jobs"]}</div><div class="lbl">Matched SDE-2/Sr Jobs</div></div>
+    <div class="kpi"><div class="val">{stats["new_jobs"]}</div><div class="lbl">Brand-New This Run</div></div>
+    <div class="kpi"><div class="val">{stats["hot_jobs"]}</div><div class="lbl">HOT Queue (Score ≥70)</div></div>
     <div class="kpi"><div class="val">{len(auto_jobs)}</div><div class="lbl">Auto-Apply Ready (Lane A)</div></div>
   </div>
 

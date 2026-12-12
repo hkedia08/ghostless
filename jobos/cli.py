@@ -15,10 +15,14 @@ from .doctor import init_profile, run_doctor
 
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
-    parser = argparse.ArgumentParser(prog="jobos", description="JobOS — Unified Company ATS Discovery, Scanner & Safe Auto-Apply Engine")
+    parser = argparse.ArgumentParser(
+        prog="jobos", description="JobOS — Unified Company ATS Discovery, Scanner & Safe Auto-Apply Engine"
+    )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_disc = sub.add_parser("discover", help="Sync Master Excel + 337 feeds and auto-fingerprint ATS APIs for all 1,310 companies")
+    p_disc = sub.add_parser(
+        "discover", help="Sync Master Excel + 337 feeds and auto-fingerprint ATS APIs for all 1,310 companies"
+    )
     p_disc.add_argument("--tiers", nargs="*", default=None, help="Optional tier prefixes e.g. 'Tier 1' 'Tier 2'")
     p_disc.add_argument("--concurrency", type=int, default=45)
 
@@ -89,6 +93,7 @@ def main():
 
     if args.cmd == "demo":
         import uvicorn
+
         demo_db = os.path.join(tempfile.gettempdir(), "jobos_synthetic_demo.db")
         if os.path.exists(demo_db):
             os.remove(demo_db)
@@ -101,6 +106,7 @@ def main():
 
     if args.cmd == "live":
         import uvicorn
+
         os.environ["JOBOS_LIVE_INDEX"] = "1"
         os.environ.setdefault("JOBOS_DB_PATH", os.path.join(tempfile.gettempdir(), "ghostless_live.db"))
         print(f"[Ghostless Live Public Index] http://{args.host}:{args.port} (200+ verified ATS boards, zero PII)")
@@ -109,6 +115,7 @@ def main():
 
     if args.cmd == "mcp":
         from .mcp_server import main as mcp_main
+
         mcp_main()
         return
 
@@ -120,6 +127,7 @@ def main():
 
     if args.cmd == "serve":
         import uvicorn
+
         print(f"[JobOS Web App] http://{args.host}:{args.port}")
         uvicorn.run("jobos.server:app", host=args.host, port=args.port, log_level="warning")
         return

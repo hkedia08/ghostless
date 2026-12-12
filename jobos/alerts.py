@@ -40,7 +40,9 @@ def _build_payload(url: str, jobs: list[dict[str, Any]]) -> dict[str, Any]:
     host = (urlparse(url).hostname or "").lower()
     lines = [f"[Ghostless] {len(jobs)} fresh HOT opening(s) found directly on company ATS:"]
     for j in jobs[:8]:
-        lines.append(f"- {j.get('company_name')} — {j.get('title')} ({j.get('location')}) [{j.get('fit_score')}] {j.get('url')}")
+        lines.append(
+            f"- {j.get('company_name')} — {j.get('title')} ({j.get('location')}) [{j.get('fit_score')}] {j.get('url')}"
+        )
     text = "\n".join(lines)
 
     if "discord.com" in host or "discordapp.com" in host:
@@ -66,7 +68,9 @@ def send_hot_jobs_alert(
     """Dispatch a webhook notification for newly discovered fresh HOT jobs."""
     if not jobs:
         return None
-    raw_url = (webhook_url or os.environ.get("GHOSTLESS_WEBHOOK_URL") or os.environ.get("JOBOS_WEBHOOK_URL") or "").strip()
+    raw_url = (
+        webhook_url or os.environ.get("GHOSTLESS_WEBHOOK_URL") or os.environ.get("JOBOS_WEBHOOK_URL") or ""
+    ).strip()
     if not raw_url:
         return None
     url = validate_webhook_url(raw_url)

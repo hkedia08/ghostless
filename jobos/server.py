@@ -113,6 +113,7 @@ def _ensure_demo_template() -> Path:
         tok = set_session_db_path(staging)
         try:
             from .demo_seed import seed_demo_db
+
             seed_demo_db()
             conn = get_conn()
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
@@ -250,6 +251,7 @@ class AddCompanyRequest(BaseModel):
 async def _daily_scheduler_loop():
     """Built-in 4-hour freshness loop (HiringCafe cadence) + Sunday self-healing ATS discovery."""
     from datetime import datetime
+
     while True:
         try:
             await asyncio.sleep(4 * 3600)
@@ -350,13 +352,27 @@ def _collect_live_metrics() -> dict:
         companies = conn.execute("SELECT COUNT(*) FROM companies").fetchone()[0]
         companies_indexed = conn.execute("SELECT COUNT(*) FROM companies WHERE jobs_found > 0").fetchone()[0]
         active_jobs = conn.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW'").fetchone()[0]
-        fresh_72h = conn.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier = 'FRESH'").fetchone()[0]
-        fresh_7d = conn.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier != 'GHOST' AND days_open <= 7").fetchone()[0]
-        active_tier = conn.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier = 'ACTIVE'").fetchone()[0]
-        aging_jobs = conn.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier = 'AGING'").fetchone()[0]
-        ghost_jobs = conn.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier = 'GHOST'").fetchone()[0]
-        reposted_jobs = conn.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND repost_count > 0").fetchone()[0]
-        last_run_row = conn.execute("SELECT finished_at, duration_sec, feeds_ok, feeds_err FROM runs ORDER BY id DESC LIMIT 1").fetchone()
+        fresh_72h = conn.execute(
+            "SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier = 'FRESH'"
+        ).fetchone()[0]
+        fresh_7d = conn.execute(
+            "SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier != 'GHOST' AND days_open <= 7"
+        ).fetchone()[0]
+        active_tier = conn.execute(
+            "SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier = 'ACTIVE'"
+        ).fetchone()[0]
+        aging_jobs = conn.execute(
+            "SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier = 'AGING'"
+        ).fetchone()[0]
+        ghost_jobs = conn.execute(
+            "SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier = 'GHOST'"
+        ).fetchone()[0]
+        reposted_jobs = conn.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND repost_count > 0").fetchone()[
+            0
+        ]
+        last_run_row = conn.execute(
+            "SELECT finished_at, duration_sec, feeds_ok, feeds_err FROM runs ORDER BY id DESC LIMIT 1"
+        ).fetchone()
     finally:
         conn.close()
 
@@ -527,7 +543,9 @@ def api_rss_feed(
 
     items_xml: list[str] = []
     for r in rows:
-        pub_dt = parse_iso_datetime(r["first_published_at"] or r["posted_at"] or r["first_seen_at"]) or datetime.now(UTC)
+        pub_dt = parse_iso_datetime(r["first_published_at"] or r["posted_at"] or r["first_seen_at"]) or datetime.now(
+            UTC
+        )
         pub_rfc = format_datetime(pub_dt)
         tier_label = r["freshness_tier"] or "ACTIVE"
         days = int(r["days_open"] or 0)
@@ -589,7 +607,24 @@ def api_export_csv(status: str = "NEW", min_score: int = 60, limit: int = Query(
         conn.close()
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["company", "tier", "title", "location", "region", "work_mode", "fit_score", "fit_label", "apply_lane", "days_open", "freshness_tier", "repost_count", "posted_at", "url"])
+    writer.writerow(
+        [
+            "company",
+            "tier",
+            "title",
+            "location",
+            "region",
+            "work_mode",
+            "fit_score",
+            "fit_label",
+            "apply_lane",
+            "days_open",
+            "freshness_tier",
+            "repost_count",
+            "posted_at",
+            "url",
+        ]
+    )
     for r in rows:
         writer.writerow(list(r))
     return PlainTextResponse(
@@ -608,7 +643,13 @@ def _prefs_file() -> Path:
 @app.get("/api/preferences")
 def api_get_preferences():
     if _is_live_index():
-        return {"include_keywords": [], "exclude_keywords": [], "strong_skills": [], "allow_us_only": True, "client_only": True}
+        return {
+            "include_keywords": [],
+            "exclude_keywords": [],
+            "strong_skills": [],
+            "allow_us_only": True,
+            "client_only": True,
+        }
     p = _prefs_file()
     if not p.exists():
         return {"include_keywords": [], "exclude_keywords": [], "strong_skills": [], "allow_us_only": False}
@@ -649,14 +690,28 @@ def api_stats():
     stats["saved_jobs"] = cur.execute("SELECT COUNT(*) FROM jobs WHERE status = 'SAVED'").fetchone()[0]
     stats["skipped_jobs"] = cur.execute("SELECT COUNT(*) FROM jobs WHERE status = 'SKIPPED'").fetchone()[0]
     stats["to_apply_jobs"] = cur.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW'").fetchone()[0]
-    stats["auto_form_jobs"] = cur.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND apply_lane = 'AUTO_FORM'").fetchone()[0]
+    stats["auto_form_jobs"] = cur.execute(
+        "SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND apply_lane = 'AUTO_FORM'"
+    ).fetchone()[0]
     stats["contacts_total"] = cur.execute("SELECT COUNT(*) FROM contacts").fetchone()[0]
-    stats["fresh_jobs"] = cur.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier != 'GHOST' AND days_open <= 7").fetchone()[0]
-    stats["fresh_72h_jobs"] = cur.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier = 'FRESH'").fetchone()[0]
-    stats["active_tier_jobs"] = cur.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier = 'ACTIVE'").fetchone()[0]
-    stats["aging_jobs"] = cur.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier = 'AGING'").fetchone()[0]
-    stats["ghost_jobs"] = cur.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier = 'GHOST'").fetchone()[0]
-    stats["reposted_jobs"] = cur.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND repost_count > 0").fetchone()[0]
+    stats["fresh_jobs"] = cur.execute(
+        "SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier != 'GHOST' AND days_open <= 7"
+    ).fetchone()[0]
+    stats["fresh_72h_jobs"] = cur.execute(
+        "SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier = 'FRESH'"
+    ).fetchone()[0]
+    stats["active_tier_jobs"] = cur.execute(
+        "SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier = 'ACTIVE'"
+    ).fetchone()[0]
+    stats["aging_jobs"] = cur.execute(
+        "SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier = 'AGING'"
+    ).fetchone()[0]
+    stats["ghost_jobs"] = cur.execute(
+        "SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier = 'GHOST'"
+    ).fetchone()[0]
+    stats["reposted_jobs"] = cur.execute(
+        "SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND repost_count > 0"
+    ).fetchone()[0]
     stats["companies_indexed"] = cur.execute("SELECT COUNT(*) FROM companies WHERE jobs_found > 0").fetchone()[0]
     stats["tier_breakdown"] = [
         {"tier": r[0], "total": r[1], "api": r[2], "open_jobs": r[3]}
@@ -734,8 +789,16 @@ def api_jobs(
     """
 
     if one_per_company:
-        rank_order = "j.days_open ASC, j.fit_score DESC" if sort in ("freshest", "newest") else "j.fit_score DESC, j.days_open ASC"
-        outer_order = "days_open ASC, fit_score DESC, company_name ASC" if sort in ("freshest", "newest") else "fit_score DESC, days_open ASC, company_name ASC"
+        rank_order = (
+            "j.days_open ASC, j.fit_score DESC"
+            if sort in ("freshest", "newest")
+            else "j.fit_score DESC, j.days_open ASC"
+        )
+        outer_order = (
+            "days_open ASC, fit_score DESC, company_name ASC"
+            if sort in ("freshest", "newest")
+            else "fit_score DESC, days_open ASC, company_name ASC"
+        )
         cte = f"""
             WITH ranked AS (
                 SELECT {cols},
@@ -767,7 +830,13 @@ def api_jobs(
             params + [page_size, offset],
         ).fetchall()
     conn.close()
-    return {"mode": _runtime_mode(), "total": total, "page": page, "page_size": page_size, "items": [dict(r) for r in rows]}
+    return {
+        "mode": _runtime_mode(),
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "items": [dict(r) for r in rows],
+    }
 
 
 @app.patch("/api/jobs/{job_hash}/status")
@@ -787,11 +856,17 @@ def api_update_job_status(job_hash: str, body: StatusPatch):
     cur.execute("UPDATE jobs SET status = ? WHERE job_hash = ?", (st, job_hash))
     if st == "APPLIED":
         now = utc_now()
-        cur.execute("""
+        cur.execute(
+            """
             INSERT OR REPLACE INTO applications (job_hash, company_name, title, url, applied_at, lane, resume_path, status, notes)
             VALUES (?, ?, ?, ?, ?, ?, '', 'APPLIED', 'Marked Applied in Ghostless UI')
-        """, (job_hash, job["company_name"], job["title"], job["url"], now, job["apply_lane"]))
-        cur.execute("UPDATE companies SET tracker_status = 'Applied' WHERE name = ? AND tracker_status = 'Not Applied'", (job["company_name"],))
+        """,
+            (job_hash, job["company_name"], job["title"], job["url"], now, job["apply_lane"]),
+        )
+        cur.execute(
+            "UPDATE companies SET tracker_status = 'Applied' WHERE name = ? AND tracker_status = 'Not Applied'",
+            (job["company_name"],),
+        )
         try:
             append_to_job_tracker(job["company_name"], job["title"], job["location"], job["url"], "Applied")
         except Exception:
@@ -835,14 +910,17 @@ def api_companies(
     where_sql = " AND ".join(where)
     total = cur.execute(f"SELECT COUNT(*) FROM companies WHERE {where_sql}", params).fetchone()[0]
     offset = (page - 1) * page_size
-    rows = cur.execute(f"""
+    rows = cur.execute(
+        f"""
         SELECT name, tier, domain, comp_band, market, career_url, ats_type, regions,
                conns, recs, tracker_status, health_ok, fail_streak, last_checked_at, jobs_found
         FROM companies
         WHERE {where_sql}
         ORDER BY jobs_found DESC, conns DESC, name ASC
         LIMIT ? OFFSET ?
-    """, params + [page_size, offset]).fetchall()
+    """,
+        params + [page_size, offset],
+    ).fetchall()
     conn.close()
     return {"total": total, "page": page, "page_size": page_size, "items": [dict(r) for r in rows]}
 
@@ -852,14 +930,19 @@ def api_company_contacts(company_name: str):
     conn = get_conn()
     cur = conn.cursor()
     nc = norm_name(company_name)
-    rows = cur.execute("""
+    rows = cur.execute(
+        """
         SELECT full_name, category, headline, linkedin_url, is_hiring_leader
         FROM contacts
         WHERE company_name = ? OR norm_company = ?
         ORDER BY is_hiring_leader DESC, full_name ASC
         LIMIT 100
-    """, (company_name, nc)).fetchall()
-    comp = cur.execute("SELECT name, tier, comp_band, career_url, conns, recs FROM companies WHERE name = ?", (company_name,)).fetchone()
+    """,
+        (company_name, nc),
+    ).fetchall()
+    comp = cur.execute(
+        "SELECT name, tier, comp_band, career_url, conns, recs FROM companies WHERE name = ?", (company_name,)
+    ).fetchone()
     conn.close()
     return {
         "company": dict(comp) if comp else {"name": company_name},
@@ -873,6 +956,7 @@ async def api_add_company(req: AddCompanyRequest):
     """Dynamically add any new company, auto-fingerprint its ATS, and scan its live openings immediately."""
     import json
     import httpx
+
     name = req.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="Company name required")
@@ -892,7 +976,9 @@ async def api_add_company(req: AddCompanyRequest):
     # Auto-probe ATS if not already detected from URL (disabled in public demo to avoid outbound SSRF)
     if ats_type == "portal_only" and not _is_demo():
         sem = asyncio.Semaphore(5)
-        async with httpx.AsyncClient(headers={"User-Agent": "Mozilla/5.0 Chrome/131.0"}, follow_redirects=True) as client:
+        async with httpx.AsyncClient(
+            headers={"User-Agent": "Mozilla/5.0 Chrome/131.0"}, follow_redirects=True
+        ) as client:
             res = await probe_company(client, sem, {"name": name, "career_url": url})
             if res:
                 _, ats_type, cfgs = res
@@ -900,20 +986,35 @@ async def api_add_company(req: AddCompanyRequest):
     now = utc_now()
     conn = get_conn()
     cur = conn.cursor()
-    cur.execute("""
+    cur.execute(
+        """
         INSERT OR REPLACE INTO companies (
             name, norm_name, tier, domain, comp_band, market, career_url,
             ats_type, ats_configs_json, regions, tracker_status, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Global', 'Not Applied', ?)
-    """, (name, norm_name(name), req.tier, req.domain, req.comp_band, req.market,
-          url or f"https://www.google.com/search?q={name}+careers", ats_type, json.dumps(cfgs), now))
+    """,
+        (
+            name,
+            norm_name(name),
+            req.tier,
+            req.domain,
+            req.comp_band,
+            req.market,
+            url or f"https://www.google.com/search?q={name}+careers",
+            ats_type,
+            json.dumps(cfgs),
+            now,
+        ),
+    )
     conn.commit()
 
     # Instant live scan of the new company if ATS API detected (disabled in public demo)
     jobs_added = 0
     if ats_type != "portal_only" and cfgs and not _is_demo():
         comp_row = dict(cur.execute("SELECT * FROM companies WHERE name = ?", (name,)).fetchone())
-        async with httpx.AsyncClient(headers={"User-Agent": "Mozilla/5.0 Chrome/131.0"}, follow_redirects=True) as client:
+        async with httpx.AsyncClient(
+            headers={"User-Agent": "Mozilla/5.0 Chrome/131.0"}, follow_redirects=True
+        ) as client:
             _, _, raw_jobs, ok = await fetch_feed(client, {}, asyncio.Semaphore(4), comp_row, cfgs[0])
         if ok:
             for j in raw_jobs:
@@ -921,15 +1022,36 @@ async def api_add_company(req: AddCompanyRequest):
                 if sc < 0:
                     continue
                 jh = make_job_hash(name, j["title"], j["url"])
-                cur.execute("""
+                cur.execute(
+                    """
                     INSERT OR IGNORE INTO jobs (
                         job_hash, company_name, tier, ats_type, title, location, region, url,
                         posted_at, first_seen_at, last_seen_at, fit_score, fit_label, apply_lane, status, is_new_this_run,
                         work_mode, fit_reasons
                     ) VALUES (?, ?, ?, ?, ?, ?, 'Global', ?, ?, ?, ?, ?, ?, ?, 'NEW', 1, ?, ?)
-                """, (jh, name, req.tier, ats_type, j["title"], j.get("location", ""), j["url"], j.get("posted_at", ""), now, now, sc, lbl, lane, wmode, reasons))
+                """,
+                    (
+                        jh,
+                        name,
+                        req.tier,
+                        ats_type,
+                        j["title"],
+                        j.get("location", ""),
+                        j["url"],
+                        j.get("posted_at", ""),
+                        now,
+                        now,
+                        sc,
+                        lbl,
+                        lane,
+                        wmode,
+                        reasons,
+                    ),
+                )
                 jobs_added += 1
-            cur.execute("UPDATE companies SET jobs_found = ?, last_checked_at = ? WHERE name = ?", (jobs_added, now, name))
+            cur.execute(
+                "UPDATE companies SET jobs_found = ?, last_checked_at = ? WHERE name = ?", (jobs_added, now, name)
+            )
             conn.commit()
     conn.close()
     return {"ok": True, "name": name, "ats_type": ats_type, "jobs_added": jobs_added}
@@ -1019,12 +1141,18 @@ async def api_auto_apply_one(job_hash: str, req: ApplyRequest):
 
     if req.live and st == "APPLIED":
         now = utc_now()
-        cur.execute("""
+        cur.execute(
+            """
             INSERT OR REPLACE INTO applications (job_hash, company_name, title, url, applied_at, lane, resume_path, status, notes)
             VALUES (?, ?, ?, ?, ?, 'AUTO_FORM', ?, 'APPLIED', ?)
-        """, (job_hash, job["company_name"], job["title"], job["url"], now, profile["resume_default"], note))
+        """,
+            (job_hash, job["company_name"], job["title"], job["url"], now, profile["resume_default"], note),
+        )
         cur.execute("UPDATE jobs SET status = 'APPLIED' WHERE job_hash = ?", (job_hash,))
-        cur.execute("UPDATE companies SET tracker_status = 'Applied' WHERE name = ? AND tracker_status = 'Not Applied'", (job["company_name"],))
+        cur.execute(
+            "UPDATE companies SET tracker_status = 'Applied' WHERE name = ? AND tracker_status = 'Not Applied'",
+            (job["company_name"],),
+        )
         try:
             append_to_job_tracker(job["company_name"], job["title"], job["location"], job["url"], "Applied")
         except Exception:

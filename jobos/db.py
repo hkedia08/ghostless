@@ -42,9 +42,17 @@ def _load_profile_paths() -> dict:
 
 
 _PROFILE_PATHS = _load_profile_paths()
-MASTER_XLSX = Path(os.environ.get("JOBOS_MASTER_XLSX") or _PROFILE_PATHS.get("master_xlsx") or (STATE_DIR / "master_companies.xlsx"))
-TRACKER_XLSX = Path(os.environ.get("JOBOS_TRACKER_XLSX") or _PROFILE_PATHS.get("tracker_xlsx") or (STATE_DIR / "job_tracker.xlsx"))
-LINKEDIN_XLSX = Path(os.environ.get("JOBOS_LINKEDIN_XLSX") or _PROFILE_PATHS.get("linkedin_xlsx") or (STATE_DIR / "linkedin_contacts.xlsx"))
+MASTER_XLSX = Path(
+    os.environ.get("JOBOS_MASTER_XLSX") or _PROFILE_PATHS.get("master_xlsx") or (STATE_DIR / "master_companies.xlsx")
+)
+TRACKER_XLSX = Path(
+    os.environ.get("JOBOS_TRACKER_XLSX") or _PROFILE_PATHS.get("tracker_xlsx") or (STATE_DIR / "job_tracker.xlsx")
+)
+LINKEDIN_XLSX = Path(
+    os.environ.get("JOBOS_LINKEDIN_XLSX")
+    or _PROFILE_PATHS.get("linkedin_xlsx")
+    or (STATE_DIR / "linkedin_contacts.xlsx")
+)
 
 
 def utc_now() -> str:
@@ -257,9 +265,9 @@ def get_stats() -> dict:
     res = {}
     res["total_companies"] = cur.execute("SELECT COUNT(*) FROM companies").fetchone()[0]
     res["api_companies"] = cur.execute("SELECT COUNT(*) FROM companies WHERE ats_type != 'portal_only'").fetchone()[0]
-    res["ats_breakdown"] = dict(cur.execute(
-        "SELECT ats_type, COUNT(*) FROM companies GROUP BY ats_type ORDER BY COUNT(*) DESC"
-    ).fetchall())
+    res["ats_breakdown"] = dict(
+        cur.execute("SELECT ats_type, COUNT(*) FROM companies GROUP BY ats_type ORDER BY COUNT(*) DESC").fetchall()
+    )
     res["total_jobs"] = cur.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
     res["new_jobs"] = cur.execute("SELECT COUNT(*) FROM jobs WHERE is_new_this_run = 1").fetchone()[0]
     res["hot_jobs"] = cur.execute("SELECT COUNT(*) FROM jobs WHERE fit_score >= 70 AND status = 'NEW'").fetchone()[0]

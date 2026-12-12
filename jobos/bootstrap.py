@@ -21,15 +21,26 @@ def detect_ats_from_url(url: str) -> tuple[str, dict | None]:
     if not u:
         return "portal_only", None
     if "boards-api.greenhouse.io" in low or "boards.greenhouse.io/" in low or "job-boards.greenhouse.io/" in low:
-        m = re.search(r"(?:boards-api\.greenhouse\.io/v1/boards|job-boards\.greenhouse\.io|boards\.greenhouse\.io)/([a-zA-Z0-9_-]+)", u)
+        m = re.search(
+            r"(?:boards-api\.greenhouse\.io/v1/boards|job-boards\.greenhouse\.io|boards\.greenhouse\.io)/([a-zA-Z0-9_-]+)",
+            u,
+        )
         if m:
             slug = m.group(1)
-            return "greenhouse", {"type": "greenhouse", "slug": slug, "url": f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=false"}
+            return "greenhouse", {
+                "type": "greenhouse",
+                "slug": slug,
+                "url": f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=false",
+            }
     if "ashbyhq.com/" in low:
         m = re.search(r"ashbyhq\.com/(?:posting-api/job-board/)?([a-zA-Z0-9._-]+)", u)
         if m:
             slug = m.group(1)
-            return "ashby", {"type": "ashby", "slug": slug, "url": f"https://api.ashbyhq.com/posting-api/job-board/{slug}"}
+            return "ashby", {
+                "type": "ashby",
+                "slug": slug,
+                "url": f"https://api.ashbyhq.com/posting-api/job-board/{slug}",
+            }
     if "lever.co/" in low:
         m = re.search(r"lever\.co/(?:v0/postings/)?([a-zA-Z0-9._-]+)", u)
         if m:
@@ -39,12 +50,20 @@ def detect_ats_from_url(url: str) -> tuple[str, dict | None]:
         m = re.search(r"smartrecruiters\.com/(?:v1/companies/)?([a-zA-Z0-9._-]+)", u)
         if m:
             slug = m.group(1)
-            return "smartrecruiters", {"type": "smartrecruiters", "slug": slug, "url": f"https://api.smartrecruiters.com/v1/companies/{slug}/postings"}
+            return "smartrecruiters", {
+                "type": "smartrecruiters",
+                "slug": slug,
+                "url": f"https://api.smartrecruiters.com/v1/companies/{slug}/postings",
+            }
     if "apply.workable.com/" in low:
         m = re.search(r"apply\.workable\.com/(?:api/v3/accounts/)?([a-zA-Z0-9._-]+)", u)
         if m:
             slug = m.group(1)
-            return "workable", {"type": "workable", "slug": slug, "url": f"https://apply.workable.com/api/v3/accounts/{slug}/jobs"}
+            return "workable", {
+                "type": "workable",
+                "slug": slug,
+                "url": f"https://apply.workable.com/api/v3/accounts/{slug}/jobs",
+            }
     if "myworkdayjobs.com" in low and "/wday/cxs/" in low:
         return "workday", {"type": "workday", "url": u}
     if "myworkdayjobs.com/" in low:
@@ -52,7 +71,12 @@ def detect_ats_from_url(url: str) -> tuple[str, dict | None]:
         if m:
             tenant, wd, site = m.group(1), m.group(2), m.group(3)
             cxs = f"https://{tenant}.{wd}.myworkdayjobs.com/wday/cxs/{tenant}/{site}/jobs"
-            return "workday", {"type": "workday", "method": "POST", "body": {"appliedFacets": {}, "limit": 20, "offset": 0, "searchText": ""}, "url": cxs}
+            return "workday", {
+                "type": "workday",
+                "method": "POST",
+                "body": {"appliedFacets": {}, "limit": 20, "offset": 0, "searchText": ""},
+                "url": cxs,
+            }
     if "oraclecloud.com/hcmRestApi" in low:
         return "oracle_hcm", {"type": "oracle_hcm", "url": u}
     if "higher.gs.com/api/v1/graphql" in low:
@@ -97,30 +121,61 @@ def sync_master_and_existing_feeds() -> dict:
         ats_type, cfg = detect_ats_from_url(career_url)
         configs = [cfg] if cfg else []
 
-        existing = cur.execute("SELECT id, ats_type, ats_configs_json, regions FROM companies WHERE name = ?", (name,)).fetchone()
+        existing = cur.execute(
+            "SELECT id, ats_type, ats_configs_json, regions FROM companies WHERE name = ?", (name,)
+        ).fetchone()
         if existing is None:
-            cur.execute("""
+            cur.execute(
+                """
                 INSERT INTO companies (
                     name, norm_name, tier, domain, comp_band, market, career_url,
                     ats_type, ats_configs_json, regions, conns, recs, top_contacts,
                     first_li_url, tracker_status, updated_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                name, nn, tier, domain, comp_band, market, career_url,
-                ats_type, json.dumps(configs), "", conns, recs, top_contacts,
-                first_li_url, tracker_status, now
-            ))
+            """,
+                (
+                    name,
+                    nn,
+                    tier,
+                    domain,
+                    comp_band,
+                    market,
+                    career_url,
+                    ats_type,
+                    json.dumps(configs),
+                    "",
+                    conns,
+                    recs,
+                    top_contacts,
+                    first_li_url,
+                    tracker_status,
+                    now,
+                ),
+            )
         else:
             # Preserve already-discovered ATS configs if present
-            cur.execute("""
+            cur.execute(
+                """
                 UPDATE companies
                 SET tier=?, domain=?, comp_band=?, market=?, career_url=?,
                     conns=?, recs=?, top_contacts=?, first_li_url=?, tracker_status=?, updated_at=?
                 WHERE name=?
-            """, (
-                tier, domain, comp_band, market, career_url,
-                conns, recs, top_contacts, first_li_url, tracker_status, now, name
-            ))
+            """,
+                (
+                    tier,
+                    domain,
+                    comp_band,
+                    market,
+                    career_url,
+                    conns,
+                    recs,
+                    top_contacts,
+                    first_li_url,
+                    tracker_status,
+                    now,
+                    name,
+                ),
+            )
         master_by_norm[nn] = name
 
     # 2. Import all 337 verified feeds from scripts/careers*.json
@@ -138,7 +193,9 @@ def sync_master_and_existing_feeds() -> dict:
     prof_path = ROOT_DIR / "jobos" / "profile.json"
     if prof_path.exists():
         try:
-            skip_company = str(json.loads(prof_path.read_text(encoding="utf-8")).get("current_company", "")).strip().lower()
+            skip_company = (
+                str(json.loads(prof_path.read_text(encoding="utf-8")).get("current_company", "")).strip().lower()
+            )
         except Exception:
             skip_company = ""
 
@@ -182,10 +239,13 @@ def sync_master_and_existing_feeds() -> dict:
             if k not in seen_u:
                 seen_u.add(k)
                 uniq_cfgs.append(c)
-        cur.execute("""
+        cur.execute(
+            """
             UPDATE companies SET ats_type=?, ats_configs_json=?, regions=?, updated_at=?
             WHERE name=?
-        """, (primary_type, json.dumps(uniq_cfgs), regs, now, cname))
+        """,
+            (primary_type, json.dumps(uniq_cfgs), regs, now, cname),
+        )
         imported_companies += 1
 
     conn.commit()
@@ -193,7 +253,12 @@ def sync_master_and_existing_feeds() -> dict:
     api_cnt = cur.execute("SELECT COUNT(*) FROM companies WHERE ats_type != 'portal_only'").fetchone()[0]
     conn.close()
     contacts_synced = sync_contacts()
-    return {"total_companies": total, "imported_from_careers_json": imported_companies, "api_companies": api_cnt, "contacts_synced": contacts_synced}
+    return {
+        "total_companies": total,
+        "imported_from_careers_json": imported_companies,
+        "api_companies": api_cnt,
+        "contacts_synced": contacts_synced,
+    }
 
 
 def sync_contacts() -> int:
@@ -212,7 +277,22 @@ def sync_contacts() -> int:
 
     cur.execute("DELETE FROM contacts")
     inserted = 0
-    leader_kw = ("recruiter", "talent", "hiring", "hr", "manager", "director", "vp", "founder", "co-founder", "cto", "ceo", "head of", "staff", "principal")
+    leader_kw = (
+        "recruiter",
+        "talent",
+        "hiring",
+        "hr",
+        "manager",
+        "director",
+        "vp",
+        "founder",
+        "co-founder",
+        "cto",
+        "ceo",
+        "head of",
+        "staff",
+        "principal",
+    )
 
     for r in rows:
         full_name = str(r[1] or "").strip()
@@ -228,10 +308,13 @@ def sync_contacts() -> int:
         canon_comp = comp_lookup.get(nc, raw_comp)
         low_meta = (category + " " + headline).lower()
         is_leader = 1 if any(k in low_meta for k in leader_kw) else 0
-        cur.execute("""
+        cur.execute(
+            """
             INSERT INTO contacts (company_name, norm_company, full_name, category, headline, linkedin_url, is_hiring_leader)
             VALUES (?, ?, ?, ?, ?, ?, ?)
-        """, (canon_comp, nc, full_name, category, headline, li_url, is_leader))
+        """,
+            (canon_comp, nc, full_name, category, headline, li_url, is_leader),
+        )
         inserted += 1
 
     conn.commit()
@@ -241,7 +324,12 @@ def sync_contacts() -> int:
 
 def generate_slugs(name: str, career_url: str) -> list[str]:
     base = re.sub(r"\(.*?\)", "", name).strip()
-    base_clean = re.sub(r"\b(inc|ltd|pvt|private|limited|corp|corporation|llc|technologies|technology|group|solutions|services|labs|india)\b", "", base, flags=re.I).strip()
+    base_clean = re.sub(
+        r"\b(inc|ltd|pvt|private|limited|corp|corporation|llc|technologies|technology|group|solutions|services|labs|india)\b",
+        "",
+        base,
+        flags=re.I,
+    ).strip()
     slugs = []
     for cand in [base, base_clean]:
         if not cand:
@@ -257,14 +345,31 @@ def generate_slugs(name: str, career_url: str) -> list[str]:
             host = urlparse(career_url).netloc.lower()
             host = re.sub(r"^(www|careers|jobs|apply|boards|boards-api|job-boards|about|global|corporate)\.", "", host)
             root = host.split(".")[0]
-            if root and len(root) >= 2 and root not in slugs and root not in ("myworkdayjobs", "oraclecloud", "greenhouse", "lever", "ashbyhq", "smartrecruiters", "workable", "ycombinator"):
+            if (
+                root
+                and len(root) >= 2
+                and root not in slugs
+                and root
+                not in (
+                    "myworkdayjobs",
+                    "oraclecloud",
+                    "greenhouse",
+                    "lever",
+                    "ashbyhq",
+                    "smartrecruiters",
+                    "workable",
+                    "ycombinator",
+                )
+            ):
                 slugs.insert(0, root)
         except Exception:
             pass
     return slugs[:3]
 
 
-async def probe_company(client: httpx.AsyncClient, sem: asyncio.Semaphore, row: dict) -> tuple[str, str, list[dict]] | None:
+async def probe_company(
+    client: httpx.AsyncClient, sem: asyncio.Semaphore, row: dict
+) -> tuple[str, str, list[dict]] | None:
     name = row["name"]
     url = row["career_url"] or ""
     slugs = generate_slugs(name, url)
@@ -274,32 +379,80 @@ async def probe_company(client: httpx.AsyncClient, sem: asyncio.Semaphore, row: 
         for slug in slugs:
             # Greenhouse
             try:
-                r = await client.get(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=false", timeout=5.0)
+                r = await client.get(
+                    f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=false", timeout=5.0
+                )
                 if r.status_code == 200 and '"jobs"' in r.text[:200]:
-                    return (name, "greenhouse", [{"type": "greenhouse", "slug": slug, "region": "Global", "url": f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=false"}])
+                    return (
+                        name,
+                        "greenhouse",
+                        [
+                            {
+                                "type": "greenhouse",
+                                "slug": slug,
+                                "region": "Global",
+                                "url": f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=false",
+                            }
+                        ],
+                    )
             except Exception:
                 pass
             # Ashby
             try:
                 r = await client.get(f"https://api.ashbyhq.com/posting-api/job-board/{slug}", timeout=5.0)
                 if r.status_code == 200 and '"jobs"' in r.text[:200]:
-                    return (name, "ashby", [{"type": "ashby", "slug": slug, "region": "Global", "url": f"https://api.ashbyhq.com/posting-api/job-board/{slug}"}])
+                    return (
+                        name,
+                        "ashby",
+                        [
+                            {
+                                "type": "ashby",
+                                "slug": slug,
+                                "region": "Global",
+                                "url": f"https://api.ashbyhq.com/posting-api/job-board/{slug}",
+                            }
+                        ],
+                    )
             except Exception:
                 pass
             # Lever
             try:
                 r = await client.get(f"https://api.lever.co/v0/postings/{slug}?mode=json", timeout=5.0)
                 if r.status_code == 200 and r.text.strip().startswith("[") and len(r.text) > 5:
-                    return (name, "lever", [{"type": "lever", "slug": slug, "region": "Global", "url": f"https://api.lever.co/v0/postings/{slug}?mode=json"}])
+                    return (
+                        name,
+                        "lever",
+                        [
+                            {
+                                "type": "lever",
+                                "slug": slug,
+                                "region": "Global",
+                                "url": f"https://api.lever.co/v0/postings/{slug}?mode=json",
+                            }
+                        ],
+                    )
             except Exception:
                 pass
             # SmartRecruiters
             try:
-                r = await client.get(f"https://api.smartrecruiters.com/v1/companies/{slug}/postings?limit=1", timeout=5.0)
+                r = await client.get(
+                    f"https://api.smartrecruiters.com/v1/companies/{slug}/postings?limit=1", timeout=5.0
+                )
                 if r.status_code == 200 and '"totalFound"' in r.text[:200]:
                     d = r.json()
                     if d.get("totalFound", 0) > 0:
-                        return (name, "smartrecruiters", [{"type": "smartrecruiters", "slug": slug, "region": "Global", "url": f"https://api.smartrecruiters.com/v1/companies/{slug}/postings?limit=100"}])
+                        return (
+                            name,
+                            "smartrecruiters",
+                            [
+                                {
+                                    "type": "smartrecruiters",
+                                    "slug": slug,
+                                    "region": "Global",
+                                    "url": f"https://api.smartrecruiters.com/v1/companies/{slug}/postings?limit=100",
+                                }
+                            ],
+                        )
             except Exception:
                 pass
 
@@ -315,17 +468,41 @@ async def probe_company(client: httpx.AsyncClient, sem: asyncio.Semaphore, row: 
                         return (name, ats_t, [cfg])
                     html = r.text[:120000]
                     for pat, atype, fmt in [
-                        (r"(?:boards|job-boards)\.greenhouse\.io/([a-zA-Z0-9_-]+)", "greenhouse", "https://boards-api.greenhouse.io/v1/boards/{}/jobs?content=false"),
-                        (r"jobs\.ashbyhq\.com/([a-zA-Z0-9._-]+)", "ashby", "https://api.ashbyhq.com/posting-api/job-board/{}"),
-                        (r"jobs\.lever\.co/([a-zA-Z0-9._-]+)", "lever", "https://api.lever.co/v0/postings/{}?mode=json"),
-                        (r"jobs\.smartrecruiters\.com/([a-zA-Z0-9._-]+)", "smartrecruiters", "https://api.smartrecruiters.com/v1/companies/{}/postings?limit=100"),
-                        (r"apply\.workable\.com/([a-zA-Z0-9._-]+)", "workable", "https://apply.workable.com/api/v3/accounts/{}/jobs"),
+                        (
+                            r"(?:boards|job-boards)\.greenhouse\.io/([a-zA-Z0-9_-]+)",
+                            "greenhouse",
+                            "https://boards-api.greenhouse.io/v1/boards/{}/jobs?content=false",
+                        ),
+                        (
+                            r"jobs\.ashbyhq\.com/([a-zA-Z0-9._-]+)",
+                            "ashby",
+                            "https://api.ashbyhq.com/posting-api/job-board/{}",
+                        ),
+                        (
+                            r"jobs\.lever\.co/([a-zA-Z0-9._-]+)",
+                            "lever",
+                            "https://api.lever.co/v0/postings/{}?mode=json",
+                        ),
+                        (
+                            r"jobs\.smartrecruiters\.com/([a-zA-Z0-9._-]+)",
+                            "smartrecruiters",
+                            "https://api.smartrecruiters.com/v1/companies/{}/postings?limit=100",
+                        ),
+                        (
+                            r"apply\.workable\.com/([a-zA-Z0-9._-]+)",
+                            "workable",
+                            "https://apply.workable.com/api/v3/accounts/{}/jobs",
+                        ),
                     ]:
                         m = re.search(pat, html, re.I)
                         if m:
                             slug = m.group(1)
                             if slug.lower() not in ("embed", "jobs", "api", "v1", "careers"):
-                                return (name, atype, [{"type": atype, "slug": slug, "region": "Global", "url": fmt.format(slug)}])
+                                return (
+                                    name,
+                                    atype,
+                                    [{"type": atype, "slug": slug, "region": "Global", "url": fmt.format(slug)}],
+                                )
             except Exception:
                 pass
     return None
@@ -343,11 +520,15 @@ async def run_ats_discovery(tiers: list[str] | None = None, concurrency: int = 4
 
     print(f"[Discovery] Probing {len(rows)} companies across Greenhouse / Ashby / Lever / SmartRecruiters / HTML...")
     sem = asyncio.Semaphore(concurrency)
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"}
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
+    }
     found = 0
     by_type: dict[str, int] = {}
 
-    async with httpx.AsyncClient(headers=headers, http2=False, limits=httpx.Limits(max_connections=80, max_keepalive_connections=40)) as client:
+    async with httpx.AsyncClient(
+        headers=headers, http2=False, limits=httpx.Limits(max_connections=80, max_keepalive_connections=40)
+    ) as client:
         tasks = [probe_company(client, sem, r) for r in rows]
         results = await asyncio.gather(*tasks)
 
@@ -356,11 +537,14 @@ async def run_ats_discovery(tiers: list[str] | None = None, concurrency: int = 4
         if not res:
             continue
         cname, ats_type, cfgs = res
-        cur.execute("""
+        cur.execute(
+            """
             UPDATE companies
             SET ats_type = ?, ats_configs_json = ?, regions = CASE WHEN regions = '' THEN 'Global' ELSE regions END, updated_at = ?
             WHERE name = ?
-        """, (ats_type, json.dumps(cfgs), now, cname))
+        """,
+            (ats_type, json.dumps(cfgs), now, cname),
+        )
         found += 1
         by_type[ats_type] = by_type.get(ats_type, 0) + 1
 
@@ -368,4 +552,10 @@ async def run_ats_discovery(tiers: list[str] | None = None, concurrency: int = 4
     total_api = cur.execute("SELECT COUNT(*) FROM companies WHERE ats_type != 'portal_only'").fetchone()[0]
     conn.close()
     dt = round(time.time() - t0, 1)
-    return {"probed": len(rows), "newly_discovered": found, "by_type": by_type, "total_api_companies": total_api, "seconds": dt}
+    return {
+        "probed": len(rows),
+        "newly_discovered": found,
+        "by_type": by_type,
+        "total_api_companies": total_api,
+        "seconds": dt,
+    }

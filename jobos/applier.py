@@ -57,8 +57,14 @@ async def fill_ats_form(page, ats_type: str, url: str, profile: dict, live: bool
 
     filled = 0
     field_map = [
-        (["input[name*='first_name' i]", "input[id*='first_name' i]", "input[autocomplete='given-name']"], profile["first_name"]),
-        (["input[name*='last_name' i]", "input[id*='last_name' i]", "input[autocomplete='family-name']"], profile["last_name"]),
+        (
+            ["input[name*='first_name' i]", "input[id*='first_name' i]", "input[autocomplete='given-name']"],
+            profile["first_name"],
+        ),
+        (
+            ["input[name*='last_name' i]", "input[id*='last_name' i]", "input[autocomplete='family-name']"],
+            profile["last_name"],
+        ),
         (["input[name='name' i]", "input[placeholder*='Full name' i]"], profile["full_name"]),
         (["input[type='email']", "input[name*='email' i]", "input[id*='email' i]"], profile["email"]),
         (["input[type='tel']", "input[name*='phone' i]", "input[id*='phone' i]"], profile["phone"]),
@@ -99,7 +105,12 @@ async def fill_ats_form(page, ats_type: str, url: str, profile: dict, live: bool
     if await page.locator("iframe[src*='captcha' i], iframe[src*='turnstile' i]").count() > 0:
         return ("CAPTCHA_BLOCKED", f"Filled {filled} fields but CAPTCHA present — paused")
 
-    for sel in ["button[type='submit']", "input[type='submit']", "button:has-text('Submit Application')", "button:has-text('Submit')"]:
+    for sel in [
+        "button[type='submit']",
+        "input[type='submit']",
+        "button:has-text('Submit Application')",
+        "button:has-text('Submit')",
+    ]:
         btn = page.locator(sel).first
         if await btn.count() > 0 and await btn.is_visible():
             try:
@@ -122,7 +133,8 @@ async def run_auto_apply(limit: int = 5, live: bool = False, min_score: int = 70
     cur = conn.cursor()
 
     # Fetch top eligible AUTO_FORM jobs not yet applied & whose company is untouched in tracker
-    candidates = cur.execute("""
+    candidates = cur.execute(
+        """
         SELECT j.job_hash, j.company_name, j.title, j.location, j.url, j.ats_type, j.fit_score, c.tracker_status
         FROM jobs j
         JOIN companies c ON c.name = j.company_name
@@ -133,7 +145,9 @@ async def run_auto_apply(limit: int = 5, live: bool = False, min_score: int = 70
           AND j.job_hash NOT IN (SELECT job_hash FROM applications)
         ORDER BY j.fit_score DESC, j.first_seen_at DESC
         LIMIT 80
-    """, (min_score,)).fetchall()
+    """,
+        (min_score,),
+    ).fetchall()
 
     queue = []
     seen_companies = set()
@@ -173,10 +187,21 @@ async def run_auto_apply(limit: int = 5, live: bool = False, min_score: int = 70
 
             if live and st == "APPLIED":
                 applied_cnt += 1
-                cur.execute("""
+                cur.execute(
+                    """
                     INSERT OR REPLACE INTO applications (job_hash, company_name, title, url, applied_at, lane, resume_path, status, notes)
                     VALUES (?, ?, ?, ?, ?, 'AUTO_FORM', ?, 'APPLIED', ?)
-                """, (item["job_hash"], item["company_name"], item["title"], item["url"], now, profile["resume_default"], note))
+                """,
+                    (
+                        item["job_hash"],
+                        item["company_name"],
+                        item["title"],
+                        item["url"],
+                        now,
+                        profile["resume_default"],
+                        note,
+                    ),
+                )
                 cur.execute("UPDATE jobs SET status='APPLIED' WHERE job_hash=?", (item["job_hash"],))
                 cur.execute("UPDATE companies SET tracker_status='Applied' WHERE name=?", (item["company_name"],))
                 try:

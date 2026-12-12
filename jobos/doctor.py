@@ -48,7 +48,9 @@ def run_doctor() -> dict[str, Any]:
         finally:
             conn.close()
         if integrity == "ok":
-            checks.append(DiagnosticCheck("database", "OK", f"{DB_PATH} healthy ({companies} companies, {jobs} active jobs)"))
+            checks.append(
+                DiagnosticCheck("database", "OK", f"{DB_PATH} healthy ({companies} companies, {jobs} active jobs)")
+            )
         else:
             checks.append(DiagnosticCheck("database", "FAIL", f"SQLite quick_check failed: {integrity}"))
     except Exception as exc:
@@ -57,7 +59,9 @@ def run_doctor() -> dict[str, Any]:
     # Profile check
     prof_path = ROOT_DIR / "jobos" / "profile.json"
     if not prof_path.exists():
-        checks.append(DiagnosticCheck("profile", "WARN", "No jobos/profile.json found (run `jobos init` to create one)"))
+        checks.append(
+            DiagnosticCheck("profile", "WARN", "No jobos/profile.json found (run `jobos init` to create one)")
+        )
     else:
         try:
             data = json.loads(prof_path.read_text(encoding="utf-8"))
@@ -78,14 +82,20 @@ def run_doctor() -> dict[str, Any]:
     if feeds:
         checks.append(DiagnosticCheck("feeds", "OK", f"{len(feeds)} regional ATS feed config(s) in feeds/"))
     else:
-        checks.append(DiagnosticCheck("feeds", "WARN", "No feeds/careers*.json found (ATS discovery still works via DB/Excel)"))
+        checks.append(
+            DiagnosticCheck("feeds", "WARN", "No feeds/careers*.json found (ATS discovery still works via DB/Excel)")
+        )
 
     # Optional Playwright check
     has_pw = importlib.util.find_spec("playwright") is not None
     if has_pw:
         checks.append(DiagnosticCheck("playwright", "OK", "Playwright installed (safe auto-apply ready)"))
     else:
-        checks.append(DiagnosticCheck("playwright", "WARN", "Playwright not installed (optional; install with `pip install '.[apply]'`)"))
+        checks.append(
+            DiagnosticCheck(
+                "playwright", "WARN", "Playwright not installed (optional; install with `pip install '.[apply]'`)"
+            )
+        )
 
     return {
         "ok": all(c.status != "FAIL" for c in checks),

@@ -31,7 +31,10 @@ TOOLS_SPEC: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Keyword query matching role title, company, location, or domain."},
+                "query": {
+                    "type": "string",
+                    "description": "Keyword query matching role title, company, location, or domain.",
+                },
                 "location": {
                     "type": "string",
                     "enum": ["all", "india", "us", "europe", "remote"],
@@ -43,8 +46,18 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                     "enum": ["hide_ghosts", "fresh_72h", "active", "all"],
                     "description": "Freshness filter (default: hide_ghosts).",
                 },
-                "min_score": {"type": "integer", "minimum": 0, "maximum": 100, "description": "Minimum fit score (0-100)."},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Max results to return (default: 20)."},
+                "min_score": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "description": "Minimum fit score (0-100).",
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100,
+                    "description": "Max results to return (default: 20).",
+                },
             },
         },
     },
@@ -60,8 +73,17 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                     "enum": ["ghost_pct", "fresh_pct", "total_open", "median_days_open", "cleanest"],
                     "description": "Ranking order (default: ghost_pct).",
                 },
-                "min_jobs": {"type": "integer", "minimum": 1, "description": "Minimum open roles per company (default: 1)."},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Max companies to return (default: 25)."},
+                "min_jobs": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Minimum open roles per company (default: 1).",
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100,
+                    "description": "Max companies to return (default: 25).",
+                },
             },
         },
     },
@@ -71,9 +93,20 @@ TOOLS_SPEC: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "company_name": {"type": "string", "description": "Company name to inspect (e.g. 'Stripe', 'OpenAI', 'Razorpay')."},
-                "include_ghosts": {"type": "boolean", "description": "Include >45d / reposted ghost roles (default: true)."},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Max jobs to return (default: 30)."},
+                "company_name": {
+                    "type": "string",
+                    "description": "Company name to inspect (e.g. 'Stripe', 'OpenAI', 'Razorpay').",
+                },
+                "include_ghosts": {
+                    "type": "boolean",
+                    "description": "Include >45d / reposted ghost roles (default: true).",
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100,
+                    "description": "Max jobs to return (default: 30).",
+                },
             },
             "required": ["company_name"],
         },
@@ -127,16 +160,26 @@ def tool_search_fresh_jobs(args: dict[str, Any]) -> dict[str, Any]:
         params.append(f"%{company.lower()}%")
     if q:
         like = f"%{q.lower()}%"
-        where.append("(LOWER(j.company_name) LIKE ? OR LOWER(j.title) LIKE ? OR LOWER(j.location) LIKE ? OR LOWER(c.domain) LIKE ?)")
+        where.append(
+            "(LOWER(j.company_name) LIKE ? OR LOWER(j.title) LIKE ? OR LOWER(j.location) LIKE ? OR LOWER(c.domain) LIKE ?)"
+        )
         params.extend([like, like, like, like])
     if loc == "india":
-        where.append("(j.region = 'India' OR LOWER(j.location) LIKE '%india%' OR LOWER(j.location) LIKE '%bengaluru%' OR LOWER(j.location) LIKE '%bangalore%' OR LOWER(j.location) LIKE '%hyderabad%' OR LOWER(j.location) LIKE '%mumbai%' OR LOWER(j.location) LIKE '%pune%')")
+        where.append(
+            "(j.region = 'India' OR LOWER(j.location) LIKE '%india%' OR LOWER(j.location) LIKE '%bengaluru%' OR LOWER(j.location) LIKE '%bangalore%' OR LOWER(j.location) LIKE '%hyderabad%' OR LOWER(j.location) LIKE '%mumbai%' OR LOWER(j.location) LIKE '%pune%')"
+        )
     elif loc == "us":
-        where.append("(j.region = 'US' OR LOWER(j.location) LIKE '%united states%' OR LOWER(j.location) LIKE '%san francisco%' OR LOWER(j.location) LIKE '%new york%' OR LOWER(j.location) LIKE '%seattle%' OR LOWER(j.location) LIKE '%austin%')")
+        where.append(
+            "(j.region = 'US' OR LOWER(j.location) LIKE '%united states%' OR LOWER(j.location) LIKE '%san francisco%' OR LOWER(j.location) LIKE '%new york%' OR LOWER(j.location) LIKE '%seattle%' OR LOWER(j.location) LIKE '%austin%')"
+        )
     elif loc == "europe":
-        where.append("(j.region = 'Europe' OR LOWER(j.location) LIKE '%london%' OR LOWER(j.location) LIKE '%berlin%' OR LOWER(j.location) LIKE '%amsterdam%' OR LOWER(j.location) LIKE '%dublin%' OR LOWER(j.location) LIKE '%paris%' OR LOWER(j.location) LIKE '%zurich%')")
+        where.append(
+            "(j.region = 'Europe' OR LOWER(j.location) LIKE '%london%' OR LOWER(j.location) LIKE '%berlin%' OR LOWER(j.location) LIKE '%amsterdam%' OR LOWER(j.location) LIKE '%dublin%' OR LOWER(j.location) LIKE '%paris%' OR LOWER(j.location) LIKE '%zurich%')"
+        )
     elif loc == "remote":
-        where.append("(j.region = 'Remote' OR LOWER(j.work_mode) = 'remote' OR LOWER(j.location) LIKE '%remote%' OR LOWER(j.location) LIKE '%anywhere%')")
+        where.append(
+            "(j.region = 'Remote' OR LOWER(j.work_mode) = 'remote' OR LOWER(j.location) LIKE '%remote%' OR LOWER(j.location) LIKE '%anywhere%')"
+        )
 
     where_sql = " AND ".join(where)
     conn = get_conn()
@@ -204,7 +247,7 @@ def tool_check_company_jobs(args: dict[str, Any]) -> dict[str, Any]:
                    days_open, freshness_tier, repost_count, ghost_reason,
                    first_published_at, updated_at, fit_score, salary_text, department
             FROM jobs
-            WHERE {' AND '.join(where)}
+            WHERE {" AND ".join(where)}
             ORDER BY days_open ASC, fit_score DESC
             LIMIT ?
             """,
@@ -234,10 +277,18 @@ def tool_list_supported_ats(_args: dict[str, Any]) -> dict[str, Any]:
         by_ats[k] = by_ats.get(k, 0) + 1
     return {
         "supported_public_index_ats": [
-            {"ats": "greenhouse", "api_host": "boards-api.greenhouse.io", "verified_boards": by_ats.get("greenhouse", 0)},
+            {
+                "ats": "greenhouse",
+                "api_host": "boards-api.greenhouse.io",
+                "verified_boards": by_ats.get("greenhouse", 0),
+            },
             {"ats": "ashby", "api_host": "api.ashbyhq.com", "verified_boards": by_ats.get("ashby", 0)},
             {"ats": "lever", "api_host": "api.lever.co", "verified_boards": by_ats.get("lever", 0)},
-            {"ats": "smartrecruiters", "api_host": "api.smartrecruiters.com", "verified_boards": by_ats.get("smartrecruiters", 0)},
+            {
+                "ats": "smartrecruiters",
+                "api_host": "api.smartrecruiters.com",
+                "verified_boards": by_ats.get("smartrecruiters", 0),
+            },
         ],
         "local_scanner_additional_ats": ["workday", "workable", "oracle_hcm"],
         "allowed_ats_hosts": sorted(ALLOWED_ATS_HOSTS),

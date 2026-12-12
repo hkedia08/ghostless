@@ -42,7 +42,12 @@ def test_score_job_default_swe_and_ghost_penalty() -> None:
 
     # US-only filtered out by default
     us_score, *_ = score_job(
-        company, "Senior Backend Software Engineer", "San Francisco, California, USA", "greenhouse", age_days=0, prefs={}
+        company,
+        "Senior Backend Software Engineer",
+        "San Francisco, California, USA",
+        "greenhouse",
+        age_days=0,
+        prefs={},
     )
     assert us_score == -1
 
@@ -128,20 +133,33 @@ def test_webhook_alerts_ssrf_guard_and_formatting() -> None:
 
     class _Resp:
         status = 200
-        def __enter__(self): return self
-        def __exit__(self, *a): return None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return None
 
     def _opener(req, timeout=4.0):
         sent_payloads.append(json.loads(req.data.decode("utf-8")))
         return _Resp()
 
     res = send_hot_jobs_alert(
-        [{"company_name": "Stripe", "title": "Backend SWE", "location": "Bengaluru", "fit_score": 92, "url": "https://stripe.com/jobs/1"}],
+        [
+            {
+                "company_name": "Stripe",
+                "title": "Backend SWE",
+                "location": "Bengaluru",
+                "fit_score": 92,
+                "url": "https://stripe.com/jobs/1",
+            }
+        ],
         webhook_url="https://discord.com/api/webhooks/1/abc",
         opener=_opener,
     )
     assert res is not None and res.sent is True
     assert "Ghostless" in sent_payloads[0]["content"] and "Stripe" in sent_payloads[0]["content"]
+
 
 def test_public_demo_session_isolation_autofill_and_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("JOBOS_DEMO", "1")
@@ -246,7 +264,9 @@ def test_ats_ssrf_allowlist_and_public_catalog() -> None:
     from jobos.live_index import load_public_catalog
 
     # Allowed official ATS JSON hosts
-    assert validate_ats_url("https://boards-api.greenhouse.io/v1/boards/stripe/jobs?content=false").startswith("https://")
+    assert validate_ats_url("https://boards-api.greenhouse.io/v1/boards/stripe/jobs?content=false").startswith(
+        "https://"
+    )
     assert validate_ats_url("https://api.ashbyhq.com/posting-api/job-board/openai").startswith("https://")
     assert validate_ats_url("https://api.lever.co/v0/postings/cred?mode=json").startswith("https://")
     assert validate_ats_url("https://api.smartrecruiters.com/v1/companies/Wise/postings").startswith("https://")
@@ -434,7 +454,9 @@ def test_live_index_isolation_ghost_index_rss_events_and_ui(tmp_path: Path, monk
         # Cookieless events: real browser UA counted, bot UA & /healthz ignored
         r_bot = client.post("/api/events", json={"event": "apply"}, headers={"User-Agent": "curl/8.5"})
         assert r_bot.status_code == 200 and r_bot.json()["counted"] is False
-        r_human = client.post("/api/events", json={"event": "apply"}, headers={"User-Agent": "Mozilla/5.0 Safari/537.36"})
+        r_human = client.post(
+            "/api/events", json={"event": "apply"}, headers={"User-Agent": "Mozilla/5.0 Safari/537.36"}
+        )
         assert r_human.status_code == 200 and r_human.json()["counted"] is True
         events = client.get("/api/stats/live").json()["events"]
         assert events["applies"] == 1
@@ -470,7 +492,12 @@ def test_mcp_server_protocol_and_tools(tmp_path: Path, monkeypatch: pytest.Monke
 
     # search_fresh_jobs
     r_search = handle_jsonrpc_message(
-        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "search_fresh_jobs", "arguments": {"location": "india", "freshness": "hide_ghosts"}}}
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "search_fresh_jobs", "arguments": {"location": "india", "freshness": "hide_ghosts"}},
+        }
     )
     assert r_search["result"]["isError"] is False
     search_data = json.loads(r_search["result"]["content"][0]["text"])
@@ -479,7 +506,12 @@ def test_mcp_server_protocol_and_tools(tmp_path: Path, monkeypatch: pytest.Monke
 
     # get_ghost_index
     r_gi = handle_jsonrpc_message(
-        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "get_ghost_index", "arguments": {"sort": "ghost_pct"}}}
+        {
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {"name": "get_ghost_index", "arguments": {"sort": "ghost_pct"}},
+        }
     )
     gi_data = json.loads(r_gi["result"]["content"][0]["text"])
     assert gi_data["total_companies"] == 10
@@ -487,7 +519,12 @@ def test_mcp_server_protocol_and_tools(tmp_path: Path, monkeypatch: pytest.Monke
 
     # check_company_jobs
     r_co = handle_jsonrpc_message(
-        {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "check_company_jobs", "arguments": {"company_name": "Stripe"}}}
+        {
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {"name": "check_company_jobs", "arguments": {"company_name": "Stripe"}},
+        }
     )
     co_data = json.loads(r_co["result"]["content"][0]["text"])
     assert co_data["company"]["name"] == "Stripe"

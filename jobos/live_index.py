@@ -48,18 +48,138 @@ LIVE_INDEX_STATE: dict[str, Any] = {
 
 # Cold-boot fallback snapshot (strictly replaced as soon as first live ATS batch lands)
 _COLD_BOOT_FALLBACK_JOBS = [
-    ("Stripe", "Senior Backend Engineer, Payments Core", "Bengaluru, India (Hybrid)", "India", "greenhouse", 1, 0, "₹65L–₹90L", "https://stripe.com/jobs"),
-    ("Databricks", "Senior Software Engineer, Distributed Storage", "Bengaluru, India", "India", "greenhouse", 0, 0, "₹70L–₹1.0Cr", "https://www.databricks.com/company/careers"),
-    ("OpenAI", "Software Engineer, Inference Runtime", "San Francisco, CA", "US", "ashby", 2, 0, "$280k–$420k", "https://openai.com/careers"),
-    ("Anthropic", "Systems Engineer, Model Safety Infrastructure", "San Francisco, CA / London", "US", "greenhouse", 1, 0, "$260k–$400k", "https://www.anthropic.com/careers"),
-    ("Cloudflare", "Systems Engineer, Rust / Edge Networking", "London, UK (Hybrid)", "Europe", "greenhouse", 3, 0, "£110k–£150k", "https://www.cloudflare.com/careers"),
-    ("Linear", "Senior Product Engineer, Sync Engine", "Global Remote", "Remote", "ashby", 1, 0, "$190k–$260k", "https://linear.app/careers"),
-    ("Supabase", "Database Systems Engineer (Postgres / Go)", "Remote (Worldwide)", "Remote", "ashby", 0, 0, "$185k–$245k", "https://supabase.com/careers"),
-    ("Razorpay", "Senior Software Engineer, Core Payments", "Bengaluru, India", "India", "greenhouse", 2, 0, "₹45L–₹72L", "https://razorpay.com/jobs"),
-    ("Vercel", "Staff Infrastructure Engineer, Edge Network", "Remote (US / Europe)", "Remote", "greenhouse", 9, 0, "$210k–$290k", "https://vercel.com/careers"),
-    ("Datadog", "Software Engineer, Distributed Tracing", "Paris, France", "Europe", "greenhouse", 14, 0, "€95k–€145k", "https://careers.datadoghq.com"),
-    ("Coinbase", "Senior Backend Engineer, Exchange Core", "Remote, India", "India", "greenhouse", 28, 0, "₹55L–₹85L", "https://www.coinbase.com/careers"),
-    ("Snowflake", "Distributed Systems Engineer, Query Optimizer", "Bellevue, WA", "US", "ashby", 52, 34, "$210k–$310k", "https://careers.snowflake.com"),
+    (
+        "Stripe",
+        "Senior Backend Engineer, Payments Core",
+        "Bengaluru, India (Hybrid)",
+        "India",
+        "greenhouse",
+        1,
+        0,
+        "₹65L–₹90L",
+        "https://stripe.com/jobs",
+    ),
+    (
+        "Databricks",
+        "Senior Software Engineer, Distributed Storage",
+        "Bengaluru, India",
+        "India",
+        "greenhouse",
+        0,
+        0,
+        "₹70L–₹1.0Cr",
+        "https://www.databricks.com/company/careers",
+    ),
+    (
+        "OpenAI",
+        "Software Engineer, Inference Runtime",
+        "San Francisco, CA",
+        "US",
+        "ashby",
+        2,
+        0,
+        "$280k–$420k",
+        "https://openai.com/careers",
+    ),
+    (
+        "Anthropic",
+        "Systems Engineer, Model Safety Infrastructure",
+        "San Francisco, CA / London",
+        "US",
+        "greenhouse",
+        1,
+        0,
+        "$260k–$400k",
+        "https://www.anthropic.com/careers",
+    ),
+    (
+        "Cloudflare",
+        "Systems Engineer, Rust / Edge Networking",
+        "London, UK (Hybrid)",
+        "Europe",
+        "greenhouse",
+        3,
+        0,
+        "£110k–£150k",
+        "https://www.cloudflare.com/careers",
+    ),
+    (
+        "Linear",
+        "Senior Product Engineer, Sync Engine",
+        "Global Remote",
+        "Remote",
+        "ashby",
+        1,
+        0,
+        "$190k–$260k",
+        "https://linear.app/careers",
+    ),
+    (
+        "Supabase",
+        "Database Systems Engineer (Postgres / Go)",
+        "Remote (Worldwide)",
+        "Remote",
+        "ashby",
+        0,
+        0,
+        "$185k–$245k",
+        "https://supabase.com/careers",
+    ),
+    (
+        "Razorpay",
+        "Senior Software Engineer, Core Payments",
+        "Bengaluru, India",
+        "India",
+        "greenhouse",
+        2,
+        0,
+        "₹45L–₹72L",
+        "https://razorpay.com/jobs",
+    ),
+    (
+        "Vercel",
+        "Staff Infrastructure Engineer, Edge Network",
+        "Remote (US / Europe)",
+        "Remote",
+        "greenhouse",
+        9,
+        0,
+        "$210k–$290k",
+        "https://vercel.com/careers",
+    ),
+    (
+        "Datadog",
+        "Software Engineer, Distributed Tracing",
+        "Paris, France",
+        "Europe",
+        "greenhouse",
+        14,
+        0,
+        "€95k–€145k",
+        "https://careers.datadoghq.com",
+    ),
+    (
+        "Coinbase",
+        "Senior Backend Engineer, Exchange Core",
+        "Remote, India",
+        "India",
+        "greenhouse",
+        28,
+        0,
+        "₹55L–₹85L",
+        "https://www.coinbase.com/careers",
+    ),
+    (
+        "Snowflake",
+        "Distributed Systems Engineer, Query Optimizer",
+        "Bellevue, WA",
+        "US",
+        "ashby",
+        52,
+        34,
+        "$210k–$310k",
+        "https://careers.snowflake.com",
+    ),
 ]
 
 
@@ -146,8 +266,7 @@ def seed_cold_boot_fallback(boards: list[dict[str, Any]] | None = None) -> dict[
         now = utc_now()
         today = datetime.now(UTC)
         comp_rows = {
-            r["name"]: dict(r)
-            for r in conn.execute("SELECT name, tier, domain, comp_band FROM companies").fetchall()
+            r["name"]: dict(r) for r in conn.execute("SELECT name, tier, domain, comp_band FROM companies").fetchall()
         }
 
         inserted = 0
@@ -453,7 +572,10 @@ async def refresh_live_index(
     )
 
     sem = asyncio.Semaphore(bounded)
-    headers = {"User-Agent": "Ghostless-PublicIndex/3.0 (+https://github.com/hkedia08/ghostless)", "Accept": "application/json"}
+    headers = {
+        "User-Agent": "Ghostless-PublicIndex/3.0 (+https://github.com/hkedia08/ghostless)",
+        "Accept": "application/json",
+    }
     own_client = client is None
     if own_client:
         client = httpx.AsyncClient(
@@ -570,7 +692,7 @@ def query_ghost_index(
                    c.tier, c.ats_type, c.domain, c.career_url, c.comp_band
             FROM jobs j
             JOIN companies c ON c.name = j.company_name
-            WHERE {' AND '.join(where)}
+            WHERE {" AND ".join(where)}
             """,
             params,
         ).fetchall()

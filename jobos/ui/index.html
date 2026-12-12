@@ -89,7 +89,7 @@
   }
 
   * { box-sizing: border-box; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
-  html, body { margin: 0; padding: 0; min-height: 100%; background: var(--bg); color: var(--text); font-family: var(--font); }
+  html, body { margin: 0; padding: 0; min-height: 100%; max-width: 100%; overflow-x: clip; background: var(--bg); color: var(--text); font-family: var(--font); }
   body { display: flex; flex-direction: column; background-image: var(--bg-glow); background-attachment: fixed; font-feature-settings: "cv02","cv03","cv04","cv11"; }
   .tnum { font-variant-numeric: tabular-nums; }
 
@@ -101,15 +101,16 @@
   /* Frosted Navigation Bar */
   header.nav {
     position: sticky; top: 0; z-index: 25;
+    width: 100%; max-width: 100%;
     background: var(--nav-glass);
     backdrop-filter: blur(26px) saturate(180%);
     -webkit-backdrop-filter: blur(26px) saturate(180%);
     border-bottom: 1px solid var(--hairline);
     padding: 11px 24px;
-    display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
   }
-  .brand-wrap { display: flex; align-items: center; gap: 10px; }
-  .brand-link { display: inline-flex; align-items: center; gap: 10px; text-decoration: none; color: inherit; cursor: pointer; }
+  .brand-wrap { display: flex; align-items: center; gap: 10px; min-width: 0; max-width: 100%; flex-wrap: wrap; }
+  .brand-link { display: inline-flex; align-items: center; gap: 10px; text-decoration: none; color: inherit; cursor: pointer; flex-shrink: 0; }
   .app-icon {
     width: 30px; height: 30px; border-radius: 9px;
     background: linear-gradient(145deg, #0a84ff, #4f46e5);
@@ -124,7 +125,7 @@
     font-size: 11.5px; font-weight: 550; color: var(--text-2);
     background: var(--surface-2); border: 1px solid var(--hairline);
     padding: 3.5px 10px; border-radius: var(--radius-pill);
-    white-space: nowrap;
+    white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
   }
   .live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); box-shadow: 0 0 8px var(--green); flex-shrink: 0; }
   .live-dot.warming { background: var(--blue); box-shadow: 0 0 8px var(--blue); animation: pulse 1.3s ease-in-out infinite; }
@@ -134,13 +135,15 @@
   .seg-nav {
     display: inline-flex; align-items: center; gap: 2px;
     background: var(--seg-bg); padding: 3px; border-radius: 11px;
+    max-width: 100%; overflow-x: auto; scrollbar-width: none;
   }
+  .seg-nav::-webkit-scrollbar { display: none; }
   .seg-tab {
     background: transparent; border: none; color: var(--text-2);
-    padding: 6px 13px; border-radius: 8px; font-size: 12.5px; font-weight: 600;
+    padding: 6px 12px; border-radius: 8px; font-size: 12.5px; font-weight: 600;
     cursor: pointer; transition: all .18s var(--spring);
     display: inline-flex; align-items: center; gap: 6px; letter-spacing: -0.01em;
-    font-family: var(--font);
+    font-family: var(--font); white-space: nowrap; flex-shrink: 0;
   }
   .seg-tab:hover { color: var(--text); }
   .seg-tab.active {
@@ -150,7 +153,7 @@
   .seg-tab .n { font-size: 11px; color: var(--text-2); font-weight: 600; font-variant-numeric: tabular-nums; }
   .seg-tab.active .n { color: var(--blue); }
 
-  .nav-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .nav-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; max-width: 100%; }
   .icon-btn {
     width: 33px; height: 33px; border-radius: var(--radius-pill);
     border: 1px solid var(--hairline); background: var(--surface-2); color: var(--text-2);
@@ -180,13 +183,13 @@
   .pill-btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
 
   /* Main Layout */
-  main.wrap { flex: 1; }
-  .container { max-width: 1120px; margin: 0 auto; padding: 22px 24px 64px; }
+  main.wrap { flex: 1; min-width: 0; max-width: 100%; overflow-x: clip; }
+  .container { width: 100%; max-width: 1120px; margin: 0 auto; padding: 22px 24px 64px; min-width: 0; }
 
   /* Compact Hero Header */
   .hero-strip {
     display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap;
-    margin-bottom: 18px;
+    margin-bottom: 18px; max-width: 100%;
   }
   .hero-title { font-size: 26px; font-weight: 750; letter-spacing: -0.032em; margin: 0; line-height: 1.15; }
   .hero-sub { font-size: 13.5px; color: var(--text-2); margin: 5px 0 0; letter-spacing: -0.005em; }
@@ -203,9 +206,10 @@
     border-radius: var(--radius-lg); padding: 14px 16px;
     box-shadow: var(--specular); margin-bottom: 14px;
     display: flex; flex-direction: column; gap: 11px;
+    max-width: 100%;
   }
-  .filter-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .search-box { position: relative; flex: 1; min-width: 230px; }
+  .filter-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+  .search-box { position: relative; flex: 1 1 200px; min-width: 0; max-width: 100%; }
   .search-box .ico { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--text-3); pointer-events: none; display: flex; }
   .search-input {
     width: 100%; background: var(--surface-2); border: 1px solid var(--hairline);
@@ -225,16 +229,17 @@
     background: var(--surface-2); border: 1px solid var(--hairline); color: var(--text);
     padding: 8px 11px; border-radius: 10px; font-size: 12.5px; font-family: var(--font);
     font-weight: 550; outline: none; cursor: pointer; transition: border-color .15s;
+    max-width: 100%; min-width: 0;
   }
   .select:hover { border-color: var(--hairline-strong); }
   .select:focus { border-color: var(--blue); }
 
-  .chip-group { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  .chip-group { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; max-width: 100%; }
   .chip {
     background: var(--surface-2); border: 1px solid var(--hairline); color: var(--text-2);
     padding: 5px 11px; border-radius: var(--radius-pill); font-size: 12px; font-weight: 600;
     cursor: pointer; transition: all .15s var(--spring); font-family: var(--font);
-    display: inline-flex; align-items: center; gap: 5px;
+    display: inline-flex; align-items: center; gap: 5px; max-width: 100%;
   }
   .chip:hover { color: var(--text); border-color: var(--hairline-strong); }
   .chip.active { background: var(--blue-soft); border-color: rgba(10,132,255,0.42); color: var(--blue); }
@@ -243,26 +248,26 @@
 
   .sub-meta {
     display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-    margin-bottom: 12px; font-size: 12px; color: var(--text-2);
+    margin-bottom: 12px; font-size: 12px; color: var(--text-2); max-width: 100%;
   }
   .privacy-note {
     display: inline-flex; align-items: center; gap: 6px;
-    font-size: 11.5px; color: var(--text-3);
+    font-size: 11.5px; color: var(--text-3); max-width: 100%;
   }
 
   /* Scannable Apple-Style Job Card */
   .card {
     background: var(--surface); border: 1px solid var(--hairline);
     border-radius: var(--radius-lg); padding: 16px 18px; margin-bottom: 10px;
-    box-shadow: var(--specular);
+    box-shadow: var(--specular); max-width: 100%; overflow: hidden;
     transition: transform .18s var(--spring), border-color .18s, background .18s, box-shadow .18s;
   }
   .card:hover {
     background: var(--surface-hover); border-color: var(--hairline-strong);
     transform: translateY(-1px); box-shadow: var(--shadow-card), var(--specular);
   }
-  .card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-  .card-left { display: flex; align-items: flex-start; gap: 13px; min-width: 0; flex: 1; }
+  .card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; flex-wrap: wrap; min-width: 0; }
+  .card-left { display: flex; align-items: flex-start; gap: 13px; min-width: 0; flex: 1 1 260px; max-width: 100%; }
 
   .score-badge {
     width: 44px; height: 44px; border-radius: 13px; flex-shrink: 0;
@@ -276,39 +281,42 @@
   .sb-mid { background: var(--amber-soft); color: var(--amber); border: 1px solid rgba(255,159,10,0.28); }
   .sb-check { background: var(--surface-2); color: var(--text-2); border: 1px solid var(--hairline); }
 
-  .job-info { min-width: 0; flex: 1; }
+  .job-info { min-width: 0; flex: 1; max-width: 100%; overflow-wrap: anywhere; }
   .role-btn {
     background: none; border: none; padding: 0; text-align: left; cursor: pointer;
     font-family: var(--font); font-size: 15.5px; font-weight: 660; color: var(--text);
     letter-spacing: -0.02em; line-height: 1.3; transition: color .14s;
+    max-width: 100%; overflow-wrap: anywhere; word-break: break-word;
   }
   .role-btn:hover { color: var(--blue); }
   .comp-row {
     display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
-    margin-top: 4px; font-size: 12.5px; color: var(--text-2);
+    margin-top: 4px; font-size: 12.5px; color: var(--text-2); min-width: 0;
   }
   .comp-btn {
     background: none; border: none; padding: 0; cursor: pointer; font-family: var(--font);
     font-size: 13px; font-weight: 640; color: var(--text); letter-spacing: -0.01em;
+    max-width: 100%; text-align: left;
   }
   .comp-btn:hover { color: var(--blue); text-decoration: underline; }
   .dot-sep { color: var(--text-3); }
 
-  .card-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex-shrink: 0; }
+  .card-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; max-width: 100%; }
 
   .card-foot {
     display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
     margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--hairline);
-    font-size: 12px; color: var(--text-2);
+    font-size: 12px; color: var(--text-2); min-width: 0;
   }
-  .meta-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .meta-item { display: inline-flex; align-items: center; gap: 4.5px; }
+  .meta-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+  .meta-item { display: inline-flex; align-items: center; gap: 4.5px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 
   /* Ghost X-Ray & Metadata Tags */
   .tag {
     display: inline-flex; align-items: center; gap: 4px;
     padding: 2.5px 8.5px; border-radius: var(--radius-pill);
     font-size: 11px; font-weight: 620; letter-spacing: -0.005em; white-space: nowrap;
+    max-width: 100%; overflow: hidden; text-overflow: ellipsis;
   }
   .fx-fresh { background: var(--green-soft); color: var(--green); border: 1px solid rgba(48,209,88,0.3); }
   .fx-active { background: var(--blue-soft); color: var(--blue); border: 1px solid rgba(10,132,255,0.26); }
@@ -325,18 +333,19 @@
   }
 
   /* Ghost Index Leaderboard */
-  .bento { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-bottom: 16px; }
+  .bento { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: 10px; margin-bottom: 16px; max-width: 100%; }
   .bento-card {
     background: var(--surface); border: 1px solid var(--hairline); border-radius: var(--radius-lg);
-    padding: 16px 18px; box-shadow: var(--specular);
+    padding: 16px 18px; box-shadow: var(--specular); min-width: 0;
   }
   .bento-card .k { font-size: 11px; color: var(--text-3); font-weight: 650; text-transform: uppercase; letter-spacing: .04em; }
   .bento-card .v { font-size: 28px; font-weight: 760; letter-spacing: -0.03em; margin-top: 4px; font-variant-numeric: tabular-nums; }
   .bento-card .sub { font-size: 11.5px; color: var(--text-2); margin-top: 3px; }
 
   .table-wrap {
+    width: 100%; max-width: 100%;
     background: var(--surface); border: 1px solid var(--hairline);
-    border-radius: var(--radius-lg); overflow-x: auto; box-shadow: var(--specular);
+    border-radius: var(--radius-lg); overflow-x: auto; -webkit-overflow-scrolling: touch; box-shadow: var(--specular);
   }
   table.ghost-tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
   table.ghost-tbl th {
@@ -376,10 +385,14 @@
     background: var(--nav-glass); backdrop-filter: blur(34px) saturate(190%); -webkit-backdrop-filter: blur(34px) saturate(190%);
     border: 1px solid var(--hairline-strong); border-radius: 22px;
     box-shadow: var(--shadow-sheet);
-    transform: translateX(calc(100% + 28px)); transition: transform .32s var(--spring);
+    transform: translateX(calc(100% + 28px)); visibility: hidden; pointer-events: none;
+    transition: transform .32s var(--spring), visibility 0s linear .32s;
     display: flex; flex-direction: column; z-index: 50; overflow: hidden;
   }
-  .sheet.open { transform: translateX(0); }
+  .sheet.open {
+    transform: translateX(0); visibility: visible; pointer-events: auto;
+    transition: transform .32s var(--spring), visibility 0s linear 0s;
+  }
   .sheet-hdr {
     padding: 18px 20px 14px; border-bottom: 1px solid var(--hairline);
     display: flex; justify-content: space-between; align-items: flex-start; gap: 12px;
@@ -439,13 +452,17 @@
   .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
   @media (max-width: 760px) {
-    header.nav { padding: 10px 14px; }
+    header.nav { padding: 10px 14px; gap: 10px; }
     .container { padding: 16px 14px 48px; }
     .hero-title { font-size: 21px; }
     .hero-kpis { width: 100%; justify-content: flex-start; }
     .kpi { align-items: flex-start; }
+    .filter-shell { padding: 12px; }
+    .search-box { flex: 1 1 100%; }
+    .filter-row > .select { flex: 1 1 140px; width: 100%; }
     .card { padding: 14px; }
     .card-actions { width: 100%; }
+    .pager { flex-wrap: wrap; gap: 10px; }
     .sheet { top: 0; right: 0; bottom: 0; width: 100vw; max-width: 100vw; border-radius: 0; }
   }
 </style>
@@ -527,23 +544,77 @@ const LS_KEYS = {
 };
 
 const SKILL_LEXICON = [
-  'python','go','golang','rust','java','c++','c#','typescript','javascript','kotlin','scala','ruby','swift','sql',
-  'react','next.js','nextjs','node.js','nodejs','fastapi','django','flask','spring','graphql','grpc','rest',
-  'postgresql','postgres','mysql','mongodb','redis','cassandra','clickhouse','snowflake','bigquery','dynamodb','elasticsearch','sqlite','duckdb',
-  'kafka','rabbitmq','spark','flink','airflow','dbt','ray','trino','hadoop',
-  'kubernetes','k8s','docker','terraform','aws','gcp','azure','linux','ebpf','envoy','istio','prometheus','grafana','datadog','opentelemetry',
-  'distributed systems','microservices','consensus','raft','storage','networking','security','cryptography','zero trust','oauth','iam',
-  'machine learning','deep learning','llm','llms','rag','agents','pytorch','tensorflow','cuda','triton','vllm','inference','nlp','computer vision','embeddings','vector',
-  'ci/cd','github actions','devops','sre','reliability','observability','payments','fintech','ledger','trading','low latency','blockchain',
-  'android','ios','mobile','frontend','backend','fullstack','full-stack','product management','design systems','figma','analytics','data engineering','data science'
+  'python','go','golang','rust','java','c++','c#','typescript','javascript','kotlin','scala','ruby','swift','php','elixir','clojure','ocaml','zig','sql','nosql','bash','shell','solidity','verilog','systemverilog','vhdl','matlab',
+  'react','next.js','nextjs','vue','angular','svelte','node.js','nodejs','express','nestjs','fastapi','django','flask','spring','rails','laravel','.net','asp.net','graphql','grpc','protobuf','rest','websockets','tailwind','html','css','redux','webpack','vite',
+  'playwright','cypress','jest','pytest','selenium',
+  'postgresql','postgres','mysql','mariadb','mongodb','redis','memcached','cassandra','scylladb','clickhouse','snowflake','bigquery','redshift','dynamodb','spanner','cockroachdb','elasticsearch','opensearch','sqlite','duckdb','neo4j','pinecone','weaviate','qdrant','milvus','pgvector',
+  'kafka','pulsar','nats','rabbitmq','celery','temporal','spark','pyspark','flink','airflow','dagster','prefect','dbt','ray','trino','presto','hadoop','iceberg','delta lake','databricks','looker','tableau',
+  'kubernetes','k8s','helm','docker','terraform','pulumi','ansible','aws','ec2','s3','eks','ecs','gcp','gke','azure','aks','cloudflare','vercel','linux','unix','kernel','ebpf','tcp/ip','dns','bgp','envoy','istio','nginx','haproxy','prometheus','grafana','datadog','splunk','opentelemetry','jaeger','sentry',
+  'distributed systems','microservices','consensus','raft','paxos','storage','networking','virtualization','compilers','llvm','wasm','webassembly',
+  'security','appsec','devsecops','cryptography','zero trust','oauth','oidc','saml','iam','soc2','pci','penetration testing','threat modeling',
+  'machine learning','deep learning','reinforcement learning','llm','llms','rag','fine-tuning','rlhf','agents','mcp','pytorch','tensorflow','jax','scikit-learn','xgboost','lightgbm','transformers','cuda','triton','tensorrt','onnx','vllm','sglang','gpu','inference','mlops','nlp','computer vision','embeddings','vector search','robotics','ros','slam',
+  'ci/cd','github actions','jenkins','gitlab ci','argocd','devops','sre','site reliability','reliability','observability','chaos engineering',
+  'payments','fintech','ledger','risk','fraud','quant','quantitative','low latency','hft','market making','blockchain','web3','smart contracts',
+  'android','ios','swiftui','jetpack compose','react native','flutter','mobile','frontend','backend','fullstack','full-stack','embedded','firmware','rtos','fpga','asic',
+  'product management','design systems','figma','ux research','product analytics','a/b testing','experimentation','analytics','data engineering','data science','data platform','search','ranking','recommendations'
 ];
+
+const SKILL_ALIASES = {
+  golang: 'go',
+  k8s: 'kubernetes',
+  postgres: 'postgresql',
+  nextjs: 'next.js',
+  nodejs: 'node.js',
+  llms: 'llm',
+  'full-stack': 'fullstack',
+  'site reliability': 'sre',
+};
 
 const STOPWORDS = new Set([
   'the','and','for','with','that','this','from','your','you','are','our','will','have','has','not','but','all','any',
   'can','who','what','how','why','about','into','over','under','more','most','work','working','role','team','company',
-  'experience','years','strong','using','build','building','skills','ability','new','senior','staff','lead','engineer',
-  'software','developer','remote','hybrid','india','united','states','global','europe','full','time','hybrid','onsite'
+  'experience','years','strong','using','build','building','skills','ability','new','senior','staff','lead','principal',
+  'distinguished','fellow','junior','entry','mid','level','sr','jr','ii','iii','iv','vi','engineer','engineering',
+  'software','developer','specialist','solutions','solution','client','clients','tech','technical','technology',
+  'foundations','foundation','core','general','generalist','associate','manager','director','head','vice','president',
+  'vp','svp','evp','chief','member','operations','ops','enterprise','business','growth','partner','partners','account',
+  'executive','customer','customers','support','success','services','service','systems','system','platform','product',
+  'program','project','delivery','enablement','strategy','strategic','commercial','sales','marketing','recruiter',
+  'remote','hybrid','onsite','on-site','india','united','states','usa','us','uk','global','europe','emea','apac',
+  'amer','americas','regional','office','hq','full','part','time','contract','intern','internship','graduate','campus'
 ]);
+
+const REGION_COMP_RE = {
+  india: /\b(india|bengaluru|bangalore|hyderabad|mumbai|pune|delhi|new delhi|gurgaon|gurugram|noida|chennai|kolkata|ahmedabad|karnataka|telangana|maharashtra)\b|remote[\s,/()-]*india/i,
+  us: /\b(united states|u\.s\.a?\.?|usa|san francisco|new york|nyc|seattle|austin|boston|chicago|los angeles|denver|atlanta|miami|mountain view|palo alto|menlo park|sunnyvale|cupertino|redmond|bellevue|california|texas|washington|massachusetts|illinois|colorado|virginia|bay area|silicon valley|north america)\b|,\s*(ca|ny|wa|tx|ma|il|co|va|ga|fl|nc|nj|pa|or|az|ut|mn|oh|mi)\b/i,
+  europe: /\b(europe|emea|uk|united kingdom|england|london|dublin|ireland|amsterdam|netherlands|berlin|munich|germany|zurich|switzerland|paris|france|stockholm|sweden|madrid|barcelona|spain|warsaw|krakow|poland|prague|vienna|austria|lisbon|portugal|helsinki|finland|copenhagen|denmark|oslo|norway|tallinn|estonia|milan|italy|brussels|belgium)\b/i,
+  uk: /\b(uk|united kingdom|england|london|manchester|edinburgh|cambridge|oxford|bristol|scotland|wales)\b/i,
+  canada: /\b(canada|toronto|vancouver|montreal|ottawa|waterloo|calgary)\b/i,
+  remote: /\b(remote|anywhere|worldwide|global|distributed)\b/i,
+};
+
+function formatMatchedCompBand(job) {
+  const band = String(job?.comp_band || '').trim();
+  if (!band) return '';
+  const loc = String(job?.location || '').trim();
+  const isIndia = REGION_COMP_RE.india.test(loc) || (!loc && job?.region === 'India');
+  const isUs = REGION_COMP_RE.us.test(loc) || (!loc && job?.region === 'US');
+  const isEurope = REGION_COMP_RE.europe.test(loc) || (!loc && job?.region === 'Europe');
+  const isUk = REGION_COMP_RE.uk.test(loc);
+  const isCanada = REGION_COMP_RE.canada.test(loc);
+  const isRemote = REGION_COMP_RE.remote.test(loc) || job?.region === 'Remote';
+
+  if (band.includes('₹')) return isIndia ? band : '';
+  if (band.includes('€')) return (isEurope && !isUk && !isIndia && !isUs) ? band : '';
+  if (band.includes('£')) return isUk ? band : '';
+  if (band.includes('C$')) return isCanada ? band : '';
+  if (band.includes('$')) {
+    if (isUs) return band;
+    if (isRemote && !isIndia && !isEurope && !isCanada) return band;
+    return '';
+  }
+  return '';
+}
 
 const S = {
   mode: 'live_index',
@@ -661,8 +732,10 @@ function extractSkills(text) {
   const found = new Set();
   for (const sk of SKILL_LEXICON) {
     const escaped = sk.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const re = new RegExp(`(^|[^a-z0-9+#])${escaped}($|[^a-z0-9+#])`, 'i');
-    if (re.test(low)) found.add(sk);
+    const re = new RegExp(`(^|[^a-z0-9+#.])${escaped}($|[^a-z0-9+#])`, 'i');
+    if (re.test(low)) {
+      found.add(SKILL_ALIASES[sk] || sk);
+    }
   }
   return found;
 }
@@ -741,19 +814,12 @@ function computeMatchesForJobs(jobs) {
     }
     const cosine = (normA > 0 && normB > 0) ? (dot / (Math.sqrt(normA) * Math.sqrt(normB))) : 0;
 
-    // Skill overlap
+    // Strict skill overlap from curated engineering/tech skill lexicon only (never raw title fluff)
     const matched = [];
     const missing = [];
     for (const sk of doc.skills) {
       if (S.resumeSkills.has(sk)) matched.push(sk);
       else missing.push(sk);
-    }
-    // Also surface top non-skill title tokens missing if few explicit skills extracted
-    if (matched.length === 0 && missing.length === 0) {
-      for (const term of tokenize(doc.job.title).keys()) {
-        if (S.resumeTokens.has(term)) matched.push(term);
-        else missing.push(term);
-      }
     }
     const skillRatio = (matched.length + missing.length) > 0
       ? (matched.length / (matched.length + missing.length))
@@ -1133,7 +1199,7 @@ function renderJobCard(j, matchInfo) {
           <div class="comp-row">
             <button class="comp-btn" onclick="filterByCompany('${escJs(j.company_name)}')">${esc(j.company_name)}</button>
             ${j.department ? `<span class="dot-sep">·</span><span>${esc(j.department)}</span>` : ''}
-            ${j.salary_text ? `<span class="tag t-sal">${esc(j.salary_text)}</span>` : (j.comp_band ? `<span class="dot-sep">·</span><span>${esc(j.comp_band)}</span>` : '')}
+            ${j.salary_text ? `<span class="tag t-sal">${esc(j.salary_text)}</span>` : (() => { const cb = formatMatchedCompBand(j); return cb ? `<span class="dot-sep">·</span><span>${esc(cb)}</span>` : ''; })()}
           </div>
           ${skillsHtml}
         </div>
