@@ -54,6 +54,11 @@ def main():
     p_demo.add_argument("--host", default="127.0.0.1")
     p_demo.add_argument("--port", type=int, default=8765)
 
+    p_live = sub.add_parser("live", help="Launch Live Public Index mode (200+ verified ATS boards, zero PII)")
+    p_live.add_argument("--host", default="127.0.0.1")
+    p_live.add_argument("--port", type=int, default=8765)
+
+    sub.add_parser("mcp", help="Run Ghostless MCP stdio server (for Claude Desktop / Cursor)")
     sub.add_parser("status", help="Show SQLite JobOS stats")
 
     args = parser.parse_args()
@@ -90,8 +95,21 @@ def main():
         os.environ["JOBOS_DB_PATH"] = demo_db
         os.environ["JOBOS_DEMO"] = "1"
         os.environ["JOBOS_DISABLE_SCHEDULER"] = "1"
-        print(f"[JobOS Synthetic Demo] http://{args.host}:{args.port} (isolated temp DB, zero personal data)")
+        print(f"[Ghostless Synthetic Demo] http://{args.host}:{args.port} (isolated temp DB, zero personal data)")
         uvicorn.run("jobos.server:app", host=args.host, port=args.port, log_level="warning")
+        return
+
+    if args.cmd == "live":
+        import uvicorn
+        os.environ["JOBOS_LIVE_INDEX"] = "1"
+        os.environ.setdefault("JOBOS_DB_PATH", os.path.join(tempfile.gettempdir(), "ghostless_live.db"))
+        print(f"[Ghostless Live Public Index] http://{args.host}:{args.port} (200+ verified ATS boards, zero PII)")
+        uvicorn.run("jobos.server:app", host=args.host, port=args.port, log_level="warning")
+        return
+
+    if args.cmd == "mcp":
+        from .mcp_server import main as mcp_main
+        mcp_main()
         return
 
     init_db()

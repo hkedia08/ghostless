@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ghostless"
-version = "0.1.0"
-description = "Zero ghost jobs — direct ATS job radar, original first_published freshness filter, referral matcher, and safe autofill"
+version = "3.0.0"
+description = "Zero ghost jobs — live direct-ATS job engine, Ghost X-Ray repost detection, client-side resume matcher, RSS alerts & MCP server"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Harsh Kedia", email = "harshkedia600@gmail.com" }]
-keywords = ["ghost-jobs", "jobs", "ats", "greenhouse", "ashby", "lever", "career", "fastapi", "sqlite"]
+keywords = ["ghost-jobs", "jobs", "ats", "greenhouse", "ashby", "lever", "smartrecruiters", "mcp", "fastapi", "sqlite"]
 dependencies = [
     "fastapi>=0.115",
     "uvicorn>=0.32",
@@ -33,6 +33,7 @@ dev = [
 
 [project.scripts]
 ghostless = "jobos.cli:main"
+ghostless-mcp = "jobos.mcp_server:main"
 jobos = "jobos.cli:main"
 
 [tool.setuptools.packages.find]

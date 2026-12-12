@@ -107,6 +107,8 @@ def init_db() -> None:
         region TEXT DEFAULT '',
         url TEXT NOT NULL,
         posted_at TEXT DEFAULT '',
+        first_published_at TEXT DEFAULT '',
+        updated_at TEXT DEFAULT '',
         first_seen_at TEXT NOT NULL,
         last_seen_at TEXT NOT NULL,
         fit_score INTEGER DEFAULT 0,
@@ -115,9 +117,15 @@ def init_db() -> None:
         status TEXT DEFAULT 'NEW',
         is_new_this_run INTEGER DEFAULT 1,
         age_days INTEGER DEFAULT 999,
+        days_open INTEGER DEFAULT 0,
+        repost_count INTEGER DEFAULT 0,
+        freshness_tier TEXT DEFAULT 'ACTIVE',
+        ghost_reason TEXT DEFAULT '',
         work_mode TEXT DEFAULT '',
         fit_reasons TEXT DEFAULT '',
-        salary_text TEXT DEFAULT ''
+        salary_text TEXT DEFAULT '',
+        department TEXT DEFAULT '',
+        description_snippet TEXT DEFAULT ''
     );
 
     CREATE INDEX IF NOT EXISTS idx_jobs_score ON jobs(fit_score DESC);
@@ -126,6 +134,12 @@ def init_db() -> None:
     CREATE INDEX IF NOT EXISTS idx_jobs_status_score ON jobs(status, fit_score DESC, age_days ASC);
     CREATE INDEX IF NOT EXISTS idx_jobs_region_status ON jobs(region, status);
     CREATE INDEX IF NOT EXISTS idx_jobs_age ON jobs(age_days);
+
+    CREATE TABLE IF NOT EXISTS event_counters (
+        event_name TEXT PRIMARY KEY,
+        count INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
+    );
 
     CREATE TABLE IF NOT EXISTS applications (
         job_hash TEXT PRIMARY KEY,
@@ -173,14 +187,68 @@ def init_db() -> None:
     existing_cols = {r[1] for r in conn.execute("PRAGMA table_info(jobs)").fetchall()}
     for col, coldef in [
         ("age_days", "INTEGER DEFAULT 999"),
+        ("days_open", "INTEGER DEFAULT 0"),
+        ("first_published_at", "TEXT DEFAULT ''"),
+        ("updated_at", "TEXT DEFAULT ''"),
+        ("repost_count", "INTEGER DEFAULT 0"),
+        ("freshness_tier", "TEXT DEFAULT 'ACTIVE'"),
+        ("ghost_reason", "TEXT DEFAULT ''"),
         ("work_mode", "TEXT DEFAULT ''"),
         ("fit_reasons", "TEXT DEFAULT ''"),
         ("salary_text", "TEXT DEFAULT ''"),
+        ("department", "TEXT DEFAULT ''"),
+        ("description_snippet", "TEXT DEFAULT ''"),
     ]:
         if col not in existing_cols:
             conn.execute(f"ALTER TABLE jobs ADD COLUMN {col} {coldef}")
+    conn.executescript("""
+        CREATE INDEX IF NOT EXISTS idx_jobs_freshness ON jobs(freshness_tier, status, days_open ASC);
+        CREATE INDEX IF NOT EXISTS idx_jobs_days_open ON jobs(days_open ASC, fit_score DESC);
+        CREATE INDEX IF NOT EXISTS idx_jobs_company_freshness ON jobs(company_name, status, freshness_tier);
+    """)
     conn.commit()
     conn.close()
+
+
+def increment_event(event_name: str, delta: int = 1) -> None:
+    """Increment a cookieless aggregate counter in SQLite (zero PII)."""
+    conn = get_conn()
+    try:
+        conn.execute(
+            """
+            INSERT INTO event_counters (event_name, count, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(event_name) DO UPDATE SET
+                count = count + excluded.count,
+                updated_at = excluded.updated_at
+            """,
+            (event_name, delta, utc_now()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_event_counters() -> dict[str, int]:
+    """Return aggregate cookieless event counts."""
+    defaults = {
+        "searches": 0,
+        "applies": 0,
+        "resume_matches": 0,
+        "rss_fetches": 0,
+        "ghost_reports": 0,
+        "referral_clicks": 0,
+    }
+    conn = get_conn()
+    try:
+        rows = conn.execute("SELECT event_name, count FROM event_counters").fetchall()
+        for r in rows:
+            defaults[str(r[0])] = int(r[1])
+    except sqlite3.OperationalError:
+        pass
+    finally:
+        conn.close()
+    return defaults
 
 
 def get_stats() -> dict:

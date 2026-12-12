@@ -3,7 +3,7 @@
   "framework": "fastapi",
   "functions": {
     "api/index.py": {
-      "excludeFiles": "{tests/**,.github/**,feeds/**}"
+      "excludeFiles": "{tests/**,.github/**}"
     }
   }
 }

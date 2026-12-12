@@ -9,23 +9,44 @@ import tempfile
 import threading
 import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime, UTC
+from email.utils import format_datetime
 from pathlib import Path
+from urllib.parse import urlencode
+from xml.sax.saxutils import escape as xml_escape
+
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
+
+from .applier import append_to_job_tracker, fill_ats_form, load_profile
+from .bootstrap import (
+    detect_ats_from_url,
+    norm_name,
+    probe_company,
+    run_ats_discovery,
+    sync_master_and_existing_feeds,
+)
 from .db import (
-    init_db,
-    get_conn,
-    get_stats,
-    utc_now,
     ROOT_DIR,
     active_db_path,
-    set_session_db_path,
+    get_conn,
+    get_event_counters,
+    get_stats,
+    increment_event,
+    init_db,
     reset_session_db_path,
+    set_session_db_path,
+    utc_now,
 )
-from .bootstrap import sync_master_and_existing_feeds, norm_name, detect_ats_from_url, probe_company, run_ats_discovery
-from .scanner import run_full_scan, fetch_feed, score_job, make_job_hash
-from .applier import append_to_job_tracker, fill_ats_form, load_profile
+from .ghost_xray import parse_iso_datetime
+from .live_index import (
+    LIVE_INDEX_STATE,
+    live_index_background_loop,
+    query_ghost_index,
+    seed_cold_boot_fallback,
+)
+from .scanner import fetch_feed, make_job_hash, run_full_scan, score_job
 
 UI_PATH = ROOT_DIR / "jobos" / "ui" / "index.html"
 SCAN_STATE = {"running": False, "last_result": None, "error": None}
@@ -35,9 +56,43 @@ _DEMO_SID_RE = re.compile(r"^[0-9a-f]{32}$")
 _DEMO_MAX_SESSIONS = 128
 _DEMO_LOCK = threading.Lock()
 
+_BOT_UA_RE = re.compile(
+    r"(bot|crawl|spider|slurp|headless|curl|wget|python-urllib|python-requests|httpx|"
+    r"kube-probe|healthcheck|uptime|monitoring|pingdom|datadog|statuscake|go-http-client)",
+    re.I,
+)
+
+_ALLOWED_EVENT_MAP = {
+    "search": "searches",
+    "apply": "applies",
+    "resume_match": "resume_matches",
+    "rss_fetch": "rss_fetches",
+    "ghost_report": "ghost_reports",
+    "referral_click": "referral_clicks",
+}
+
+
+def _is_live_index() -> bool:
+    return os.environ.get("JOBOS_LIVE_INDEX") == "1"
+
 
 def _is_demo() -> bool:
-    return os.environ.get("JOBOS_DEMO") == "1"
+    return os.environ.get("JOBOS_DEMO") == "1" and not _is_live_index()
+
+
+def _runtime_mode() -> str:
+    if _is_live_index():
+        return "live_index"
+    if _is_demo():
+        return "demo"
+    return "local"
+
+
+def _is_bot_request(request: Request) -> bool:
+    ua = request.headers.get("user-agent", "")
+    if not ua or _BOT_UA_RE.search(ua):
+        return True
+    return False
 
 
 def _demo_sessions_dir() -> Path:
@@ -103,17 +158,24 @@ def _resolve_demo_session(cookie_sid: str | None) -> tuple[str, Path, bool]:
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     init_db()
-    if _is_demo():
+    scheduler_task = None
+    if _is_live_index():
+        seed_cold_boot_fallback()
+        if os.environ.get("JOBOS_DISABLE_SCHEDULER") != "1":
+            interval_h = float(os.environ.get("JOBOS_REFRESH_HOURS", "6") or "6")
+            scheduler_task = asyncio.create_task(live_index_background_loop(interval_hours=interval_h))
+    elif _is_demo():
         _ensure_demo_template()
         from .demo_seed import seed_demo_db
+
         conn = get_conn()
         has_jobs = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
         conn.close()
         if has_jobs == 0:
             seed_demo_db()
-    scheduler_task = None
-    if os.environ.get("JOBOS_DISABLE_SCHEDULER") != "1":
-        scheduler_task = asyncio.create_task(_daily_scheduler_loop())
+    else:
+        if os.environ.get("JOBOS_DISABLE_SCHEDULER") != "1":
+            scheduler_task = asyncio.create_task(_daily_scheduler_loop())
     try:
         yield
     finally:
@@ -125,7 +187,7 @@ async def _lifespan(_app: FastAPI):
                 pass
 
 
-app = FastAPI(title="JobOS API", version="2.0.0", lifespan=_lifespan)
+app = FastAPI(title="Ghostless API", version="3.0.0", lifespan=_lifespan)
 
 
 @app.middleware("http")
@@ -165,6 +227,10 @@ class ApplyRequest(BaseModel):
     live: bool = False
 
 
+class EventPing(BaseModel):
+    event: str
+
+
 class PreferencesUpdate(BaseModel):
     include_keywords: list[str] = Field(default_factory=list)
     exclude_keywords: list[str] = Field(default_factory=list)
@@ -198,6 +264,123 @@ async def _daily_scheduler_loop():
             await asyncio.sleep(1800)
 
 
+def _build_jobs_where(
+    *,
+    q: str = "",
+    tier: str = "",
+    loc: str = "",
+    lane: str = "",
+    status: str = "NEW",
+    freshness: str = "",
+    hide_applied: bool = False,
+    min_score: int = 0,
+    only_new: bool = False,
+    company: str = "",
+) -> tuple[str, list]:
+    where = ["1=1"]
+    params: list = []
+
+    if status and status != "ALL":
+        where.append("j.status = ?")
+        params.append(status)
+    if tier:
+        where.append("j.tier LIKE ?")
+        params.append(f"{tier}%")
+    if lane:
+        where.append("j.apply_lane = ?")
+        params.append(lane)
+
+    f = (freshness or "").strip().lower()
+    if f == "1d":
+        where.append("j.days_open <= 1 AND j.freshness_tier != 'GHOST'")
+    elif f in ("3d", "fresh_72h", "fresh"):
+        where.append("j.freshness_tier = 'FRESH'")
+    elif f == "7d":
+        where.append("j.days_open <= 7 AND j.freshness_tier != 'GHOST'")
+    elif f in ("no_ghost", "hide_ghosts"):
+        where.append("j.freshness_tier != 'GHOST' AND (j.age_days < 30 OR j.age_days >= 900 OR j.days_open <= 45)")
+    elif f == "active":
+        where.append("j.freshness_tier IN ('FRESH', 'ACTIVE')")
+    elif f == "aging":
+        where.append("j.freshness_tier = 'AGING'")
+    elif f == "ghost":
+        where.append("j.freshness_tier = 'GHOST'")
+
+    if hide_applied and not _is_live_index():
+        where.append("c.tracker_status NOT IN ('Applied', 'Applied (+Referral)', 'Interviewing', 'Rejected', 'Offer')")
+    if min_score > 0:
+        where.append("j.fit_score >= ?")
+        params.append(min_score)
+    if only_new:
+        where.append("j.is_new_this_run = 1")
+    if company:
+        where.append("j.company_name = ?")
+        params.append(company)
+    if q.strip():
+        like = f"%{q.strip().lower()}%"
+        where.append(
+            "(LOWER(j.company_name) LIKE ? OR LOWER(j.title) LIKE ? OR LOWER(j.location) LIKE ? OR LOWER(c.domain) LIKE ? OR LOWER(j.department) LIKE ?)"
+        )
+        params.extend([like, like, like, like, like])
+
+    loc_norm = (loc or "").strip().lower()
+    if loc_norm == "india":
+        where.append(
+            "(j.region = 'India' OR LOWER(j.location) LIKE '%india%' OR LOWER(j.location) LIKE '%bengaluru%' OR LOWER(j.location) LIKE '%bangalore%' OR LOWER(j.location) LIKE '%hyderabad%' OR LOWER(j.location) LIKE '%pune%' OR LOWER(j.location) LIKE '%gurgaon%' OR LOWER(j.location) LIKE '%gurugram%' OR LOWER(j.location) LIKE '%mumbai%' OR LOWER(j.location) LIKE '%noida%' OR LOWER(j.location) LIKE '%chennai%')"
+        )
+    elif loc_norm == "us":
+        where.append(
+            "(j.region = 'US' OR LOWER(j.location) LIKE '%united states%' OR LOWER(j.location) LIKE '%usa%' OR LOWER(j.location) LIKE '%san francisco%' OR LOWER(j.location) LIKE '%new york%' OR LOWER(j.location) LIKE '%seattle%' OR LOWER(j.location) LIKE '%austin%' OR LOWER(j.location) LIKE '%boston%' OR LOWER(j.location) LIKE '%california%' OR LOWER(j.location) LIKE '%texas%')"
+        )
+    elif loc_norm in ("europe", "hubs"):
+        where.append(
+            "(j.region = 'Europe' OR LOWER(j.location) LIKE '%london%' OR LOWER(j.location) LIKE '%dublin%' OR LOWER(j.location) LIKE '%amsterdam%' OR LOWER(j.location) LIKE '%berlin%' OR LOWER(j.location) LIKE '%munich%' OR LOWER(j.location) LIKE '%zurich%' OR LOWER(j.location) LIKE '%paris%' OR LOWER(j.location) LIKE '%stockholm%' OR LOWER(j.location) LIKE '%europe%' OR LOWER(j.location) LIKE '%united kingdom%' OR LOWER(j.location) LIKE '%germany%' OR LOWER(j.location) LIKE '%ireland%' OR LOWER(j.location) LIKE '%singapore%' OR LOWER(j.location) LIKE '%dubai%' OR LOWER(j.location) LIKE '%toronto%')"
+        )
+    elif loc_norm == "remote":
+        where.append(
+            "(j.region = 'Remote' OR LOWER(j.work_mode) = 'remote' OR LOWER(j.location) LIKE '%remote%' OR LOWER(j.location) LIKE '%anywhere%' OR LOWER(j.location) LIKE '%worldwide%' OR LOWER(j.location) LIKE '%global%')"
+        )
+
+    return " AND ".join(where), params
+
+
+def _collect_live_metrics() -> dict:
+    conn = get_conn()
+    try:
+        companies = conn.execute("SELECT COUNT(*) FROM companies").fetchone()[0]
+        companies_indexed = conn.execute("SELECT COUNT(*) FROM companies WHERE jobs_found > 0").fetchone()[0]
+        active_jobs = conn.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW'").fetchone()[0]
+        fresh_72h = conn.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier = 'FRESH'").fetchone()[0]
+        fresh_7d = conn.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier != 'GHOST' AND days_open <= 7").fetchone()[0]
+        active_tier = conn.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier = 'ACTIVE'").fetchone()[0]
+        aging_jobs = conn.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier = 'AGING'").fetchone()[0]
+        ghost_jobs = conn.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier = 'GHOST'").fetchone()[0]
+        reposted_jobs = conn.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND repost_count > 0").fetchone()[0]
+        last_run_row = conn.execute("SELECT finished_at, duration_sec, feeds_ok, feeds_err FROM runs ORDER BY id DESC LIMIT 1").fetchone()
+    finally:
+        conn.close()
+
+    last_crawl_at = LIVE_INDEX_STATE.get("last_finished_at") or (last_run_row["finished_at"] if last_run_row else None)
+    return {
+        "ok": True,
+        "mode": _runtime_mode(),
+        "companies": companies,
+        "companies_indexed": companies_indexed,
+        "active_jobs": active_jobs,
+        "live_jobs": active_jobs,
+        "fresh_jobs": fresh_7d,
+        "fresh_72h_jobs": fresh_72h,
+        "active_tier_jobs": active_tier,
+        "aging_jobs": aging_jobs,
+        "ghost_jobs": ghost_jobs,
+        "reposted_jobs": reposted_jobs,
+        "last_crawl_at": last_crawl_at,
+        "scan_running": SCAN_STATE["running"] or bool(LIVE_INDEX_STATE.get("running")),
+        "indexing": dict(LIVE_INDEX_STATE),
+        "events": get_event_counters(),
+    }
+
+
 @app.get("/", response_class=HTMLResponse)
 def serve_ui():
     if not UI_PATH.exists():
@@ -205,15 +388,186 @@ def serve_ui():
     return UI_PATH.read_text(encoding="utf-8")
 
 
+@app.get("/og-image.svg")
+def serve_og_image():
+    svg = """<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#05060a"/>
+      <stop offset="100%" stop-color="#0e1320"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="15%" r="65%">
+      <stop offset="0%" stop-color="#0a84ff" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#0a84ff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1200" height="630" fill="url(#bg)"/>
+  <rect width="1200" height="630" fill="url(#glow)"/>
+  <g transform="translate(88 92)">
+    <rect width="64" height="64" rx="18" fill="#0a84ff"/>
+    <circle cx="32" cy="32" r="18" fill="none" stroke="#fff" stroke-width="4"/>
+    <circle cx="32" cy="32" r="6" fill="#30d158"/>
+    <path d="M16 48L48 16" stroke="#ff453a" stroke-width="4.5" stroke-linecap="round"/>
+    <text x="86" y="45" fill="#f5f5f7" font-family="-apple-system,BlinkMacSystemFont,Inter,sans-serif" font-size="38" font-weight="700" letter-spacing="-1">Ghostless</text>
+  </g>
+  <text x="88" y="255" fill="#f5f5f7" font-family="-apple-system,BlinkMacSystemFont,Inter,sans-serif" font-size="68" font-weight="750" letter-spacing="-2.4">Zero ghost jobs.</text>
+  <text x="88" y="335" fill="#a1a1a6" font-family="-apple-system,BlinkMacSystemFont,Inter,sans-serif" font-size="62" font-weight="650" letter-spacing="-2">Direct from company ATS APIs.</text>
+  <text x="88" y="410" fill="#8e8e93" font-family="-apple-system,BlinkMacSystemFont,Inter,sans-serif" font-size="27">200+ live Greenhouse, Ashby, Lever &amp; SmartRecruiters boards · Ghost X-Ray · 100% browser-local resume match</text>
+  <g transform="translate(88 475)">
+    <rect width="215" height="52" rx="26" fill="rgba(48,209,88,0.16)" stroke="rgba(48,209,88,0.4)"/>
+    <text x="107" y="33" text-anchor="middle" fill="#30d158" font-family="-apple-system,Inter,sans-serif" font-size="20" font-weight="600">FRESH &lt;=72h</text>
+    <rect x="235" width="245" height="52" rx="26" fill="rgba(10,132,255,0.16)" stroke="rgba(10,132,255,0.4)"/>
+    <text x="357" y="33" text-anchor="middle" fill="#4aa3ff" font-family="-apple-system,Inter,sans-serif" font-size="20" font-weight="600">Ghost X-Ray Index</text>
+    <rect x="500" width="265" height="52" rx="26" fill="rgba(255,159,10,0.16)" stroke="rgba(255,159,10,0.4)"/>
+    <text x="632" y="33" text-anchor="middle" fill="#ffb340" font-family="-apple-system,Inter,sans-serif" font-size="20" font-weight="600">Local Resume Match</text>
+    <rect x="785" width="230" height="52" rx="26" fill="rgba(191,90,242,0.16)" stroke="rgba(191,90,242,0.4)"/>
+    <text x="900" y="33" text-anchor="middle" fill="#d08cff" font-family="-apple-system,Inter,sans-serif" font-size="20" font-weight="600">RSS + MCP Ready</text>
+  </g>
+</svg>"""
+    return Response(content=svg, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=86400"})
+
+
 @app.get("/healthz")
 def api_healthz():
+    return _collect_live_metrics()
+
+
+@app.get("/api/stats/live")
+def api_stats_live():
+    return _collect_live_metrics()
+
+
+@app.post("/api/events")
+def api_track_event(body: EventPing, request: Request):
+    """Lightweight cookieless aggregate counter — ignores bots and stores zero PII."""
+    col = _ALLOWED_EVENT_MAP.get(body.event.strip().lower())
+    if not col:
+        raise HTTPException(status_code=400, detail="Unsupported event type")
+    if _is_bot_request(request):
+        return {"ok": True, "counted": False}
+    increment_event(col)
+    return {"ok": True, "counted": True}
+
+
+@app.get("/api/ghost-index")
+def api_ghost_index(
+    q: str = "",
+    sort: str = "ghost_pct",
+    min_jobs: int = Query(1, ge=1, le=500),
+    limit: int = Query(100, ge=1, le=500),
+):
+    return query_ghost_index(q=q, sort=sort, min_jobs=min_jobs, limit=limit)
+
+
+@app.get("/api/feed.xml")
+def api_rss_feed(
+    request: Request,
+    q: str = "",
+    loc: str = "",
+    company: str = "",
+    freshness: str = "no_ghost",
+    min_score: int = Query(0, ge=0, le=100),
+    tier: str = "",
+    limit: int = Query(50, ge=1, le=200),
+):
+    if not _is_bot_request(request):
+        increment_event("rss_fetches")
+
+    where_sql, params = _build_jobs_where(
+        q=q,
+        tier=tier,
+        loc=loc,
+        status="NEW",
+        freshness=freshness,
+        min_score=min_score,
+        company=company,
+    )
     conn = get_conn()
     try:
-        jobs = conn.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW'").fetchone()[0]
-        companies = conn.execute("SELECT COUNT(*) FROM companies").fetchone()[0]
+        rows = conn.execute(
+            f"""
+            SELECT j.job_hash, j.company_name, j.title, j.location, j.region, j.ats_type, j.url,
+                   j.posted_at, j.first_published_at, j.updated_at, j.first_seen_at,
+                   j.days_open, j.freshness_tier, j.repost_count, j.ghost_reason,
+                   j.fit_score, j.work_mode, j.salary_text, j.department
+            FROM jobs j
+            JOIN companies c ON c.name = j.company_name
+            WHERE {where_sql}
+            ORDER BY j.days_open ASC, j.fit_score DESC
+            LIMIT ?
+            """,
+            params + [limit],
+        ).fetchall()
     finally:
         conn.close()
-    return {"ok": True, "companies": companies, "active_jobs": jobs, "scan_running": SCAN_STATE["running"]}
+
+    base = str(request.base_url).rstrip("/")
+    query_pairs = {
+        k: v
+        for k, v in [
+            ("q", q),
+            ("loc", loc),
+            ("company", company),
+            ("freshness", freshness),
+            ("min_score", str(min_score) if min_score else ""),
+            ("tier", tier),
+        ]
+        if v
+    }
+    self_url = f"{base}/api/feed.xml" + (f"?{urlencode(query_pairs)}" if query_pairs else "")
+    title_parts = ["Ghostless Fresh Jobs"]
+    if q:
+        title_parts.append(f"'{q}'")
+    if loc:
+        title_parts.append(loc.upper())
+    if company:
+        title_parts.append(company)
+    feed_title = " · ".join(title_parts)
+    now_rfc = format_datetime(datetime.now(UTC))
+
+    items_xml: list[str] = []
+    for r in rows:
+        pub_dt = parse_iso_datetime(r["first_published_at"] or r["posted_at"] or r["first_seen_at"]) or datetime.now(UTC)
+        pub_rfc = format_datetime(pub_dt)
+        tier_label = r["freshness_tier"] or "ACTIVE"
+        days = int(r["days_open"] or 0)
+        desc_bits = [
+            f"{r['company_name']} — {r['title']}",
+            f"Location: {r['location'] or 'Global'} ({r['work_mode'] or 'On-site'})",
+            f"Ghost X-Ray: {tier_label} · Open {days}d · Reposts: {int(r['repost_count'] or 0)}",
+            f"ATS: {r['ats_type'] or 'direct'} · Fit Score: {r['fit_score']}/100",
+        ]
+        if r["salary_text"]:
+            desc_bits.append(f"Comp: {r['salary_text']}")
+        if r["ghost_reason"]:
+            desc_bits.append(f"Signal: {r['ghost_reason']}")
+        item_title = f"[{tier_label} · {days}d] {r['company_name']}: {r['title']}"
+        items_xml.append(
+            "    <item>\n"
+            f"      <title>{xml_escape(item_title)}</title>\n"
+            f"      <link>{xml_escape(r['url'])}</link>\n"
+            f'      <guid isPermaLink="false">ghostless:{xml_escape(r["job_hash"])}</guid>\n'
+            f"      <pubDate>{xml_escape(pub_rfc)}</pubDate>\n"
+            f"      <category>{xml_escape(tier_label)}</category>\n"
+            f"      <description>{xml_escape(' | '.join(desc_bits))}</description>\n"
+            "    </item>"
+        )
+
+    xml_doc = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">\n'
+        "  <channel>\n"
+        f"    <title>{xml_escape(feed_title)}</title>\n"
+        f"    <link>{xml_escape(base + '/')}</link>\n"
+        f'    <atom:link href="{xml_escape(self_url)}" rel="self" type="application/rss+xml" />\n'
+        "    <description>Direct-ATS jobs filtered by Ghostless Ghost X-Ray (zero repost spam).</description>\n"
+        "    <language>en-us</language>\n"
+        f"    <lastBuildDate>{xml_escape(now_rfc)}</lastBuildDate>\n"
+        + ("\n".join(items_xml) + "\n" if items_xml else "")
+        + "  </channel>\n"
+        "</rss>\n"
+    )
+    return Response(content=xml_doc, media_type="application/rss+xml; charset=utf-8")
 
 
 @app.get("/api/export/csv", response_class=PlainTextResponse)
@@ -223,10 +577,10 @@ def api_export_csv(status: str = "NEW", min_score: int = 60, limit: int = Query(
         rows = conn.execute(
             """
             SELECT company_name, tier, title, location, region, work_mode, fit_score, fit_label,
-                   apply_lane, age_days, posted_at, url
+                   apply_lane, days_open, freshness_tier, repost_count, posted_at, url
             FROM jobs
             WHERE (? = 'ALL' OR status = ?) AND fit_score >= ?
-            ORDER BY fit_score DESC, age_days ASC
+            ORDER BY fit_score DESC, days_open ASC
             LIMIT ?
             """,
             (status, status, min_score, limit),
@@ -235,13 +589,13 @@ def api_export_csv(status: str = "NEW", min_score: int = 60, limit: int = Query(
         conn.close()
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["company", "tier", "title", "location", "region", "work_mode", "fit_score", "fit_label", "apply_lane", "age_days", "posted_at", "url"])
+    writer.writerow(["company", "tier", "title", "location", "region", "work_mode", "fit_score", "fit_label", "apply_lane", "days_open", "freshness_tier", "repost_count", "posted_at", "url"])
     for r in rows:
         writer.writerow(list(r))
     return PlainTextResponse(
         buf.getvalue(),
         media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": 'attachment; filename="jobos-jobs.csv"'},
+        headers={"Content-Disposition": 'attachment; filename="ghostless-jobs.csv"'},
     )
 
 
@@ -253,6 +607,8 @@ def _prefs_file() -> Path:
 
 @app.get("/api/preferences")
 def api_get_preferences():
+    if _is_live_index():
+        return {"include_keywords": [], "exclude_keywords": [], "strong_skills": [], "allow_us_only": True, "client_only": True}
     p = _prefs_file()
     if not p.exists():
         return {"include_keywords": [], "exclude_keywords": [], "strong_skills": [], "allow_us_only": False}
@@ -268,15 +624,18 @@ def api_get_preferences():
 
 @app.put("/api/preferences")
 def api_update_preferences(body: PreferencesUpdate):
-    p = _prefs_file()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    data = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
-    data["preferences"] = {
+    cleaned = {
         "include_keywords": [w.strip() for w in body.include_keywords if w.strip()],
         "exclude_keywords": [w.strip() for w in body.exclude_keywords if w.strip()],
         "strong_skills": [w.strip() for w in body.strong_skills if w.strip()],
         "allow_us_only": bool(body.allow_us_only),
     }
+    if _is_live_index():
+        return {"ok": True, "preferences": cleaned, "client_only": True}
+    p = _prefs_file()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    data = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    data["preferences"] = cleaned
     p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     return {"ok": True, "preferences": data["preferences"]}
 
@@ -286,11 +645,19 @@ def api_stats():
     conn = get_conn()
     cur = conn.cursor()
     stats = get_stats()
+    stats["mode"] = _runtime_mode()
     stats["saved_jobs"] = cur.execute("SELECT COUNT(*) FROM jobs WHERE status = 'SAVED'").fetchone()[0]
     stats["skipped_jobs"] = cur.execute("SELECT COUNT(*) FROM jobs WHERE status = 'SKIPPED'").fetchone()[0]
     stats["to_apply_jobs"] = cur.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW'").fetchone()[0]
     stats["auto_form_jobs"] = cur.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND apply_lane = 'AUTO_FORM'").fetchone()[0]
     stats["contacts_total"] = cur.execute("SELECT COUNT(*) FROM contacts").fetchone()[0]
+    stats["fresh_jobs"] = cur.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier != 'GHOST' AND days_open <= 7").fetchone()[0]
+    stats["fresh_72h_jobs"] = cur.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier = 'FRESH'").fetchone()[0]
+    stats["active_tier_jobs"] = cur.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier = 'ACTIVE'").fetchone()[0]
+    stats["aging_jobs"] = cur.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier = 'AGING'").fetchone()[0]
+    stats["ghost_jobs"] = cur.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier = 'GHOST'").fetchone()[0]
+    stats["reposted_jobs"] = cur.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND repost_count > 0").fetchone()[0]
+    stats["companies_indexed"] = cur.execute("SELECT COUNT(*) FROM companies WHERE jobs_found > 0").fetchone()[0]
     stats["tier_breakdown"] = [
         {"tier": r[0], "total": r[1], "api": r[2], "open_jobs": r[3]}
         for r in cur.execute("""
@@ -305,13 +672,16 @@ def api_stats():
     ]
     last_run = cur.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 1").fetchone()
     stats["last_run"] = dict(last_run) if last_run else None
-    stats["scan_running"] = SCAN_STATE["running"]
+    stats["scan_running"] = SCAN_STATE["running"] or bool(LIVE_INDEX_STATE.get("running"))
+    stats["indexing"] = dict(LIVE_INDEX_STATE)
+    stats["events"] = get_event_counters()
     conn.close()
     return stats
 
 
 @app.get("/api/jobs")
 def api_jobs(
+    request: Request,
     q: str = "",
     tier: str = "",
     loc: str = "",
@@ -327,88 +697,77 @@ def api_jobs(
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=10, le=200),
 ):
+    if q.strip() and not _is_bot_request(request):
+        increment_event("searches")
+
     conn = get_conn()
     cur = conn.cursor()
 
-    where = ["1=1"]
-    params = []
+    where_sql, params = _build_jobs_where(
+        q=q,
+        tier=tier,
+        loc=loc,
+        lane=lane,
+        status=status,
+        freshness=freshness,
+        hide_applied=hide_applied,
+        min_score=min_score,
+        only_new=only_new,
+        company=company,
+    )
 
-    if status and status != "ALL":
-        where.append("j.status = ?")
-        params.append(status)
-    if tier:
-        where.append("j.tier LIKE ?")
-        params.append(f"{tier}%")
-    if lane:
-        where.append("j.apply_lane = ?")
-        params.append(lane)
-    if freshness == "1d":
-        where.append("j.age_days <= 1")
-    elif freshness == "3d":
-        where.append("j.age_days <= 3")
-    elif freshness == "7d":
-        where.append("j.age_days <= 7")
-    elif freshness == "no_ghost":
-        where.append("(j.age_days < 30 OR j.age_days >= 900)")
-    if hide_applied:
-        where.append("c.tracker_status NOT IN ('Applied', 'Applied (+Referral)', 'Interviewing', 'Rejected', 'Offer')")
-    if min_score > 0:
-        where.append("j.fit_score >= ?")
-        params.append(min_score)
-    if only_new:
-        where.append("j.is_new_this_run = 1")
-    if company:
-        where.append("j.company_name = ?")
-        params.append(company)
-    if q.strip():
-        like = f"%{q.strip().lower()}%"
-        where.append("(LOWER(j.company_name) LIKE ? OR LOWER(j.title) LIKE ? OR LOWER(j.location) LIKE ? OR LOWER(c.domain) LIKE ?)")
-        params.extend([like, like, like, like])
-    if loc == "india":
-        where.append("(LOWER(j.location) LIKE '%india%' OR LOWER(j.location) LIKE '%bengaluru%' OR LOWER(j.location) LIKE '%bangalore%' OR LOWER(j.location) LIKE '%hyderabad%' OR LOWER(j.location) LIKE '%pune%' OR LOWER(j.location) LIKE '%gurgaon%' OR LOWER(j.location) LIKE '%gurugram%' OR LOWER(j.location) LIKE '%mumbai%' OR LOWER(j.location) LIKE '%noida%' OR LOWER(j.location) LIKE '%chennai%')")
-    elif loc == "remote":
-        where.append("(LOWER(j.location) LIKE '%remote%' OR LOWER(j.location) LIKE '%anywhere%' OR LOWER(j.location) LIKE '%global%')")
-    elif loc == "hubs":
-        where.append("(LOWER(j.location) LIKE '%london%' OR LOWER(j.location) LIKE '%dublin%' OR LOWER(j.location) LIKE '%amsterdam%' OR LOWER(j.location) LIKE '%berlin%' OR LOWER(j.location) LIKE '%zurich%' OR LOWER(j.location) LIKE '%singapore%' OR LOWER(j.location) LIKE '%dubai%' OR LOWER(j.location) LIKE '%toronto%')")
-
-    where_sql = " AND ".join(where)
     order_sql = {
-        "score": "j.is_new_this_run DESC, j.fit_score DESC, j.age_days ASC, j.company_name ASC",
-        "newest": "j.age_days ASC, j.first_seen_at DESC, j.fit_score DESC",
-        "company": "j.company_name ASC, j.fit_score DESC",
-    }.get(sort, "j.fit_score DESC")
+        "freshest": "j.days_open ASC, j.repost_count ASC, j.fit_score DESC, j.company_name ASC",
+        "newest": "j.days_open ASC, j.first_seen_at DESC, j.fit_score DESC",
+        "score": "j.is_new_this_run DESC, j.fit_score DESC, j.days_open ASC, j.company_name ASC",
+        "company": "j.company_name ASC, j.days_open ASC, j.fit_score DESC",
+    }.get(sort, "j.fit_score DESC, j.days_open ASC")
 
     offset = (page - 1) * page_size
+    cols = """
+        j.job_hash, j.company_name, j.tier, j.ats_type, j.title, j.location, j.region, j.url,
+        j.posted_at, j.first_published_at, j.updated_at, j.first_seen_at,
+        j.fit_score, j.fit_label, j.apply_lane, j.status, j.is_new_this_run,
+        j.age_days, j.days_open, j.repost_count, j.freshness_tier, j.ghost_reason,
+        j.work_mode, j.fit_reasons, j.salary_text, j.department, j.description_snippet,
+        c.domain, c.comp_band, c.conns, c.recs, c.tracker_status
+    """
+
     if one_per_company:
+        rank_order = "j.days_open ASC, j.fit_score DESC" if sort in ("freshest", "newest") else "j.fit_score DESC, j.days_open ASC"
+        outer_order = "days_open ASC, fit_score DESC, company_name ASC" if sort in ("freshest", "newest") else "fit_score DESC, days_open ASC, company_name ASC"
         cte = f"""
             WITH ranked AS (
-                SELECT j.job_hash, j.company_name, j.tier, j.ats_type, j.title, j.location, j.region, j.url,
-                       j.posted_at, j.first_seen_at, j.fit_score, j.fit_label, j.apply_lane, j.status, j.is_new_this_run,
-                       j.age_days, j.work_mode, j.fit_reasons, j.salary_text,
-                       c.domain, c.comp_band, c.conns, c.recs, c.tracker_status,
-                       ROW_NUMBER() OVER (PARTITION BY j.company_name ORDER BY j.fit_score DESC, j.age_days ASC) AS rn
+                SELECT {cols},
+                       ROW_NUMBER() OVER (PARTITION BY j.company_name ORDER BY {rank_order}) AS rn
                 FROM jobs j
                 JOIN companies c ON c.name = j.company_name
                 WHERE {where_sql}
             )
         """
         total = cur.execute(cte + "SELECT COUNT(*) FROM ranked WHERE rn = 1", params).fetchone()[0]
-        rows = cur.execute(cte + "SELECT * FROM ranked WHERE rn = 1 ORDER BY fit_score DESC, age_days ASC, company_name ASC LIMIT ? OFFSET ?", params + [page_size, offset]).fetchall()
+        rows = cur.execute(
+            cte + f"SELECT * FROM ranked WHERE rn = 1 ORDER BY {outer_order} LIMIT ? OFFSET ?",
+            params + [page_size, offset],
+        ).fetchall()
     else:
-        total = cur.execute(f"SELECT COUNT(*) FROM jobs j JOIN companies c ON c.name = j.company_name WHERE {where_sql}", params).fetchone()[0]
-        rows = cur.execute(f"""
-            SELECT j.job_hash, j.company_name, j.tier, j.ats_type, j.title, j.location, j.region, j.url,
-                   j.posted_at, j.first_seen_at, j.fit_score, j.fit_label, j.apply_lane, j.status, j.is_new_this_run,
-                   j.age_days, j.work_mode, j.fit_reasons, j.salary_text,
-                   c.domain, c.comp_band, c.conns, c.recs, c.tracker_status
+        total = cur.execute(
+            f"SELECT COUNT(*) FROM jobs j JOIN companies c ON c.name = j.company_name WHERE {where_sql}",
+            params,
+        ).fetchone()[0]
+        rows = cur.execute(
+            f"""
+            SELECT {cols}
             FROM jobs j
             JOIN companies c ON c.name = j.company_name
             WHERE {where_sql}
             ORDER BY {order_sql}
             LIMIT ? OFFSET ?
-        """, params + [page_size, offset]).fetchall()
+            """,
+            params + [page_size, offset],
+        ).fetchall()
     conn.close()
-    return {"total": total, "page": page, "page_size": page_size, "items": [dict(r) for r in rows]}
+    return {"mode": _runtime_mode(), "total": total, "page": page, "page_size": page_size, "items": [dict(r) for r in rows]}
 
 
 @app.patch("/api/jobs/{job_hash}/status")
@@ -416,6 +775,8 @@ def api_update_job_status(job_hash: str, body: StatusPatch):
     st = body.status.upper()
     if st not in ("NEW", "SAVED", "APPLIED", "SKIPPED"):
         raise HTTPException(status_code=400, detail="Invalid status")
+    if _is_live_index():
+        return {"ok": True, "job_hash": job_hash, "status": st, "client_only": True}
     conn = get_conn()
     cur = conn.cursor()
     job = cur.execute("SELECT * FROM jobs WHERE job_hash = ?", (job_hash,)).fetchone()
@@ -428,7 +789,7 @@ def api_update_job_status(job_hash: str, body: StatusPatch):
         now = utc_now()
         cur.execute("""
             INSERT OR REPLACE INTO applications (job_hash, company_name, title, url, applied_at, lane, resume_path, status, notes)
-            VALUES (?, ?, ?, ?, ?, ?, '', 'APPLIED', 'Marked Applied in JobOS UI')
+            VALUES (?, ?, ?, ?, ?, ?, '', 'APPLIED', 'Marked Applied in Ghostless UI')
         """, (job_hash, job["company_name"], job["title"], job["url"], now, job["apply_lane"]))
         cur.execute("UPDATE companies SET tracker_status = 'Applied' WHERE name = ? AND tracker_status = 'Not Applied'", (job["company_name"],))
         try:
@@ -515,6 +876,15 @@ async def api_add_company(req: AddCompanyRequest):
     name = req.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="Company name required")
+    if _is_live_index():
+        return {
+            "ok": False,
+            "client_only": True,
+            "name": name,
+            "ats_type": "portal_only",
+            "jobs_added": 0,
+            "message": "Public Live Index refreshes 200+ verified ATS boards automatically every 6h. Run Ghostless locally to add private boards.",
+        }
     url = req.career_url.strip()
     ats_type, cfg = detect_ats_from_url(url)
     cfgs = [cfg] if cfg else []
@@ -580,6 +950,13 @@ async def _bg_scan():
 
 @app.post("/api/scan")
 async def api_trigger_scan():
+    if _is_live_index():
+        return {
+            "started": False,
+            "live_index": True,
+            "indexing": dict(LIVE_INDEX_STATE),
+            "message": "Live Public Index automatically refreshes 200+ verified ATS boards every 6 hours in the background.",
+        }
     if _is_demo():
         return {
             "started": False,
@@ -594,7 +971,7 @@ async def api_trigger_scan():
 
 @app.get("/api/scan/status")
 def api_scan_status():
-    return SCAN_STATE
+    return {**SCAN_STATE, "mode": _runtime_mode(), "indexing": dict(LIVE_INDEX_STATE)}
 
 
 @app.post("/api/apply/{job_hash}")
@@ -609,13 +986,13 @@ async def api_auto_apply_one(job_hash: str, req: ApplyRequest):
         conn.close()
         return {"status": "PORTAL_ONLY", "note": f"ATS '{job['ats_type']}' requires direct portal apply"}
 
-    if _is_demo():
+    if _is_demo() or _is_live_index():
         conn.close()
         return {
             "status": "DEMO_DRY_RUN",
             "note": (
                 f"Simulated {job['ats_type'].title()} dry-run for {job['company_name']} — {job['title']} "
-                "(name, email, resume & links pre-filled; submit disabled in public demo). "
+                "(name, email, resume & links pre-filled; submit disabled in public web mode). "
                 "Run `ghostless serve` locally with Playwright for live autofill."
             ),
         }

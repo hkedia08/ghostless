@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, UTC
 
 from .db import get_conn, init_db, utc_now
+from .ghost_xray import compute_ghost_xray
 from .scanner import make_job_hash, score_job
 
 DEMO_COMPANIES = [
@@ -67,15 +68,24 @@ def seed_demo_db() -> dict:
         score, label, lane, wmode, reasons = score_job(comp, title, loc, ats, age_days=age_days, prefs={})
         if score < 0:
             continue
-        posted_dt = (today - timedelta(days=age_days)).strftime("%Y-%m-%d")
+        pub_dt = today - timedelta(days=age_days)
+        posted_dt = pub_dt.strftime("%Y-%m-%d")
+        first_pub_iso = pub_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        # For the 48-day-old evergreen listing, simulate a hidden repost updated today
+        upd_iso = today.strftime("%Y-%m-%dT%H:%M:%SZ") if age_days >= 45 else first_pub_iso
+        xray = compute_ghost_xray(first_pub_iso, upd_iso, now, age_days_fallback=age_days, now=today)
         job_url = f"https://example.com/demo-jobs/{company_name.lower()}/{inserted + 1}"
         jhash = make_job_hash(company_name, title, job_url)
+        snippet = f"{title} at {company_name} ({loc}). Core focus: distributed systems, backend APIs, Python, Go, Kubernetes, PostgreSQL, cloud infrastructure, and production reliability."
         cur.execute(
             """
             INSERT OR REPLACE INTO jobs
-            (job_hash, company_name, tier, ats_type, title, location, region, url, posted_at, first_seen_at, last_seen_at,
-             fit_score, fit_label, apply_lane, status, is_new_this_run, age_days, work_mode, fit_reasons, salary_text)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW', ?, ?, ?, ?, ?)
+            (job_hash, company_name, tier, ats_type, title, location, region, url, posted_at,
+             first_published_at, updated_at, first_seen_at, last_seen_at,
+             fit_score, fit_label, apply_lane, status, is_new_this_run,
+             age_days, days_open, repost_count, freshness_tier, ghost_reason,
+             work_mode, fit_reasons, salary_text, department, description_snippet)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Engineering', ?)
             """,
             (
                 jhash,
@@ -87,6 +97,8 @@ def seed_demo_db() -> dict:
                 region,
                 job_url,
                 posted_dt,
+                xray["first_published_at"],
+                xray["updated_at"],
                 now,
                 now,
                 score,
@@ -94,9 +106,14 @@ def seed_demo_db() -> dict:
                 lane,
                 1 if age_days <= 2 else 0,
                 age_days,
+                xray["days_open"],
+                1 if xray["is_hidden_repost"] else xray["repost_count"],
+                xray["freshness_tier"],
+                xray["ghost_reason"],
                 wmode,
                 reasons,
                 salary,
+                snippet,
             ),
         )
         inserted += 1

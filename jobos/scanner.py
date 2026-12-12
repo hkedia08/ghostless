@@ -8,6 +8,7 @@ from datetime import datetime, UTC
 from urllib.parse import urlparse
 import httpx
 from .db import get_conn, utc_now
+from .ghost_xray import compute_ghost_xray
 
 # Deterministic SDE-2 / Senior SWE Backend / Distributed Systems / AI Infra filters
 EXCLUDE_TITLE_RE = re.compile(
@@ -55,7 +56,108 @@ GLOBAL_HUB_RE = re.compile(
     re.I,
 )
 
-US_ONLY_RE = re.compile(r"\b(united states|usa|us only|san francisco|new york|seattle|austin|boston|mountain view|palo alto|menlo park|california|texas|washington)\b", re.I)
+EUROPE_LOC_RE = re.compile(
+    r"\b(europe|emea|uk|united kingdom|england|london|dublin|ireland|amsterdam|netherlands|"
+    r"berlin|munich|germany|zurich|switzerland|paris|france|stockholm|sweden|madrid|barcelona|spain|"
+    r"warsaw|krakow|poland|prague|vienna|lisbon|portugal|helsinki|finland|copenhagen|denmark|oslo|norway|tallinn|estonia|milan|italy)\b",
+    re.I,
+)
+
+US_ONLY_RE = re.compile(
+    r"\b(united states|usa|u\.s\.|us only|san francisco|new york|nyc|seattle|austin|boston|"
+    r"mountain view|palo alto|menlo park|los angeles|chicago|denver|atlanta|miami|washington|"
+    r"california|texas|massachusetts|illinois|colorado|virginia|bay area|silicon valley|sunnyvale|cupertino|redmond|bellevue)\b",
+    re.I,
+)
+
+PUBLIC_TECH_TITLE_RE = re.compile(
+    r"\b(engineer|developer|sde|swe|architect|scientist|researcher|research|ml\b|ai\b|llm|"
+    r"infrastructure|infra|platform|devops|sre\b|reliability|security|appsec|infosec|cryptography|"
+    r"data|analytics|backend|back-end|frontend|front-end|full[\s-]?stack|fullstack|mobile|ios|android|"
+    r"systems|distributed|database|storage|kernel|firmware|embedded|robotics|compiler|quant|"
+    r"product manager|product design|designer|ux\b|technical program|engineering manager|member of technical staff|mts\b|"
+    r"solutions engineer|forward deployed|developer advocate|devrel)\b",
+    re.I,
+)
+
+
+def classify_region(location: str) -> str:
+    """Classify a raw ATS location string into a clean filter region."""
+    loc = str(location or "")
+    if INDIA_LOC_RE.search(loc):
+        return "India"
+    if US_ONLY_RE.search(loc):
+        return "US"
+    if EUROPE_LOC_RE.search(loc):
+        return "Europe"
+    if REMOTE_LOC_RE.search(loc):
+        return "Remote"
+    return "Global"
+
+
+def score_public_job(
+    company: dict,
+    title: str,
+    location: str,
+    ats_type: str,
+    *,
+    days_open: int = 0,
+    freshness_tier: str = "ACTIVE",
+    repost_count: int = 0,
+) -> tuple[int, str, str, str, str]:
+    """Broad, high-signal scoring for public Live Index mode (includes India, US, Europe, Remote)."""
+    if not title or len(title.strip()) < 3:
+        return (-1, "", "", "", "")
+    if not PUBLIC_TECH_TITLE_RE.search(title):
+        return (-1, "", "", "", "")
+
+    score = 34
+    reasons: list[str] = []
+    tier = str(company.get("tier") or "")
+    if tier.startswith("Tier 1"):
+        score += 22
+        reasons.append("Tier 1")
+    elif tier.startswith("Tier 2"):
+        score += 15
+        reasons.append("Tier 2")
+    else:
+        score += 9
+        reasons.append("Curated")
+
+    if STRONG_SKILL_RE.search(title):
+        score += 16
+        reasons.append("Core Tech")
+    elif INCLUDE_TITLE_RE.search(title):
+        score += 10
+        reasons.append("Engineering")
+
+    region = classify_region(location)
+    if region in ("India", "US", "Europe", "Remote"):
+        score += 8
+        reasons.append(region)
+
+    if freshness_tier == "FRESH":
+        score += 18
+        reasons.append(f"Fresh {days_open}d")
+    elif freshness_tier == "ACTIVE":
+        score += 9
+        reasons.append(f"Active {days_open}d")
+    elif freshness_tier == "AGING":
+        score -= 8
+        reasons.append(f"Aging {days_open}d")
+    elif freshness_tier == "GHOST":
+        score -= 28
+        reasons.append("Ghost Risk")
+
+    if repost_count > 0:
+        score -= min(15, repost_count * 6)
+        reasons.append(f"Reposted {repost_count}x")
+
+    score = max(0, min(100, score))
+    label = "HOT" if score >= 75 else ("GOOD" if score >= 58 else "CHECK")
+    lane = "AUTO_FORM" if ats_type in ("greenhouse", "ashby", "lever", "workable") else "PORTAL"
+    wmode = detect_work_mode(title, location)
+    return (score, label, lane, wmode, " · ".join(reasons))
 
 
 def make_job_hash(company: str, title: str, url: str) -> str:
@@ -205,13 +307,21 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str, status_code: i
             for j in data.get("jobs", []):
                 loc = (j.get("location") or {}).get("name", "")
                 # Prefer first_published (true original date) over updated_at (repost date) to catch ghost reposts
-                posted = str(j.get("first_published") or j.get("updated_at") or "")[:10]
+                first_pub = str(j.get("first_published") or "").strip()
+                upd_at = str(j.get("updated_at") or "").strip()
+                posted = str(first_pub or upd_at)[:10]
+                depts = j.get("departments") or []
+                dept = str(depts[0].get("name", "")) if depts and isinstance(depts[0], dict) else ""
                 jobs.append({
                     "title": j.get("title", ""),
                     "location": loc,
                     "url": j.get("absolute_url", ""),
                     "posted_at": posted,
+                    "first_published_at": first_pub or upd_at,
+                    "updated_at": upd_at or first_pub,
                     "salary_text": "",
+                    "department": dept,
+                    "description_snippet": "",
                 })
         elif ats_type == "ashby":
             data = json.loads(text)
@@ -224,13 +334,21 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str, status_code: i
                 comp_summary = ""
                 comp = j.get("compensation") or {}
                 if isinstance(comp, dict) and comp.get("compensationTierSummary"):
-                    comp_summary = str(comp.get("compensationTierSummary"))[:40]
+                    comp_summary = str(comp.get("compensationTierSummary"))[:60]
+                first_pub = str(j.get("publishedAt") or "").strip()
+                upd_at = str(j.get("updatedAt") or first_pub).strip()
+                dept = str(j.get("department") or j.get("team") or "").strip()
+                desc_plain = re.sub(r"\s+", " ", str(j.get("descriptionPlain") or "")).strip()[:480]
                 jobs.append({
                     "title": j.get("title", ""),
                     "location": str(loc),
                     "url": j.get("jobUrl") or j.get("applyUrl") or "",
-                    "posted_at": str(j.get("publishedAt") or "")[:10],
+                    "posted_at": first_pub[:10],
+                    "first_published_at": first_pub,
+                    "updated_at": upd_at,
                     "salary_text": comp_summary,
+                    "department": dept,
+                    "description_snippet": desc_plain,
                 })
         elif ats_type == "lever":
             data = json.loads(text)
@@ -241,12 +359,20 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str, status_code: i
                     if j.get("workplaceType") == "remote":
                         loc = f"{loc} (Remote)".strip()
                     ts = j.get("createdAt")
-                    posted = datetime.fromtimestamp(ts / 1000, tz=UTC).strftime("%Y-%m-%d") if isinstance(ts, (int, float)) else ""
+                    first_pub = datetime.fromtimestamp(ts / 1000, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if isinstance(ts, (int, float)) else ""
+                    upd_ts = j.get("updatedAt")
+                    upd_at = datetime.fromtimestamp(upd_ts / 1000, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if isinstance(upd_ts, (int, float)) else first_pub
+                    dept = str(cats.get("team") or cats.get("department") or "").strip()
+                    desc_plain = re.sub(r"\s+", " ", str(j.get("descriptionPlain") or "")).strip()[:480]
                     jobs.append({
                         "title": j.get("text", ""),
                         "location": loc,
                         "url": j.get("hostedUrl") or j.get("applyUrl") or "",
-                        "posted_at": posted,
+                        "posted_at": first_pub[:10],
+                        "first_published_at": first_pub,
+                        "updated_at": upd_at,
+                        "department": dept,
+                        "description_snippet": desc_plain,
                     })
         elif ats_type == "smartrecruiters":
             data = json.loads(text)
@@ -257,11 +383,18 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str, status_code: i
                     loc = f"{loc} (Remote)".strip()
                 ref_id = j.get("id", "")
                 comp_id = (j.get("company") or {}).get("identifier", cfg.get("slug", ""))
+                first_pub = str(j.get("releasedDate") or "").strip()
+                upd_at = str(j.get("updatedDate") or first_pub).strip()
+                dept = str((j.get("department") or {}).get("label", "")).strip()
                 jobs.append({
                     "title": j.get("name", ""),
                     "location": loc,
                     "url": f"https://jobs.smartrecruiters.com/{comp_id}/{ref_id}" if ref_id else "",
-                    "posted_at": str(j.get("releasedDate") or "")[:10],
+                    "posted_at": first_pub[:10],
+                    "first_published_at": first_pub,
+                    "updated_at": upd_at,
+                    "department": dept,
+                    "description_snippet": "",
                 })
         elif ats_type == "workable":
             data = json.loads(text)
@@ -484,7 +617,11 @@ async def run_full_scan(days_filter: int = 30, max_concurrency: int = 50) -> dic
             url = str(j.get("url") or "").strip()
             loc = str(j.get("location") or "").strip()
             posted = str(j.get("posted_at") or "").strip()
+            first_pub = str(j.get("first_published_at") or posted).strip()
+            upd_at = str(j.get("updated_at") or posted).strip()
             sal = str(j.get("salary_text") or "").strip()
+            dept = str(j.get("department") or "").strip()
+            snippet = str(j.get("description_snippet") or "").strip()
             if not title or not url:
                 continue
 
@@ -497,25 +634,53 @@ async def run_full_scan(days_filter: int = 30, max_concurrency: int = 50) -> dic
             comp_counts[cname] = comp_counts.get(cname, 0) + 1
             jhash = make_job_hash(cname, title, url)
 
-            existing = cur.execute("SELECT job_hash, status FROM jobs WHERE job_hash = ?", (jhash,)).fetchone()
+            existing = cur.execute(
+                "SELECT job_hash, status, first_seen_at, first_published_at, updated_at, repost_count FROM jobs WHERE job_hash = ?",
+                (jhash,),
+            ).fetchone()
             if existing is None:
+                xray = compute_ghost_xray(first_pub, upd_at, now, age_days_fallback=age_days)
                 new_jobs += 1
                 if score >= 75:
                     hot_jobs += 1
                 cur.execute("""
                     INSERT INTO jobs (
                         job_hash, company_name, tier, ats_type, title, location, region, url,
-                        posted_at, first_seen_at, last_seen_at, fit_score, fit_label, apply_lane,
-                        status, is_new_this_run, age_days, work_mode, fit_reasons, salary_text
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW', 1, ?, ?, ?, ?)
-                """, (jhash, cname, c["tier"], ats_type, title, loc, region, url, posted, now, now, score, label, lane, age_days, wmode, reasons, sal))
+                        posted_at, first_published_at, updated_at, first_seen_at, last_seen_at,
+                        fit_score, fit_label, apply_lane, status, is_new_this_run,
+                        age_days, days_open, repost_count, freshness_tier, ghost_reason,
+                        work_mode, fit_reasons, salary_text, department, description_snippet
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    jhash, cname, c["tier"], ats_type, title, loc, region, url,
+                    posted, xray["first_published_at"], xray["updated_at"], now, now,
+                    score, label, lane, xray["days_open"], xray["days_open"],
+                    xray["repost_count"], xray["freshness_tier"], xray["ghost_reason"],
+                    wmode, reasons, sal, dept, snippet,
+                ))
             else:
+                orig_pub = existing["first_published_at"] or first_pub
+                xray = compute_ghost_xray(
+                    orig_pub,
+                    upd_at,
+                    existing["first_seen_at"],
+                    prev_updated_at=existing["updated_at"],
+                    prev_repost_count=existing["repost_count"] or 0,
+                    age_days_fallback=age_days,
+                )
                 cur.execute("""
                     UPDATE jobs
                     SET last_seen_at=?, fit_score=?, fit_label=?, apply_lane=?, location=?,
-                        posted_at=?, age_days=?, work_mode=?, fit_reasons=?, salary_text=?
+                        posted_at=?, first_published_at=?, updated_at=?, age_days=?, days_open=?,
+                        repost_count=?, freshness_tier=?, ghost_reason=?,
+                        work_mode=?, fit_reasons=?, salary_text=?, department=?, description_snippet=?
                     WHERE job_hash=?
-                """, (now, score, label, lane, loc, posted, age_days, wmode, reasons, sal, jhash))
+                """, (
+                    now, score, label, lane, loc,
+                    posted, xray["first_published_at"], xray["updated_at"], xray["days_open"], xray["days_open"],
+                    xray["repost_count"], xray["freshness_tier"], xray["ghost_reason"],
+                    wmode, reasons, sal, dept, snippet, jhash,
+                ))
 
     # Update company health, jobs_found, and auto-expire closed jobs (zero dead links!)
     closed_jobs = 0
