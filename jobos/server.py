@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import tempfile
 import threading
 import uuid
@@ -538,19 +539,25 @@ def api_rss_feed(
     finally:
         conn.close()
 
-    base = str(request.base_url).rstrip("/")
+    public_url = request.base_url
+    forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    if forwarded_proto in ("http", "https"):
+        public_url = public_url.replace(scheme=forwarded_proto)
+    if request.headers.get("x-forwarded-host") == "ghostless-six.vercel.app":
+        public_url = public_url.replace(netloc="ghostless-six.vercel.app")
+    base = str(public_url).rstrip("/")
     query_pairs = {
         k: v
         for k, v in [
             ("q", q),
             ("loc", loc),
             ("company", company),
-            ("freshness", freshness),
             ("min_score", str(min_score) if min_score else ""),
             ("tier", tier),
         ]
         if v
     }
+    query_pairs["freshness"] = freshness
     self_url = f"{base}/api/feed.xml" + (f"?{urlencode(query_pairs)}" if query_pairs else "")
     title_parts = ["Ghostless Fresh Jobs"]
     if q:
@@ -610,20 +617,35 @@ def api_rss_feed(
 
 
 @app.get("/api/export/csv", response_class=PlainTextResponse)
-def api_export_csv(status: str = "NEW", min_score: int = 60, limit: int = Query(500, ge=1, le=5000)):
+def api_export_csv(
+    status: str = "NEW",
+    min_score: int = 60,
+    limit: int = Query(500, ge=1, le=5000),
+    q: str = "",
+    tier: str = "",
+    loc: str = "",
+    lane: str = "",
+    freshness: str = "",
+    hide_applied: bool = False,
+    only_new: bool = False,
+    company: str = "",
+    one_per_company: bool = False,
+    sort: str = "score",
+):
+    where_sql, params = _build_jobs_where(
+        q=q, tier=tier, loc=loc, lane=lane, status=status, freshness=freshness,
+        hide_applied=hide_applied, min_score=min_score, only_new=only_new, company=company,
+    )
+    columns = (
+        "company_name", "tier", "title", "location", "region", "work_mode", "fit_score", "fit_label",
+        "apply_lane", "days_open", "freshness_tier", "repost_count", "posted_at", "url",
+    )
     conn = get_conn()
     try:
-        rows = conn.execute(
-            f"""
-            SELECT company_name, tier, title, location, region, work_mode, fit_score, fit_label,
-                   apply_lane, days_open, freshness_tier, repost_count, posted_at, url
-            FROM jobs
-            WHERE (? = 'ALL' OR status = ?) AND fit_score >= ? AND {visible_jobs_sql()}
-            ORDER BY fit_score DESC, days_open ASC
-            LIMIT ?
-            """,
-            (status, status, min_score, limit),
-        ).fetchall()
+        rows, total = _query_job_rows(
+            conn, cols=", ".join(f"j.{column}" for column in columns), where_sql=where_sql, params=params,
+            sort=sort, one_per_company=one_per_company, limit=limit,
+        )
     finally:
         conn.close()
     buf = io.StringIO()
@@ -647,11 +669,16 @@ def api_export_csv(status: str = "NEW", min_score: int = 60, limit: int = Query(
         ]
     )
     for r in rows:
-        writer.writerow(list(r))
+        writer.writerow([r[column] for column in columns])
     return PlainTextResponse(
         buf.getvalue(),
         media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": 'attachment; filename="ghostless-jobs.csv"'},
+        headers={
+            "Content-Disposition": 'attachment; filename="ghostless-jobs.csv"',
+            "X-Export-Total": str(total),
+            "X-Export-Limit": str(limit),
+            "X-Export-Truncated": str(total > limit).lower(),
+        },
     )
 
 
@@ -750,6 +777,61 @@ def api_stats():
     return stats
 
 
+def _query_job_rows(
+    conn: sqlite3.Connection, *, cols: str, where_sql: str, params: list, sort: str,
+    one_per_company: bool, limit: int, offset: int = 0,
+) -> tuple[list[sqlite3.Row], int]:
+    """Keep opening pages and filtered exports on identical ordering and grouping."""
+    if one_per_company:
+        rank_order = (
+            "j.days_open ASC, j.fit_score DESC"
+            if sort in ("freshest", "newest")
+            else "j.fit_score DESC, j.days_open ASC"
+        )
+        outer_order = (
+            "days_open ASC, fit_score DESC, company_name ASC"
+            if sort in ("freshest", "newest")
+            else "fit_score DESC, days_open ASC, company_name ASC"
+        )
+        cte = f"""
+            WITH ranked AS (
+                SELECT {cols},
+                       ROW_NUMBER() OVER (PARTITION BY j.company_name ORDER BY {rank_order}) AS rn
+                FROM jobs j
+                JOIN companies c ON c.name = j.company_name
+                WHERE {where_sql}
+            )
+        """
+        total = conn.execute(cte + "SELECT COUNT(*) FROM ranked WHERE rn = 1", params).fetchone()[0]
+        rows = conn.execute(
+            cte + f"SELECT * FROM ranked WHERE rn = 1 ORDER BY {outer_order} LIMIT ? OFFSET ?",
+            params + [limit, offset],
+        ).fetchall()
+    else:
+        order_sql = {
+            "freshest": "j.days_open ASC, j.repost_count ASC, j.fit_score DESC, j.company_name ASC",
+            "newest": "j.days_open ASC, j.first_seen_at DESC, j.fit_score DESC",
+            "score": "j.is_new_this_run DESC, j.fit_score DESC, j.days_open ASC, j.company_name ASC",
+            "company": "j.company_name ASC, j.days_open ASC, j.fit_score DESC",
+        }.get(sort, "j.fit_score DESC, j.days_open ASC")
+        total = conn.execute(
+            f"SELECT COUNT(*) FROM jobs j JOIN companies c ON c.name = j.company_name WHERE {where_sql}",
+            params,
+        ).fetchone()[0]
+        rows = conn.execute(
+            f"""
+            SELECT {cols}
+            FROM jobs j
+            JOIN companies c ON c.name = j.company_name
+            WHERE {where_sql}
+            ORDER BY {order_sql}
+            LIMIT ? OFFSET ?
+            """,
+            params + [limit, offset],
+        ).fetchall()
+    return rows, total
+
+
 @app.get("/api/jobs")
 def api_jobs(
     request: Request,
@@ -787,13 +869,6 @@ def api_jobs(
         company=company,
     )
 
-    order_sql = {
-        "freshest": "j.days_open ASC, j.repost_count ASC, j.fit_score DESC, j.company_name ASC",
-        "newest": "j.days_open ASC, j.first_seen_at DESC, j.fit_score DESC",
-        "score": "j.is_new_this_run DESC, j.fit_score DESC, j.days_open ASC, j.company_name ASC",
-        "company": "j.company_name ASC, j.days_open ASC, j.fit_score DESC",
-    }.get(sort, "j.fit_score DESC, j.days_open ASC")
-
     offset = (page - 1) * page_size
     cols = """
         j.job_hash, j.company_name, j.tier, j.ats_type, j.title, j.location, j.region, j.url,
@@ -805,47 +880,10 @@ def api_jobs(
         c.health_ok AS source_health_ok, c.last_checked_at AS source_last_checked_at
     """
 
-    if one_per_company:
-        rank_order = (
-            "j.days_open ASC, j.fit_score DESC"
-            if sort in ("freshest", "newest")
-            else "j.fit_score DESC, j.days_open ASC"
-        )
-        outer_order = (
-            "days_open ASC, fit_score DESC, company_name ASC"
-            if sort in ("freshest", "newest")
-            else "fit_score DESC, days_open ASC, company_name ASC"
-        )
-        cte = f"""
-            WITH ranked AS (
-                SELECT {cols},
-                       ROW_NUMBER() OVER (PARTITION BY j.company_name ORDER BY {rank_order}) AS rn
-                FROM jobs j
-                JOIN companies c ON c.name = j.company_name
-                WHERE {where_sql}
-            )
-        """
-        total = cur.execute(cte + "SELECT COUNT(*) FROM ranked WHERE rn = 1", params).fetchone()[0]
-        rows = cur.execute(
-            cte + f"SELECT * FROM ranked WHERE rn = 1 ORDER BY {outer_order} LIMIT ? OFFSET ?",
-            params + [page_size, offset],
-        ).fetchall()
-    else:
-        total = cur.execute(
-            f"SELECT COUNT(*) FROM jobs j JOIN companies c ON c.name = j.company_name WHERE {where_sql}",
-            params,
-        ).fetchone()[0]
-        rows = cur.execute(
-            f"""
-            SELECT {cols}
-            FROM jobs j
-            JOIN companies c ON c.name = j.company_name
-            WHERE {where_sql}
-            ORDER BY {order_sql}
-            LIMIT ? OFFSET ?
-            """,
-            params + [page_size, offset],
-        ).fetchall()
+    rows, total = _query_job_rows(
+        conn, cols=cols, where_sql=where_sql, params=params, sort=sort,
+        one_per_company=one_per_company, limit=page_size, offset=offset,
+    )
     active_jobs = cur.execute(f"SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND {visible_jobs_sql()}").fetchone()[0]
     conn.close()
     return {

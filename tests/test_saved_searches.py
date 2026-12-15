@@ -69,7 +69,8 @@ def browser_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request):
 
 
 def open_app(page):
-    page.goto("http://ghostless.test/")
+    with page.expect_response("**/api/jobs?**"):
+        page.goto("http://ghostless.test/")
     playwright.expect(page.locator("#resultMeta")).to_contain_text("matching roles")
 
 
@@ -445,3 +446,221 @@ def test_ghost_index_deep_link_reload_and_return_to_openings(browser_app):
     page.get_by_role("button", name="Openings", exact=False).click()
     playwright.expect(page.locator("#resultMeta")).to_contain_text("matching roles")
     assert page.url == "http://ghostless.test/"
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_tracker_storage_failure_preserves_previous_status_and_notes(browser_app, width):
+    page, _ = browser_app
+    page.set_viewport_size({"width": width, "height": 900})
+    open_app(page)
+    select_hyderabad(page)
+    page.locator("#main").get_by_role("button", name="Save", exact=True).click()
+    page.get_by_role("button", name="Date evidence").click()
+    page.locator(".notes-area").fill("Synthetic interview note")
+    previous = page.evaluate(f"localStorage.getItem('{TRACKER_KEY}')")
+    page.get_by_role("button", name="Close drawer").click()
+    page.evaluate("""() => {
+        Storage.prototype.setItem = () => { throw new DOMException('Full', 'QuotaExceededError'); };
+    }""")
+    page.evaluate("markJobStatus(S.loadedJobs[0].job_hash, 'APPLIED')")
+    playwright.expect(page.locator("#toast")).to_contain_text("could not be saved")
+    assert page.evaluate("getLocalStatus(S.loadedJobs[0].job_hash)") == "SAVED"
+    assert page.evaluate(f"localStorage.getItem('{TRACKER_KEY}')") == previous
+    page.reload()
+    page.get_by_role("button", name="Tracker", exact=False).click()
+    playwright.expect(page.locator("#main .card")).to_have_count(1)
+    page.get_by_role("button", name="Date evidence").click()
+    playwright.expect(page.locator(".notes-area")).to_have_value("Synthetic interview note")
+
+
+@pytest.mark.parametrize("raw", ["{broken", "[]", "null", '{"invalid":null}'])
+def test_corrupt_tracker_is_not_overwritten(browser_app, raw):
+    page, _ = browser_app
+    open_app(page)
+    page.evaluate("([key, value]) => localStorage.setItem(key, value)", [TRACKER_KEY, raw])
+    page.reload()
+    playwright.expect(page.locator("#resultMeta")).to_contain_text("matching roles")
+    page.locator("#main").get_by_role("button", name="Save", exact=True).first.click()
+    playwright.expect(page.locator("#toast")).to_contain_text("could not be read")
+    assert page.evaluate(f"localStorage.getItem('{TRACKER_KEY}')") == raw
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_ghost_index_failure_is_retryable_without_false_zeroes(browser_app, width):
+    page, _ = browser_app
+    page.set_viewport_size({"width": width, "height": 900})
+    open_app(page)
+    page.route("**/api/ghost-index?**", lambda route: route.fulfill(status=503, json={"detail": "Unavailable"}))
+    page.get_by_role("button", name="Ghost Index", exact=False).click()
+    playwright.expect(page.locator("#main [role=alert]")).to_contain_text("Could not load the Ghost Index")
+    playwright.expect(page.locator("#resultMeta")).to_contain_text("unavailable")
+    page.unroute("**/api/ghost-index?**")
+    page.get_by_role("button", name="Retry Ghost Index").click()
+    playwright.expect(page.locator("#main .ghost-tbl")).to_be_visible()
+    assert page.evaluate("S.ghostData.total_companies") > 0
+
+
+def synthetic_pdf(text, compressed, indirect_length=False):
+    import zlib
+
+    stream = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode()
+    stream = zlib.compress(stream) if compressed else stream
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        (b"<< /Length 6 0 R" if indirect_length else f"<< /Length {len(stream)}".encode())
+        + (b" /Filter /FlateDecode" if compressed else b"")
+        + b" >>\nstream\n" + stream + b"\nendstream",
+    ]
+    if indirect_length:
+        objects.append(str(len(stream)).encode())
+    data = b"%PDF-1.4\n"
+    offsets = []
+    for index, obj in enumerate(objects, 1):
+        offsets.append(len(data))
+        data += f"{index} 0 obj\n".encode() + obj + b"\nendobj\n"
+    xref = len(data)
+    data += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
+    data += b"".join(f"{offset:010} 00000 n \n".encode() for offset in offsets)
+    return data + f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+
+
+@pytest.mark.parametrize("format", ["txt", "md", "pdf", "compressed_pdf"])
+@pytest.mark.parametrize("width", [390, 1280])
+def test_resume_matching_upload_reload_clear_and_export_filters(browser_app, width, format):
+    page, requests = browser_app
+    bodies = []
+    page.on("request", lambda request: bodies.append(request.post_data or ""))
+    page.set_viewport_size({"width": width, "height": 900})
+    open_app(page)
+    page.get_by_role("textbox", name="Search openings").fill("engineer Bangalore")
+    playwright.expect(page.locator("#main .card").first).to_be_visible()
+    page.get_by_role("button", name="Resume (optional)", exact=True).click()
+    resume = "SYNTHETIC_RESUME_PRIVATE_MARKER Python Kubernetes distributed systems PostgreSQL platform engineer."
+    pdf = format in ("pdf", "compressed_pdf")
+    page.locator("#resumeFileInput").set_input_files({
+        "name": "synthetic.pdf" if pdf else f"synthetic.{format}",
+        "mimeType": "application/pdf" if pdf else "text/plain",
+        "buffer": synthetic_pdf(resume, format == "compressed_pdf") if pdf else resume.encode(),
+    })
+    playwright.expect(page.locator("#resumeBtn")).to_contain_text("Resume")
+    playwright.expect(page.locator("#main .score-badge").first).to_be_visible()
+    assert page.evaluate("S.sort") == "match"
+    assert page.evaluate("S.resumeText") == resume
+    assert not any("SYNTHETIC_RESUME_PRIVATE_MARKER" in value for value in requests + bodies)
+    page.get_by_role("button", name="Close drawer").click()
+    page.reload()
+    assert page.evaluate("S.resumeText") == resume
+    page.locator("#resumeBtn").click()
+    page.get_by_role("button", name="Clear Resume", exact=False).click()
+    playwright.expect(page.locator("#main .score-badge")).to_have_count(0)
+    assert page.evaluate("localStorage.getItem('ghostless_resume_text')") is None
+    page.get_by_role("textbox", name="Search openings").fill("engineer Hyderabad")
+    playwright.expect(page.locator("#resultMeta")).to_contain_text("2 matching roles")
+    export = page.get_by_title("Export CSV")
+    href = export.get_attribute("href")
+    assert "q=engineer+Hyderabad" in href and "freshness=no_ghost" in href
+
+
+def test_unreadable_pdf_keeps_existing_resume_and_offers_paste(browser_app):
+    page, _ = browser_app
+    open_app(page)
+    original = "Synthetic Python infrastructure engineer"
+    page.evaluate("text => setResumeText(text)", original)
+    page.locator("#resumeBtn").click()
+    page.locator("#resumeFileInput").set_input_files({
+        "name": "synthetic-scanned.pdf", "mimeType": "application/pdf",
+        "buffer": synthetic_pdf("", False),
+    })
+    playwright.expect(page.locator("#toast")).to_contain_text("Paste your resume text")
+    assert page.evaluate("S.resumeText") == original
+
+
+def test_compressed_pdf_with_indirect_stream_length_ignores_delimiter_newline(browser_app):
+    page, _ = browser_app
+    open_app(page)
+    text = "Synthetic Python Kubernetes platform engineer with distributed systems"
+    page.locator("#resumeBtn").click()
+    page.locator("#resumeFileInput").set_input_files({
+        "name": "synthetic-indirect-length.pdf", "mimeType": "application/pdf",
+        "buffer": synthetic_pdf(text, True, indirect_length=True),
+    })
+    playwright.expect(page.locator("#main .score-badge").first).to_be_visible()
+    assert page.evaluate("S.resumeText") == text
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_pagination_previous_next_and_resume_rerank_starts_at_page_one(browser_app, width):
+    page, _ = browser_app
+    conn = get_conn()
+    job = dict(conn.execute("SELECT * FROM jobs WHERE company_name = 'Databricks' LIMIT 1").fetchone())
+    columns = ", ".join(job)
+    placeholders = ", ".join("?" for _ in job)
+    for index in range(45):
+        extra = {
+            **job, "job_hash": f"page-fixture-{index}", "title": f"Python Platform Engineer {index:02}",
+            "url": f"https://boards.greenhouse.io/databricks/jobs/page-fixture-{index}",
+        }
+        conn.execute(f"INSERT INTO jobs ({columns}) VALUES ({placeholders})", list(extra.values()))
+    conn.commit()
+    conn.close()
+    page.set_viewport_size({"width": width, "height": 900})
+    open_app(page)
+    playwright.expect(page.locator("#main .card")).to_have_count(40)
+    page_one_titles = page.locator("#main .role-btn").all_text_contents()
+    assert len(page_one_titles) == 40
+    page.get_by_role("button", name="Next", exact=True).click()
+    playwright.expect(page.locator(".pager")).to_contain_text("Page 2 of 2")
+    assert not set(page_one_titles) & set(page.locator("#main .role-btn").all_text_contents())
+    page.get_by_role("button", name="Previous", exact=True).click()
+    playwright.expect(page.locator(".pager")).to_contain_text("Page 1 of 2")
+    page.get_by_role("button", name="Next", exact=True).click()
+    playwright.expect(page.locator(".pager")).to_contain_text("Page 2 of 2")
+    page.locator("#resumeBtn").click()
+    page.locator("#resumeTextarea").fill("Synthetic Python Kubernetes platform engineer")
+    page.get_by_role("button", name="Score & Rank Jobs Locally").click()
+    playwright.expect(page.locator("#main .card").first).to_be_visible()
+    assert page.evaluate("S.page") == 1
+    playwright.expect(page.locator(".pager")).to_contain_text("Page 1 of 1")
+    page.get_by_role("button", name="Ghost Index", exact=False).click()
+    page.locator("select").last.select_option("25")
+    playwright.expect(page.locator("#main .ghost-tbl")).to_be_visible()
+    page.locator("select").last.select_option("1")
+
+
+def test_resume_storage_failures_do_not_claim_success_or_clear_existing_resume(browser_app):
+    page, _ = browser_app
+    open_app(page)
+    original = "Synthetic candidate Python platform engineer"
+    page.evaluate("text => setResumeText(text)", original)
+    page.evaluate("""() => {
+        Storage.prototype.setItem = () => { throw new DOMException('Full', 'QuotaExceededError'); };
+        Storage.prototype.removeItem = () => { throw new DOMException('Blocked', 'SecurityError'); };
+    }""")
+    page.locator("#resumeBtn").click()
+    page.locator("#resumeTextarea").fill("Synthetic replacement Rust distributed systems engineer")
+    page.get_by_role("button", name="Score & Rank Jobs Locally").click()
+    playwright.expect(page.locator("#toast")).to_contain_text("could not be changed")
+    assert page.evaluate("S.resumeText") == original
+    page.get_by_role("button", name="Clear Resume").click()
+    playwright.expect(page.locator("#toast")).to_contain_text("Previous browser data was kept")
+    assert page.evaluate("localStorage.getItem('ghostless_resume_text')") == original
+    page.reload()
+    assert page.evaluate("S.resumeText") == original
+
+
+def test_companies_failure_retry_and_empty_filter(browser_app):
+    page, _ = browser_app
+    open_app(page)
+    page.route("**/api/companies?**", lambda route: route.fulfill(status=503, json={"detail": "Unavailable"}))
+    page.get_by_role("button", name="Companies", exact=False).click()
+    playwright.expect(page.locator("#main [role=alert]")).to_contain_text("Could not load companies")
+    playwright.expect(page.locator("#resultMeta")).to_contain_text("unavailable")
+    page.unroute("**/api/companies?**")
+    page.get_by_role("button", name="Retry companies").click()
+    playwright.expect(page.locator("#main .card").first).to_be_visible()
+    page.locator("#dock input").fill("No such synthetic company")
+    playwright.expect(page.locator("#main")).to_contain_text("No companies match your query")

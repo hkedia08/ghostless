@@ -114,7 +114,36 @@ Available MCP tools:
 | `GET /api/export/csv` | Export filtered roles to CSV |
 | `GET /og-image.svg` | Static OpenGraph social preview card |
 
+The **Export CSV** toolbar link exports the active Openings query, location, company,
+freshness, grouping and listing sort (not just the current page), capped at **500 rows**.
+Resume keyword ranking and browser-only hidden/saved/applied state are not sent to
+the server or included as export criteria. API callers can set `limit` up to 5,000;
+`X-Export-Total`, `X-Export-Limit` and `X-Export-Truncated` disclose truncation.
+Existing `status` and `min_score` parameters remain supported.
+
 Set `GHOSTLESS_WEBHOOK_URL` (HTTPS Slack, Discord, Telegram, or JSON webhook) for real-time alerts whenever fresh `HOT` roles drop.
+
+## Hosted live routing
+
+`vercel.json` proxies all public paths (including `/ghost-index`, APIs, RSS and CSV)
+to the fixed persistent Azure index at
+`https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io`.
+This is a rewrite, not a redirect: browser-local searches, tracker and resume remain
+on the visitor's Vercel origin. Existing Vercel browser data is not migrated to or
+deleted from another origin. An upstream failure stays a failure; no demo jobs or
+serverless cold-start crawl substitute for the live index. Deploy the backend changes
+to Azure as well as the routing configuration to Vercel.
+
+The serverless entrypoint disables its scheduler and defaults to an empty live-mode
+database if invoked directly, not a synthetic sandbox. Explicit `JOBOS_DEMO=1`
+still enables synthetic demo mode when `JOBOS_LIVE_INDEX=1` is not set; the local
+`ghostless demo` command is unchanged. The Vercel public rewrite always targets live
+Azure regardless of serverless environment flags.
+
+ATS refreshes use two bounded attempts (10s, then 30s), retrying transport failures,
+rate limits and server errors. Exhausted failures log the board and cause, flag
+availability as unconfirmed, and retain previously observed listings. A successful
+empty feed remains distinct from an unavailable feed.
 
 ## Customer-journey regression checks
 
@@ -131,4 +160,12 @@ recovery, and direct `/ghost-index` navigation. These are isolated fixtures, not
 verification of live employer availability. Mixed real/legacy-example, empty-index,
 and explicit-demo cases check public exclusion without deleting stored jobs or
 application notes, plus mobile/desktop retry recovery with saved criteria intact.
+Additional cases cover CSV filter/group parity and truncation, forwarded HTTPS RSS
+links, transient Lever failures, tracker/resume storage errors, corrupt tracker
+preservation, Ghost Index/company failure retries, pagination, and synthetic
+browser-local TXT/Markdown/PDF resume upload/reload/clear. Compressed PDF streams
+are bounded by their byte length or checked without delimiter newlines; unreadable
+or scanned PDFs offer paste instead. Complex PDF encodings remain best-effort.
+Vercel rewrite deployment and real employer application availability require
+post-deployment checks; the suite never submits applications.
 

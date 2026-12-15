@@ -1,6 +1,12 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "fastapi",
+  "rewrites": [
+    {
+      "source": "/:path*",
+      "destination": "https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/:path*"
+    }
+  ],
   "functions": {
     "api/index.py": {
       "excludeFiles": "{tests/**,.github/**}"

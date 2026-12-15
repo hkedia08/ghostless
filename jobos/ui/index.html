@@ -514,7 +514,7 @@
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/></svg>
         <span>RSS</span>
       </button>
-      <a class="icon-btn" href="/api/export/csv?min_score=0&limit=500" download="ghostless-jobs.csv" title="Export CSV">
+      <a class="icon-btn" id="exportCsv" href="/api/export/csv?min_score=0&limit=500" download="ghostless-jobs.csv" title="Export CSV (matching openings; up to 500 rows)">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
       </a>
       <button class="icon-btn" id="themeBtn" onclick="toggleTheme()" title="Toggle Light / Dark theme" aria-label="Toggle Light or Dark theme">
@@ -679,15 +679,33 @@ function toggleTheme() {
 /* ---- 100% Browser-Local Visitor Tracker ---- */
 function loadLocalTracker() {
   try {
-    S.tracker = JSON.parse(localStorage.getItem(LS_KEYS.tracker) || '{}') || {};
+    S.tracker = JSON.parse(localStorage.getItem(LS_KEYS.tracker) || '{}');
+    if (!S.tracker || typeof S.tracker !== 'object' || Array.isArray(S.tracker) ||
+        !Object.values(S.tracker).every(entry => entry && typeof entry === 'object' &&
+          ['NEW', 'SAVED', 'APPLIED', 'SKIPPED'].includes(entry.status))) {
+      throw new Error('Invalid tracker');
+    }
+    S.trackerReadError = false;
   } catch {
     S.tracker = {};
+    S.trackerReadError = true;
+    toast('Tracker could not be read. Existing browser data was not changed.');
   }
   updateTrackerBadge();
 }
-function saveLocalTracker() {
-  try { localStorage.setItem(LS_KEYS.tracker, JSON.stringify(S.tracker)); } catch {}
+function saveLocalTracker(tracker) {
+  if (S.trackerReadError) {
+    toast('Tracker could not be read. Existing browser data was not changed.');
+    return false;
+  }
+  try { localStorage.setItem(LS_KEYS.tracker, JSON.stringify(tracker)); }
+  catch {
+    toast('Tracker could not be saved. Previous saved roles and notes were kept.');
+    return false;
+  }
+  S.tracker = tracker;
   updateTrackerBadge();
+  return true;
 }
 function getLocalStatus(jobHash) {
   return (S.tracker[jobHash] && S.tracker[jobHash].status) || 'NEW';
@@ -839,13 +857,18 @@ function extractSkills(text) {
 }
 
 function setResumeText(text, { persist = true, silent = false } = {}) {
-  S.resumeText = String(text || '').trim();
+  const resumeText = String(text || '').trim();
   if (persist) {
     try {
-      if (S.resumeText) localStorage.setItem(LS_KEYS.resume, S.resumeText);
+      if (resumeText) localStorage.setItem(LS_KEYS.resume, resumeText);
       else localStorage.removeItem(LS_KEYS.resume);
-    } catch {}
+    } catch {
+      toast('Resume storage could not be changed. Previous browser data was kept.');
+      return false;
+    }
   }
+  S.page = 1;
+  S.resumeText = resumeText;
   if (S.resumeText) {
     S.resumeTokens = tokenize(S.resumeText);
     S.resumeSkills = extractSkills(S.resumeText);
@@ -859,6 +882,7 @@ function setResumeText(text, { persist = true, silent = false } = {}) {
     if (S.sort === 'match') S.sort = 'freshest';
   }
   updateResumeButton();
+  return true;
 }
 
 function updateResumeButton() {
@@ -999,8 +1023,23 @@ async function parseResumeFileClientSide(file) {
     pos = eIdx + 9;
     streamsChecked++;
     if (eIdx - start > 4 && eIdx - start < 2_000_000) {
-      const slice = bytes.subarray(start, eIdx);
-      const inflated = await inflateBytes(slice);
+      const header = latin1.slice(latin1.lastIndexOf('obj', sIdx) + 3, sIdx);
+      const lengthMatch = header.match(/\/Length\s+(\d+)(\s+\d+\s+R\b)?/);
+      const length = lengthMatch && !lengthMatch[2] ? Number(lengthMatch[1]) : 0;
+      const hasLength = length > 0 && start + length <= eIdx;
+      let end = hasLength ? start + length : eIdx;
+      let inflated = await inflateBytes(bytes.subarray(start, end));
+      // PDF's endstream delimiter can include an EOL outside the compressed data.
+      if (!inflated && !hasLength) {
+        if (bytes[end - 1] === 10) {
+          end--;
+          inflated = await inflateBytes(bytes.subarray(start, end));
+        }
+        if (!inflated && bytes[end - 1] === 13) {
+          end--;
+          inflated = await inflateBytes(bytes.subarray(start, end));
+        }
+      }
       if (inflated) {
         const text = new TextDecoder('latin1').decode(inflated);
         const extracted = extractPdfOperatorsText(text);
@@ -1031,7 +1070,7 @@ function buildFilteredRssUrl() {
   if (S.q.trim()) params.set('q', S.q.trim());
   if (S.loc) params.set('loc', S.loc);
   if (S.company) params.set('company', S.company);
-  if (S.freshness) params.set('freshness', S.freshness);
+  params.set('freshness', S.freshness);
   const qs = params.toString();
   return `${window.location.origin}/api/feed.xml${qs ? '?' + qs : ''}`;
 }
@@ -1395,6 +1434,10 @@ function renderJobCard(j, matchInfo) {
 async function renderMain() {
   const m = document.getElementById('main');
   const request = ++renderRequest;
+  const exportParams = new URLSearchParams({
+    ...searchFilters(), sort: S.sort === 'match' ? 'freshest' : S.sort, min_score: 0, limit: 500,
+  });
+  document.getElementById('exportCsv').href = '/api/export/csv?' + exportParams;
 
   if (S.view === 'jobs') {
     m.innerHTML = '<div class="empty" role="status">Loading current matching jobs...</div>';
@@ -1474,10 +1517,26 @@ async function renderMain() {
         </div>
       </div>`;
   } else if (S.view === 'ghost-index') {
+    S.ghostData = null;
+    m.innerHTML = '<div class="empty" role="status">Loading the Ghost Index...</div>';
     const qs = new URLSearchParams({
       q: S.ghostQ, sort: S.ghostSort, min_jobs: S.ghostMinJobs, limit: 150,
     });
-    const data = await fetch('/api/ghost-index?' + qs).then(r => r.json());
+    let data;
+    try {
+      const response = await fetch('/api/ghost-index?' + qs);
+      if (!response.ok) throw new Error('Ghost Index request failed');
+      data = await response.json();
+      if (!Array.isArray(data.items) || !Number.isFinite(data.total_companies)) {
+        throw new Error('Invalid Ghost Index response');
+      }
+    } catch {
+      if (request !== renderRequest) return;
+      const rm = document.getElementById('resultMeta');
+      if (rm) rm.textContent = 'Ghost Index unavailable';
+      m.innerHTML = '<div class="empty" role="alert">Could not load the Ghost Index. Your filters are unchanged.<br><button class="pill-btn" style="margin-top:12px" onclick="renderMain()">Retry Ghost Index</button></div>';
+      return;
+    }
     if (request !== renderRequest) return;
     S.ghostData = data;
     const rm = document.getElementById('resultMeta');
@@ -1549,8 +1608,23 @@ async function renderMain() {
       ? items.map(j => renderJobCard(j, matchMap.get(j.job_hash))).join('')
       : `<div class="empty">No ${S.trackerTab.toLowerCase()} roles yet. Save or mark roles from Openings to track them privately here.</div>`;
   } else {
+    m.innerHTML = '<div class="empty" role="status">Loading companies...</div>';
     const qs = new URLSearchParams({ q: S.compQ, has_jobs: S.compHasJobs, page: S.page, page_size: 60 });
-    const res = await fetch('/api/companies?' + qs).then(r => r.json());
+    let res;
+    try {
+      const response = await fetch('/api/companies?' + qs);
+      if (!response.ok) throw new Error('Companies request failed');
+      res = await response.json();
+      if (!Array.isArray(res.items) || !Number.isFinite(res.total) || !(res.page_size > 0)) {
+        throw new Error('Invalid companies response');
+      }
+    } catch {
+      if (request !== renderRequest) return;
+      const rm = document.getElementById('resultMeta');
+      if (rm) rm.textContent = 'Companies unavailable';
+      m.innerHTML = '<div class="empty" role="alert">Could not load companies. Your filters are unchanged.<br><button class="pill-btn" style="margin-top:12px" onclick="renderMain()">Retry companies</button></div>';
+      return;
+    }
     if (request !== renderRequest) return;
     const rm = document.getElementById('resultMeta');
     if (rm) rm.textContent = `${(res.total || 0).toLocaleString()} verified companies`;
@@ -1618,17 +1692,18 @@ function filterByCompany(name) {
 async function markJobStatus(jobHash, status) {
   const job = S.loadedJobs.find(j => j.job_hash === jobHash) || (S.tracker[jobHash] && S.tracker[jobHash].job);
   if (S.mode === 'live_index') {
+    const tracker = { ...S.tracker };
     if (status === 'NEW') {
-      if (S.tracker[jobHash]) S.tracker[jobHash].status = 'NEW';
+      if (tracker[jobHash]) tracker[jobHash] = { ...tracker[jobHash], status: 'NEW' };
     } else {
-      S.tracker[jobHash] = {
+      tracker[jobHash] = {
         status,
         notes: getLocalNotes(jobHash),
         job: job || (S.tracker[jobHash] && S.tracker[jobHash].job),
         updatedAt: Date.now(),
       };
     }
-    saveLocalTracker();
+    if (!saveLocalTracker(tracker)) return;
     toast(status === 'SAVED' ? 'Saved locally in browser' : (status === 'APPLIED' ? 'Marked Applied (browser-local)' : (status === 'SKIPPED' ? 'Hidden from your view' : 'Status cleared')));
     renderMain();
     return;
@@ -1645,7 +1720,18 @@ async function markJobStatus(jobHash, status) {
 
 /* ---- Shareable Ghost Report (Viral Markdown Card) ---- */
 async function copyShareableGhostReport() {
-  const data = S.ghostData || await fetch('/api/ghost-index?sort=ghost_pct&min_jobs=5&limit=100').then(r => r.json());
+  let data = S.ghostData;
+  if (!data) {
+    try {
+      const response = await fetch('/api/ghost-index?sort=ghost_pct&min_jobs=5&limit=100');
+      if (!response.ok) throw new Error('Ghost report request failed');
+      data = await response.json();
+      if (!Array.isArray(data.items) || !Number.isFinite(data.total_companies)) throw new Error('Invalid Ghost report');
+    } catch {
+      toast('Ghost report unavailable. Retry the Ghost Index before copying.');
+      return;
+    }
+  }
   const items = data.items || [];
   const worst = [...items].sort((a, b) => b.ghost_pct - a.ghost_pct).slice(0, 5);
   const cleanest = [...items].sort((a, b) => (a.ghost_pct - b.ghost_pct) || (b.fresh_pct - a.fresh_pct)).slice(0, 5);
@@ -1756,8 +1842,10 @@ function openJobDetail(jobHash) {
 function saveJobNote(jobHash, text) {
   const job = S.loadedJobs.find(x => x.job_hash === jobHash) || (S.tracker[jobHash] && S.tracker[jobHash].job);
   const existing = S.tracker[jobHash] || { status: 'SAVED', job };
-  S.tracker[jobHash] = { ...existing, notes: text, job: job || existing.job, updatedAt: Date.now() };
-  saveLocalTracker();
+  saveLocalTracker({
+    ...S.tracker,
+    [jobHash]: { ...existing, notes: text, job: job || existing.job, updatedAt: Date.now() },
+  });
 }
 
 async function copyText(str, msg) {
@@ -1817,7 +1905,7 @@ async function handleResumeFile(file) {
     const text = await parseResumeFileClientSide(file);
     const ta = document.getElementById('resumeTextarea');
     if (ta) ta.value = text;
-    setResumeText(text);
+    if (!setResumeText(text)) return;
     toast(`Matched ${S.resumeSkills.size} skills locally — zero server upload`);
     openResumeDrawer();
     if (S.view === 'jobs') { renderDock(); renderMain(); }
@@ -1833,7 +1921,7 @@ function applyResumeFromDrawer() {
     toast('Paste resume text or drop a file first');
     return;
   }
-  setResumeText(txt);
+  if (!setResumeText(txt)) return;
   closeSheet();
   toast(`Resume scored locally (${S.resumeSkills.size} skills detected) — sorted by Best Match`);
   if (S.view !== 'jobs') switchView('jobs');
@@ -1841,7 +1929,7 @@ function applyResumeFromDrawer() {
 }
 
 function clearResume() {
-  setResumeText('');
+  if (!setResumeText('')) return;
   const ta = document.getElementById('resumeTextarea');
   if (ta) ta.value = '';
   toast('Resume cleared from browser storage');

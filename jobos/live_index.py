@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import statistics
 import time
 from datetime import datetime, UTC
@@ -31,6 +32,7 @@ from .scanner import (
 PUBLIC_INDEX_PATH = ROOT_DIR / "feeds" / "public_index.json"
 DEFAULT_REFRESH_INTERVAL_HOURS = 6.0
 DEFAULT_CONCURRENCY = 10
+logger = logging.getLogger(__name__)
 
 LIVE_INDEX_STATE: dict[str, Any] = {
     "running": False,
@@ -130,11 +132,12 @@ async def _fetch_single_board(
     async with sem:
         for attempt in range(2):
             try:
-                resp = await client.get(url, timeout=10.0, follow_redirects=False)
-                if resp.status_code == 429 and attempt == 0:
+                resp = await client.get(url, timeout=10.0 if attempt == 0 else 30.0, follow_redirects=False)
+                if (resp.status_code == 429 or resp.status_code >= 500) and attempt == 0:
                     await asyncio.sleep(1.0)
                     continue
                 if resp.status_code != 200:
+                    logger.warning("ATS board %s failed: HTTP %s", board["name"], resp.status_code)
                     return (board, [], False)
                 payload = resp.json()
                 key = {"greenhouse": "jobs", "ashby": "jobs", "smartrecruiters": "content"}.get(ats_type)
@@ -148,9 +151,11 @@ async def _fetch_single_board(
                 if len(jobs) != len(rows) or any(not job.get("title") or not job.get("url") for job in jobs):
                     raise ValueError("ATS response contains incomplete or invalid listings")
                 return (board, jobs, True)
-            except Exception:
+            except (httpx.HTTPError, ValueError, TypeError) as exc:
                 if attempt == 0:
                     await asyncio.sleep(0.35)
+                else:
+                    logger.warning("ATS board %s failed: %s: %s", board["name"], type(exc).__name__, exc)
         return (board, [], False)
 
 

@@ -55,6 +55,49 @@ def test_score_job_default_swe_and_ghost_penalty() -> None:
     assert us_score == -1
 
 
+@pytest.mark.parametrize(("flags", "mode", "count"), [
+    ({}, "live_index", 0),
+    ({"JOBOS_DEMO": "1"}, "demo", 14),
+    ({"JOBOS_DEMO": "1", "JOBOS_LIVE_INDEX": "1"}, "live_index", 0),
+])
+def test_serverless_entrypoint_requires_explicit_demo_and_never_crawls(tmp_path, flags, mode, count):
+    import json
+    import os
+    import subprocess
+    import sys
+
+    env = {key: value for key, value in os.environ.items() if not key.startswith("JOBOS_")}
+    env.update(flags)
+    env["JOBOS_DB_PATH"] = str(tmp_path / "hosted.db")
+    env["JOBOS_DEMO_SESSIONS_DIR"] = str(tmp_path / "sessions")
+    script = """
+import json, os
+from unittest.mock import patch
+from fastapi.testclient import TestClient
+from api.index import app
+with patch('jobos.server.live_index_background_loop', side_effect=AssertionError('Serverless crawl started')), \
+     patch('jobos.server._daily_scheduler_loop', side_effect=AssertionError('Serverless crawl started')):
+    with TestClient(app) as client:
+        print(json.dumps(client.get('/api/stats/live').json()))
+assert os.environ['JOBOS_DISABLE_SCHEDULER'] == '1'
+"""
+    result = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, check=True)
+    stats = json.loads(result.stdout)
+    assert stats["mode"] == mode
+    assert stats["active_jobs"] == count
+    assert stats["scan_running"] is False
+
+
+def test_vercel_routes_every_path_to_fixed_persistent_live_origin():
+    import json
+
+    config = json.loads((Path(__file__).resolve().parents[1] / "vercel.json").read_text(encoding="utf-8"))
+    assert config["rewrites"] == [{
+        "source": "/:path*",
+        "destination": "https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/:path*",
+    }]
+
+
 def test_score_job_custom_profile_preferences() -> None:
     company = {"tier": "Tier 1", "conns": 0, "recs": 0}
     pm_prefs = {
@@ -134,6 +177,96 @@ def test_role_and_city_search_matches_across_fields_and_rss(demo_client: TestCli
     feed = demo_client.get("/api/feed.xml", params={"q": "engineer Hyderabad", "loc": "india", "freshness": "no_ghost"})
     assert len(ET.fromstring(feed.text).findall("./channel/item")) == 2
     assert demo_client.get("/ghost-index").status_code == 200
+
+
+@pytest.mark.parametrize("query", ["engineer Hyderabad", "engineer Bangalore", "engineer Bengaluru", "%", "engineer Atlantis"])
+def test_csv_export_honors_same_search_location_company_and_freshness_as_jobs(demo_client, query):
+    import csv
+    import io
+
+    filters = {"q": query, "loc": "india", "company": "Databricks", "freshness": "no_ghost", "min_score": 0}
+    jobs = demo_client.get("/api/jobs", params=filters).json()["items"]
+    response = demo_client.get("/api/export/csv", params=filters)
+    assert response.status_code == 200
+    exported = list(csv.DictReader(io.StringIO(response.text)))
+    assert {row["url"] for row in exported} == {job["url"] for job in jobs}
+
+
+@pytest.mark.parametrize("sort", ["freshest", "newest", "score", "company"])
+def test_grouped_csv_export_matches_opening_selection_and_discloses_cap(demo_client, sort):
+    import csv
+    import io
+
+    filters = {"freshness": "no_ghost", "one_per_company": True, "sort": sort, "min_score": 0}
+    jobs = demo_client.get("/api/jobs", params=filters).json()
+    response = demo_client.get("/api/export/csv", params={**filters, "limit": 3})
+    rows = list(csv.DictReader(io.StringIO(response.text)))
+    assert [row["url"] for row in rows] == [job["url"] for job in jobs["items"][:3]]
+    assert len({row["company"] for row in rows}) == 3
+    assert response.headers["x-export-total"] == str(jobs["total"])
+    assert response.headers["x-export-limit"] == "3"
+    assert response.headers["x-export-truncated"] == "true"
+    assert list(rows[0])[-1] == "url"
+
+
+def test_rss_uses_forwarded_https_and_keeps_all_dates_in_self_link(demo_client):
+    import xml.etree.ElementTree as ET
+    from urllib.parse import parse_qs, urlsplit
+
+    response = demo_client.get("/api/feed.xml?freshness=&q=engineer", headers={"X-Forwarded-Proto": "https"})
+    root = ET.fromstring(response.text)
+    assert root.findtext("./channel/link") == "https://testserver/"
+    self_url = root.find("./channel/{http://www.w3.org/2005/Atom}link").attrib["href"]
+    assert self_url.startswith("https://testserver/")
+    assert parse_qs(urlsplit(self_url).query, keep_blank_values=True)["freshness"] == [""]
+    assert len(ET.fromstring(demo_client.get(self_url).text).findall("./channel/item")) == len(root.findall("./channel/item"))
+    proxied = ET.fromstring(demo_client.get(
+        "/api/feed.xml", headers={"X-Forwarded-Proto": "https", "X-Forwarded-Host": "ghostless-six.vercel.app"},
+    ).text)
+    assert proxied.findtext("./channel/link") == "https://ghostless-six.vercel.app/"
+    untrusted = ET.fromstring(demo_client.get(
+        "/api/feed.xml", headers={"X-Forwarded-Proto": "https", "X-Forwarded-Host": "untrusted.example"},
+    ).text)
+    assert untrusted.findtext("./channel/link") == "https://testserver/"
+
+
+@pytest.mark.parametrize("failure", ["timeout", "server_error", "rate_limit", "exhausted", "bad_json"])
+def test_lever_board_retries_transient_failures_without_fabrication(failure, caplog):
+    import asyncio
+    import httpx
+    from jobos.live_index import _fetch_single_board
+
+    calls = []
+    board = {"name": "Paytm", "ats_type": "lever", "url": "https://api.lever.co/v0/postings/paytm?mode=json"}
+    listing = {
+        "text": "Synthetic Backend Engineer", "categories": {"location": "Noida, India"},
+        "createdAt": 1796910160012, "hostedUrl": "https://jobs.lever.co/paytm/synthetic-fixture",
+        "descriptionPlain": "Synthetic Python platform fixture",
+    }
+
+    def handler(request):
+        calls.append(request)
+        if failure == "exhausted" or (failure == "timeout" and len(calls) == 1):
+            raise httpx.ReadTimeout("Source timed out", request=request)
+        if failure == "bad_json":
+            return httpx.Response(200, text="not JSON")
+        if len(calls) == 1 and failure in ("server_error", "rate_limit"):
+            return httpx.Response(503 if failure == "server_error" else 429)
+        return httpx.Response(200, json=[listing])
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await _fetch_single_board(client, asyncio.Semaphore(1), board)
+
+    _, jobs, ok = asyncio.run(run())
+    assert len(calls) == 2
+    assert [call.extensions["timeout"]["read"] for call in calls] == [10, 30]
+    if failure in ("exhausted", "bad_json"):
+        assert not ok and jobs == []
+        assert "Paytm failed" in caplog.text
+    else:
+        assert ok
+        assert len(jobs) == 1 and jobs[0]["url"] == listing["hostedUrl"]
 
 
 @pytest.mark.parametrize("mode", ["live", "local", "both"])
