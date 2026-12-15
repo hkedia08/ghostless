@@ -12,8 +12,9 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, UTC
 from email.utils import format_datetime
+from html import escape as html_escape
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from xml.sax.saxutils import escape as xml_escape
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -53,6 +54,7 @@ from .scanner import fetch_feed, make_job_hash, run_full_scan, score_job
 
 UI_PATH = ROOT_DIR / "jobos" / "ui" / "index.html"
 SCAN_STATE = {"running": False, "last_result": None, "error": None}
+_DEFAULT_PUBLIC_BASE_URL = "https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io"
 
 _DEMO_COOKIE = "ghostless_demo_sid"
 _DEMO_SID_RE = re.compile(r"^[0-9a-f]{32}$")
@@ -161,6 +163,7 @@ def _resolve_demo_session(cookie_sid: str | None) -> tuple[str, Path, bool]:
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
+    _public_base_url()
     init_db()
     scheduler_task = None
     if _is_live_index():
@@ -418,12 +421,105 @@ def _inventory_state(active_jobs: int) -> str:
     return "indexing" if SCAN_STATE["running"] or LIVE_INDEX_STATE.get("running") else "unavailable"
 
 
+def _public_base_url() -> str:
+    value = os.environ.get("PUBLIC_BASE_URL", _DEFAULT_PUBLIC_BASE_URL).strip().rstrip("/")
+    error = "PUBLIC_BASE_URL must be an absolute HTTP(S) URL without credentials, query, or fragment"
+    try:
+        parsed = urlsplit(value)
+        if (
+            parsed.scheme not in {"http", "https"} or not parsed.hostname
+            or parsed.username is not None or parsed.password is not None
+            or parsed.query or parsed.fragment or "?" in value or "#" in value
+            or "\\" in value or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in value)
+        ):
+            raise ValueError(error)
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError(error) from exc
+    return value
+
+
+def _seo_metadata(path: str) -> str:
+    base = _public_base_url()
+    canonical = base + path
+    title = "Ghostless - Job dates. Less guesswork."
+    description = (
+        "Search company ATS listings by role and city. Inspect date and update signals; "
+        "confirm availability on the employer's site."
+    )
+    if path == "/ghost-index":
+        title = "Ghost Index - Company listing date signals | Ghostless"
+        description = (
+            "Compare company listing ages and possible repost signals in the Ghost Index. "
+            "Date heuristics cannot prove ghost jobs or confirm active hiring."
+        )
+    schema = {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "Ghostless",
+        "url": base + "/",
+        "applicationCategory": "BusinessApplication",
+        "operatingSystem": "Web",
+        "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+        "author": {"@type": "Person", "name": "Harsh Kedia"},
+        "codeRepository": "https://github.com/hkedia08/ghostless",
+        "license": "https://opensource.org/licenses/MIT",
+    }
+    # JSON stays JSON (not HTML entities), but cannot terminate its script element.
+    structured = json.dumps(schema).replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+    title, description = html_escape(title), html_escape(description)
+    canonical, image = html_escape(canonical), html_escape(base + "/og-image.svg")
+    metadata = [
+        f"<title>{title}</title>",
+        f'<meta name="description" content="{description}" />',
+        f'<link rel="canonical" href="{canonical}" />',
+        f'<meta property="og:title" content="{title}" />',
+        f'<meta property="og:description" content="{description}" />',
+        '<meta property="og:type" content="website" />',
+        f'<meta property="og:url" content="{canonical}" />',
+        f'<meta property="og:image" content="{image}" />',
+        '<meta name="twitter:card" content="summary_large_image" />',
+        f'<meta name="twitter:title" content="{title}" />',
+        f'<meta name="twitter:description" content="{description}" />',
+        f'<meta name="twitter:image" content="{image}" />',
+        f'<script type="application/ld+json">{structured}</script>',
+    ]
+    verification = os.environ.get("GOOGLE_SITE_VERIFICATION", "")
+    if verification:
+        metadata.append(f'<meta name="google-site-verification" content="{html_escape(verification)}" />')
+    return "\n".join(metadata)
+
+
+@app.get("/robots.txt", response_class=PlainTextResponse)
+def serve_robots():
+    return (
+        "User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /healthz\n"
+        f"Sitemap: {_public_base_url()}/sitemap.xml\n"
+    )
+
+
+@app.get("/sitemap.xml")
+def serve_sitemap():
+    base = _public_base_url()
+    lastmod = datetime.now(UTC).date().isoformat()
+    entries = "".join(
+        f"<url><loc>{xml_escape(base + path)}</loc><lastmod>{lastmod}</lastmod>"
+        f"<changefreq>daily</changefreq><priority>{priority}</priority></url>"
+        for path, priority in (("/", "1.0"), ("/ghost-index", "0.8"))
+    )
+    return Response(
+        content='<?xml version="1.0" encoding="UTF-8"?>\n'
+        f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{entries}</urlset>',
+        media_type="application/xml; charset=utf-8",
+    )
+
+
 @app.get("/", response_class=HTMLResponse)
 @app.get("/ghost-index", response_class=HTMLResponse)
-def serve_ui():
+def serve_ui(request: Request):
     if not UI_PATH.exists():
         raise HTTPException(status_code=404, detail="UI not found")
-    return UI_PATH.read_text(encoding="utf-8")
+    return UI_PATH.read_text(encoding="utf-8").replace("<!-- SEO_METADATA -->", _seo_metadata(request.url.path), 1)
 
 
 @app.get("/og-image.svg")

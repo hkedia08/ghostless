@@ -118,6 +118,8 @@ Available MCP tools:
 | `GET /api/stats/live` & `GET /healthz` | Indexed companies, live/fresh/ghost counts, crawl status & cookieless counters |
 | `GET /api/export/csv` | Export filtered roles to CSV |
 | `GET /og-image.svg` | Static OpenGraph social preview card |
+| `GET /robots.txt` | Crawler rules and canonical sitemap location |
+| `GET /sitemap.xml` | Canonical home and Ghost Index URLs with daily refresh hints and UTC dates |
 
 The **Tools → Export matching openings** link exports the active Openings query, location, company,
 freshness, grouping and listing sort (not just the current page), capped at **500 rows**.
@@ -129,6 +131,16 @@ Existing `status` and `min_score` parameters remain supported.
 Set `GHOSTLESS_WEBHOOK_URL` (HTTPS Slack, Discord, Telegram, or JSON webhook) for real-time alerts whenever fresh `HOT` roles drop.
 
 ## Hosted live routing
+
+`PUBLIC_BASE_URL` sets the canonical HTTP(S) base URL for both HTML pages, social
+preview URLs, JSON-LD, and the sitemap. It defaults to
+`https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io`.
+Trailing slashes are removed; invalid URLs, non-HTTP(S) schemes, credentials,
+queries, and fragments raise a configuration error. Set this on the backend to
+the single preferred public origin, not separately to each mirror. Optional
+`GOOGLE_SITE_VERIFICATION` adds an HTML-escaped Google verification meta tag.
+The sitemap's `lastmod` is the current UTC rendering date for these dynamic pages,
+not the last successful ATS crawl or a job publication date.
 
 `vercel.json` proxies all public paths (including `/ghost-index`, APIs, RSS and CSV)
 to the fixed persistent Azure index at
