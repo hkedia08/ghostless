@@ -76,12 +76,18 @@ def open_app(page):
 
 def select_hyderabad(page):
     page.get_by_role("textbox", name="Search openings").fill("Hyderabad")
+    page.locator("#filtersPanel > summary").click()
     page.get_by_role("group", name="Location filter").get_by_role("button", name="India", exact=True).click()
     page.get_by_role("group", name="Freshness filter").get_by_role("button", name="Recent (0-3d)", exact=True).click()
     page.get_by_role("button", name="1 / Company", exact=True).click()
     page.get_by_label("Company filter").select_option("Databricks")
     page.get_by_label("Sort openings").select_option("score")
     playwright.expect(page.locator("#resultMeta")).to_contain_text("1 matching roles")
+
+
+def open_resume(page):
+    page.locator("#toolbox > summary").click()
+    page.locator("#resumeBtn").click()
 
 
 @pytest.mark.parametrize("width", [390, 1280])
@@ -266,7 +272,7 @@ def test_clean_visitor_role_city_evidence_apply_and_save(browser_app, width):
     playwright.expect(page.locator("#main .score-badge")).to_have_count(0)
     playwright.expect(page.locator("#main")).not_to_contain_text("UNVERIFIED COMPANY ESTIMATE")
     playwright.expect(page.locator("#main")).to_contain_text("Posted salary: INR 2,000,000 - 3,000,000")
-    playwright.expect(page.locator("#main")).to_contain_text("does not confirm active hiring")
+    playwright.expect(page.locator("#main")).to_contain_text("Confirm availability with employer")
     card = page.locator("#main .card").filter(has_text="AI Inference Platform")
     card.get_by_role("button", name="Date evidence").click()
     playwright.expect(page.locator("#s-body")).to_contain_text("Age signal: 2 day(s) from an ATS date.")
@@ -337,12 +343,12 @@ def test_source_check_time_is_distinct_from_publication_and_failed_check_is_not_
     conn.close()
     open_app(page)
     select_hyderabad(page)
-    playwright.expect(page.locator("#main")).to_contain_text("Last seen in employer feed: 2026-12-01 08:30:00 UTC")
-    playwright.expect(page.locator("#main")).to_contain_text("Latest source check failed")
+    playwright.expect(page.locator("#main")).to_contain_text("Source check failed")
     playwright.expect(page.locator("#main")).to_contain_text("not known closed")
     page.get_by_role("button", name="Date evidence").click()
     playwright.expect(page.locator("#s-body")).to_contain_text("2026-01-01")
     playwright.expect(page.locator("#s-body")).to_contain_text("Last seen in employer feed: 2026-12-01 08:30:00 UTC")
+    playwright.expect(page.locator("#s-body")).to_contain_text("Latest source check failed")
 
 
 def test_unknown_dates_and_examples_are_not_presented_as_live_fresh_jobs(browser_app):
@@ -363,7 +369,7 @@ def test_unknown_dates_and_examples_are_not_presented_as_live_fresh_jobs(browser
     page.get_by_role("button", name="Try engineer Hyderabad").click()
     card = page.locator("#main .card").filter(has_text="AI Inference Platform")
     playwright.expect(card).to_contain_text("AGE UNKNOWN")
-    playwright.expect(card).to_contain_text("original listing age is unknown")
+    playwright.expect(card).to_contain_text("Original listing age is unknown")
     playwright.expect(card).not_to_contain_text("RECENT")
     page.get_by_role("button", name="Openings", exact=False).click()
     page.get_by_role("textbox", name="Search openings").fill("Distributed Storage")
@@ -538,7 +544,7 @@ def test_resume_matching_upload_reload_clear_and_export_filters(browser_app, wid
     open_app(page)
     page.get_by_role("textbox", name="Search openings").fill("engineer Bangalore")
     playwright.expect(page.locator("#main .card").first).to_be_visible()
-    page.get_by_role("button", name="Resume (optional)", exact=True).click()
+    open_resume(page)
     resume = "SYNTHETIC_RESUME_PRIVATE_MARKER Python Kubernetes distributed systems PostgreSQL platform engineer."
     pdf = format in ("pdf", "compressed_pdf")
     page.locator("#resumeFileInput").set_input_files({
@@ -554,7 +560,7 @@ def test_resume_matching_upload_reload_clear_and_export_filters(browser_app, wid
     page.get_by_role("button", name="Close drawer").click()
     page.reload()
     assert page.evaluate("S.resumeText") == resume
-    page.locator("#resumeBtn").click()
+    open_resume(page)
     page.get_by_role("button", name="Clear Resume", exact=False).click()
     playwright.expect(page.locator("#main .score-badge")).to_have_count(0)
     assert page.evaluate("localStorage.getItem('ghostless_resume_text')") is None
@@ -570,7 +576,7 @@ def test_unreadable_pdf_keeps_existing_resume_and_offers_paste(browser_app):
     open_app(page)
     original = "Synthetic Python infrastructure engineer"
     page.evaluate("text => setResumeText(text)", original)
-    page.locator("#resumeBtn").click()
+    open_resume(page)
     page.locator("#resumeFileInput").set_input_files({
         "name": "synthetic-scanned.pdf", "mimeType": "application/pdf",
         "buffer": synthetic_pdf("", False),
@@ -583,7 +589,7 @@ def test_compressed_pdf_with_indirect_stream_length_ignores_delimiter_newline(br
     page, _ = browser_app
     open_app(page)
     text = "Synthetic Python Kubernetes platform engineer with distributed systems"
-    page.locator("#resumeBtn").click()
+    open_resume(page)
     page.locator("#resumeFileInput").set_input_files({
         "name": "synthetic-indirect-length.pdf", "mimeType": "application/pdf",
         "buffer": synthetic_pdf(text, True, indirect_length=True),
@@ -619,7 +625,7 @@ def test_pagination_previous_next_and_resume_rerank_starts_at_page_one(browser_a
     playwright.expect(page.locator(".pager")).to_contain_text("Page 1 of 2")
     page.get_by_role("button", name="Next", exact=True).click()
     playwright.expect(page.locator(".pager")).to_contain_text("Page 2 of 2")
-    page.locator("#resumeBtn").click()
+    open_resume(page)
     page.locator("#resumeTextarea").fill("Synthetic Python Kubernetes platform engineer")
     page.get_by_role("button", name="Score & Rank Jobs Locally").click()
     playwright.expect(page.locator("#main .card").first).to_be_visible()
@@ -640,7 +646,7 @@ def test_resume_storage_failures_do_not_claim_success_or_clear_existing_resume(b
         Storage.prototype.setItem = () => { throw new DOMException('Full', 'QuotaExceededError'); };
         Storage.prototype.removeItem = () => { throw new DOMException('Blocked', 'SecurityError'); };
     }""")
-    page.locator("#resumeBtn").click()
+    open_resume(page)
     page.locator("#resumeTextarea").fill("Synthetic replacement Rust distributed systems engineer")
     page.get_by_role("button", name="Score & Rank Jobs Locally").click()
     playwright.expect(page.locator("#toast")).to_contain_text("could not be changed")
@@ -664,3 +670,152 @@ def test_companies_failure_retry_and_empty_filter(browser_app):
     playwright.expect(page.locator("#main .card").first).to_be_visible()
     page.locator("#dock input").fill("No such synthetic company")
     playwright.expect(page.locator("#main")).to_contain_text("No companies match your query")
+
+
+@pytest.mark.parametrize("browser_app", ["live", "demo"], indirect=True)
+def test_initial_jobs_do_not_wait_for_metrics_or_company_filters(browser_app):
+    page, _ = browser_app
+    pending = []
+    page.route("**/api/stats**", lambda route: pending.append(route))
+    page.route("**/api/companies?has_jobs=true&**", lambda route: pending.append(route))
+    open_app(page)
+    playwright.expect(page.locator("#main .role-btn").first).to_be_visible()
+    assert len(pending) == 3
+    if page.evaluate("S.mode") == "demo":
+        playwright.expect(page.locator("#heroStrip")).to_contain_text("illustrative")
+        playwright.expect(page.locator("#main .card").first).to_contain_text("EXAMPLE")
+        playwright.expect(page.locator("#main a.apply-link")).to_have_count(0)
+    else:
+        playwright.expect(page.locator("#main a.apply-link").first).to_be_visible()
+
+    page.get_by_role("textbox", name="Search openings").fill("engineer Hyderabad")
+    playwright.expect(page.locator("#main .card")).to_have_count(2)
+    for route in pending:
+        route.fallback()
+    playwright.expect(page.locator("#liveNote")).not_to_contain_text("Starting")
+    playwright.expect(page.get_by_role("textbox", name="Search openings")).to_have_value("engineer Hyderabad")
+    playwright.expect(page.locator("#main .card")).to_have_count(2)
+    page.locator("#filtersPanel > summary").click()
+    playwright.expect(page.get_by_label("Company filter").locator("option")).not_to_have_count(1)
+
+
+def test_startup_auxiliary_failures_do_not_block_search(browser_app):
+    page, _ = browser_app
+    page.route("**/api/stats**", lambda route: route.fulfill(status=503, json={"detail": "Unavailable"}))
+    page.route("**/api/companies?has_jobs=true&**", lambda route: route.fulfill(status=503, json={"detail": "Unavailable"}))
+    open_app(page)
+    page.get_by_role("textbox", name="Search openings").fill("engineer Hyderabad")
+    playwright.expect(page.locator("#main .card")).to_have_count(2)
+    playwright.expect(page.locator("#liveNote")).to_have_text("Index status unavailable")
+    assert page.evaluate("S.mode") == "live_index"
+
+
+@pytest.mark.parametrize("width", [320, 390, 1440])
+def test_search_first_layout_navigation_and_secondary_views_fit(browser_app, width):
+    page, _ = browser_app
+    page.set_viewport_size({"width": width, "height": 844 if width < 600 else 900})
+    page.emulate_media(reduced_motion="reduce")
+    open_app(page)
+    assert page.evaluate("document.documentElement.scrollWidth") == width
+    for selector in ("[data-view]", "#searchInput", "#main .role-btn", "#main .apply-link"):
+        bounds = page.locator(selector).first.bounding_box()
+        assert 0 <= bounds["x"] < bounds["x"] + bounds["width"] <= width
+    for button in page.locator("[data-view]").all():
+        bounds = button.bounding_box()
+        assert bounds["height"] >= 44
+        assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= width
+    if width == 390:
+        apply = page.locator("#main .apply-link").first.bounding_box()
+        assert apply["y"] + apply["height"] <= 760
+    if width == 1440:
+        assert page.locator("#main .card").evaluate_all(
+            "cards => cards.filter(c => c.getBoundingClientRect().bottom <= innerHeight).length"
+        ) >= 2
+    page.get_by_role("button", name="Date evidence").first.click()
+    assert page.locator("#sheet").evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert page.locator("#s-body").evaluate("el => el.scrollWidth <= el.clientWidth")
+    page.keyboard.press("Escape")
+    page.locator("#toolbox > summary").click()
+    menu = page.locator(".tool-menu").bounding_box()
+    assert menu["x"] >= 0 and menu["x"] + menu["width"] <= width
+    page.locator("#resumeBtn").click()
+    assert page.locator("#sheet").evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert page.locator("#s-body").evaluate("el => el.scrollWidth <= el.clientWidth")
+    for control in page.locator("#sheet button, #sheet textarea").all():
+        bounds = control.bounding_box()
+        assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= width
+    page.keyboard.press("Escape")
+    page.locator("#filtersPanel > summary").click()
+    page.get_by_role("group", name="Location filter").get_by_role("button", name="India", exact=True).click()
+    playwright.expect(page.locator("#filtersPanel")).to_have_attribute("open", "")
+    playwright.expect(page.locator("#activeCriteria")).to_contain_text("India")
+    playwright.expect(page.get_by_role("button", name="India", exact=True)).to_be_focused()
+    page.locator("#filtersPanel > summary").click()
+    playwright.expect(page.locator("#activeCriteria")).to_contain_text("India")
+
+    for view in ("ghost-index", "companies", "tracker"):
+        page.locator(f"[data-view={view}]").click()
+        playwright.expect(page.locator(f"[data-view={view}]")).to_have_attribute("aria-current", "page")
+        playwright.expect(page.locator("#main .empty, #main .ghost-tbl, #main .card").first).to_be_visible()
+        if view != "tracker":
+            assert page.locator("#searchInput").bounding_box()["width"] >= 180
+        assert page.evaluate("document.documentElement.scrollWidth") == width
+    page.locator("#themeBtn").click()
+    playwright.expect(page.locator("html")).to_have_attribute("data-theme", "dark")
+    assert page.evaluate("document.documentElement.scrollWidth") == width
+
+
+def test_drawer_keyboard_trap_escape_and_return_focus(browser_app):
+    page, _ = browser_app
+    page.emulate_media(reduced_motion="reduce")
+    open_app(page)
+    page.keyboard.press("/")
+    playwright.expect(page.locator("#searchInput")).to_be_focused()
+    evidence = page.get_by_role("button", name="Date evidence").first
+    evidence.click()
+    close = page.get_by_role("button", name="Close drawer")
+    playwright.expect(close).to_be_focused()
+    assert page.locator("main").evaluate("el => el.inert")
+    page.keyboard.press("Shift+Tab")
+    playwright.expect(page.locator("#sheet .notes-area")).to_be_focused()
+    page.keyboard.press("Tab")
+    playwright.expect(close).to_be_focused()
+    page.keyboard.press("/")
+    playwright.expect(close).to_be_focused()
+    page.keyboard.press("Escape")
+    playwright.expect(evidence).to_be_focused()
+    assert not page.locator("main").evaluate("el => el.inert")
+    assert page.locator("#sheet").evaluate("el => el.inert")
+    open_resume(page)
+    page.keyboard.press("Escape")
+    playwright.expect(page.locator("#toolbox > summary")).to_be_focused()
+    page.keyboard.press("Enter")
+    playwright.expect(page.locator("#resumeBtn")).to_be_visible()
+    page.keyboard.press("Escape")
+    playwright.expect(page.locator("#toolbox")).not_to_have_attribute("open", "")
+
+
+@pytest.mark.parametrize("width", [390, 1440])
+def test_disclosed_job_actions_preserve_tracker_and_keyboard_focus(browser_app, width):
+    page, requests = browser_app
+    page.set_viewport_size({"width": width, "height": 900})
+    open_app(page)
+    select_hyderabad(page)
+    card = page.locator("#main .card").first
+    card.get_by_role("button", name="Save", exact=True).click()
+    playwright.expect(card.get_by_role("button", name="Saved", exact=True)).to_be_focused()
+    card.locator(".job-more > summary").click()
+    assert card.get_by_role("link", name="Referrer").get_attribute("href").startswith(
+        "https://www.linkedin.com/search/results/people/"
+    )
+    card.get_by_role("button", name="Done", exact=True).click()
+    playwright.expect(card.locator(".job-more > summary")).to_be_focused()
+    page.locator("[data-view=tracker]").click()
+    page.get_by_role("button", name="Applied", exact=True).click()
+    playwright.expect(page.locator("#main .card")).to_have_count(1)
+    page.locator("#main .job-more > summary").click()
+    page.get_by_role("button", name="Hide role", exact=True).click()
+    playwright.expect(page.locator("#main")).to_contain_text("No applied roles yet")
+    page.get_by_role("button", name="Hidden", exact=True).click()
+    playwright.expect(page.locator("#main .card")).to_have_count(1)
+    assert not any("/api/apply/" in url for url in requests)

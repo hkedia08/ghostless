@@ -36,8 +36,8 @@
    - **`GHOST`** (`>45d` open **or** hidden repost where `updated_at - first_published_at >= 21d`)
    - These are heuristic database categories, not verified ghost-job classifications. Dates can fall back to an update or first-indexed timestamp. The UI labels unknown publication age and describes observed updates as possible reposts, not confirmed reposts.
    - Includes a 1-click **"Copy Shareable Ghost Report"** button on the Ghost Index tab, also available at `/ghost-index`.
-3. **100% Client-Side Resume Matcher** — Drag & drop `.pdf`, `.md`, or `.txt` (or paste text) to score & rank loaded jobs via pure-JS TF-IDF + skill overlap with **Matched Skills** and **Missing Keywords** chips — never uploaded to any server.
-4. **One-Click Referrer Finder & Custom RSS Alerts** — Non-example cards link to the employer's ATS listing plus a targeted LinkedIn people search for engineers/recruiters at that company & city. Confirm availability and compensation on the employer's page. Subscribe to any active search/location/company filter via `/api/feed.xml?q=...&loc=india&freshness=no_ghost`.
+3. **100% Client-Side Resume Matcher** — Open **Tools → Resume (optional)**, then drag & drop `.pdf`, `.md`, or `.txt` (or paste text) to score & rank loaded jobs via pure-JS TF-IDF + skill overlap with **Matched Skills** and **Missing Keywords** chips — never uploaded to any server.
+4. **One-Click Referrer Finder & Custom RSS Alerts** — Non-example cards link to the employer's ATS listing; **More actions** includes a targeted LinkedIn people search for engineers/recruiters at that company & city, plus applied/hidden status. Confirm availability and compensation on the employer's page. Copy the filtered RSS feed from **Tools**, or subscribe via `/api/feed.xml?q=...&loc=india&freshness=no_ghost`.
 5. **Ghostless MCP Server (`ghostless-mcp`)** — Give your AI assistant direct access to fresh non-ghost openings and company hiring hygiene metrics.
 6. **Browser-Local Saved Searches** — In Openings, enter a query and choose location, company, freshness, one-role-per-company, and sort filters, then click **Save this search**. Reopen any entry under **Saved searches** after a reload to fetch current matching jobs from page one, or remove it without affecting saved jobs or the tracker. Identical searches are not duplicated. Best Match uses your current browser-local resume, if present; it does not save a resume with the search. No account, resume upload, background alerts, or cross-device sync is required or provided. Searches stay in this browser on this site; clearing site data removes them. Storage failures are shown without claiming a successful save, and unavailable jobs can be retried without losing the restored filters.
 
@@ -45,10 +45,15 @@
 
 ## First visit: find, inspect, apply, return
 
-1. Open **Openings** and type a role and city, such as `engineer Hyderabad`, or use the example button. Every whitespace-separated word must match somewhere across title, location, company, domain or department; words do not have to appear together in one field. Bangalore and Bengaluru are treated as the same city. `%` and `_` are literal search characters, not wildcards. No login or resume is needed.
+1. Open **Openings** and type a role and city, such as `engineer Hyderabad`, or use the example button. Results update as you type; **Search** also runs the query immediately. Open **Filters** for company, location, listing dates, grouping and sort; active criteria remain visible when collapsed. Every whitespace-separated word must match somewhere across title, location, company, domain or department; words do not have to appear together in one field. Bangalore and Bengaluru are treated as the same city. `%` and `_` are literal search characters, not wildcards. No login or resume is needed.
 2. Inspect **Date evidence**. Recent means a 0–3 day age signal (calendar-day buckets, not an exact 72-hour guarantee). Older or update flags are reasons to investigate, not proof of stale hiring. Unknown ATS publication dates are not advertised as fresh. **Last seen in employer feed** is the UTC time Ghostless successfully observed that particular listing, not its publication date or a guarantee of hiring. Failed checks retain previous listings and flag availability as unconfirmed; HTTP errors, malformed payloads and incomplete listings are not treated as successful empty feeds or definitive closures.
 3. Use **Direct Apply** to open the employer's listing in a new tab; Ghostless does not submit an application. Only job-level ATS salary text is shown as **Posted salary**; unsupported company-wide compensation bands are omitted. No personal fit score is shown without a resume; optional resume scores describe keyword similarity only.
 4. Select **Save this search** to reopen the same criteria after a reload and fetch current matches. If there are no matches in an available index, shorten the query, keep the query and clear filters, or clear the query and retain filters. If the live index itself is empty, the UI instead shows **Indexing company listings** or **Live listings unavailable**, with **Check again** to refetch without losing your criteria or saved data. No examples substitute for unavailable listings. Empty index results do not mean there are no jobs in that city.
+
+Openings load independently of index counts and company-filter options, so slow auxiliary
+requests do not delay the first results. Use `/` to focus search, Tab to navigate, and
+Escape to close a drawer or action disclosure. Drawers retain keyboard focus and
+return it on close. Layouts support light/dark themes and reduced-motion preferences.
 
 ## 1-Command Quickstarts
 
@@ -114,7 +119,7 @@ Available MCP tools:
 | `GET /api/export/csv` | Export filtered roles to CSV |
 | `GET /og-image.svg` | Static OpenGraph social preview card |
 
-The **Export CSV** toolbar link exports the active Openings query, location, company,
+The **Tools → Export matching openings** link exports the active Openings query, location, company,
 freshness, grouping and listing sort (not just the current page), capped at **500 rows**.
 Resume keyword ranking and browser-only hidden/saved/applied state are not sent to
 the server or included as export criteria. API callers can set `limit` up to 5,000;
