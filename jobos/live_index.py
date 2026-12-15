@@ -1,4 +1,4 @@
-"""Live Public Index engine (`JOBOS_LIVE_INDEX=1`): SSRF-safe ATS crawler, cold-boot seed, and Ghost Index queries."""
+"""Live Public Index engine: SSRF-safe ATS crawler, catalog initialization, and Ghost Index queries."""
 
 from __future__ import annotations
 
@@ -6,14 +6,14 @@ import asyncio
 import json
 import statistics
 import time
-from datetime import datetime, timedelta, UTC
+from datetime import datetime, UTC
 from pathlib import Path
 from typing import Any
 
 import httpx
 
 from .bootstrap import norm_name
-from .db import ROOT_DIR, get_conn, init_db, utc_now
+from .db import ROOT_DIR, get_conn, init_db, utc_now, visible_jobs_sql
 from .ghost_xray import (
     ALLOWED_ATS_HOSTS,
     compute_company_grade,
@@ -39,149 +39,11 @@ LIVE_INDEX_STATE: dict[str, Any] = {
     "boards_ok": 0,
     "boards_err": 0,
     "live_jobs_indexed": 0,
-    "seeded_only": False,
     "last_started_at": None,
     "last_finished_at": None,
     "last_duration_sec": None,
     "last_error": None,
 }
-
-# Cold-boot fallback snapshot (strictly replaced as soon as first live ATS batch lands)
-_COLD_BOOT_FALLBACK_JOBS = [
-    (
-        "Stripe",
-        "Senior Backend Engineer, Payments Core",
-        "Bengaluru, India (Hybrid)",
-        "India",
-        "greenhouse",
-        1,
-        0,
-        "₹65L–₹90L",
-        "https://stripe.com/jobs",
-    ),
-    (
-        "Databricks",
-        "Senior Software Engineer, Distributed Storage",
-        "Bengaluru, India",
-        "India",
-        "greenhouse",
-        0,
-        0,
-        "₹70L–₹1.0Cr",
-        "https://www.databricks.com/company/careers",
-    ),
-    (
-        "OpenAI",
-        "Software Engineer, Inference Runtime",
-        "San Francisco, CA",
-        "US",
-        "ashby",
-        2,
-        0,
-        "$280k–$420k",
-        "https://openai.com/careers",
-    ),
-    (
-        "Anthropic",
-        "Systems Engineer, Model Safety Infrastructure",
-        "San Francisco, CA / London",
-        "US",
-        "greenhouse",
-        1,
-        0,
-        "$260k–$400k",
-        "https://www.anthropic.com/careers",
-    ),
-    (
-        "Cloudflare",
-        "Systems Engineer, Rust / Edge Networking",
-        "London, UK (Hybrid)",
-        "Europe",
-        "greenhouse",
-        3,
-        0,
-        "£110k–£150k",
-        "https://www.cloudflare.com/careers",
-    ),
-    (
-        "Linear",
-        "Senior Product Engineer, Sync Engine",
-        "Global Remote",
-        "Remote",
-        "ashby",
-        1,
-        0,
-        "$190k–$260k",
-        "https://linear.app/careers",
-    ),
-    (
-        "Supabase",
-        "Database Systems Engineer (Postgres / Go)",
-        "Remote (Worldwide)",
-        "Remote",
-        "ashby",
-        0,
-        0,
-        "$185k–$245k",
-        "https://supabase.com/careers",
-    ),
-    (
-        "Razorpay",
-        "Senior Software Engineer, Core Payments",
-        "Bengaluru, India",
-        "India",
-        "greenhouse",
-        2,
-        0,
-        "₹45L–₹72L",
-        "https://razorpay.com/jobs",
-    ),
-    (
-        "Vercel",
-        "Staff Infrastructure Engineer, Edge Network",
-        "Remote (US / Europe)",
-        "Remote",
-        "greenhouse",
-        9,
-        0,
-        "$210k–$290k",
-        "https://vercel.com/careers",
-    ),
-    (
-        "Datadog",
-        "Software Engineer, Distributed Tracing",
-        "Paris, France",
-        "Europe",
-        "greenhouse",
-        14,
-        0,
-        "€95k–€145k",
-        "https://careers.datadoghq.com",
-    ),
-    (
-        "Coinbase",
-        "Senior Backend Engineer, Exchange Core",
-        "Remote, India",
-        "India",
-        "greenhouse",
-        28,
-        0,
-        "₹55L–₹85L",
-        "https://www.coinbase.com/careers",
-    ),
-    (
-        "Snowflake",
-        "Distributed Systems Engineer, Query Optimizer",
-        "Bellevue, WA",
-        "US",
-        "ashby",
-        52,
-        34,
-        "$210k–$310k",
-        "https://careers.snowflake.com",
-    ),
-]
-
 
 def load_public_catalog(catalog_path: Path | None = None) -> list[dict[str, Any]]:
     """Load and SSRF-validate all boards from feeds/public_index.json."""
@@ -250,98 +112,11 @@ def ensure_catalog_companies(boards: list[dict[str, Any]]) -> int:
     return len(boards)
 
 
-def seed_cold_boot_fallback(boards: list[dict[str, Any]] | None = None) -> dict[str, int]:
-    """Populate instant zero-PII seed rows if DB is empty so cold-boot visitors never see an empty screen."""
-    init_db()
+def initialize_public_index(boards: list[dict[str, Any]] | None = None) -> None:
+    """Register the catalog without inventing listings or removing existing records."""
     catalog = boards if boards is not None else load_public_catalog()
     ensure_catalog_companies(catalog)
-
-    conn = get_conn()
-    try:
-        existing = conn.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW'").fetchone()[0]
-        if existing > 0:
-            LIVE_INDEX_STATE["boards_total"] = len(catalog)
-            return {"seeded": 0, "existing": existing}
-
-        now = utc_now()
-        today = datetime.now(UTC)
-        comp_rows = {
-            r["name"]: dict(r) for r in conn.execute("SELECT name, tier, domain, comp_band FROM companies").fetchall()
-        }
-
-        inserted = 0
-        for cname, title, loc, region, ats_type, days_open, gap_days, salary, base_url in _COLD_BOOT_FALLBACK_JOBS:
-            comp = comp_rows.get(cname, {"name": cname, "tier": "Tier 1 - Tech"})
-            pub_dt = today - timedelta(days=days_open)
-            upd_dt = pub_dt + timedelta(days=gap_days) if gap_days > 0 else pub_dt
-            pub_iso = pub_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-            upd_iso = upd_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-            xray = compute_ghost_xray(pub_iso, upd_iso, now, age_days_fallback=days_open, now=today)
-            score, label, lane, wmode, reasons = score_public_job(
-                comp,
-                title,
-                loc,
-                ats_type,
-                days_open=xray["days_open"],
-                freshness_tier=xray["freshness_tier"],
-                repost_count=1 if gap_days >= 21 else 0,
-            )
-            url = f"{base_url}?ghostless_seed={inserted + 1}"
-            jhash = make_job_hash(cname, title, url)
-            snippet = f"{title} at {cname} ({loc}). Direct ATS engineering role covering backend, distributed systems, cloud infrastructure, Python, Go, TypeScript, and reliability."
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO jobs (
-                    job_hash, company_name, tier, ats_type, title, location, region, url,
-                    posted_at, first_published_at, updated_at, first_seen_at, last_seen_at,
-                    fit_score, fit_label, apply_lane, status, is_new_this_run,
-                    age_days, days_open, repost_count, freshness_tier, ghost_reason,
-                    work_mode, fit_reasons, salary_text, department, description_snippet
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Engineering', ?)
-                """,
-                (
-                    jhash,
-                    cname,
-                    comp["tier"],
-                    ats_type,
-                    title,
-                    loc,
-                    region,
-                    url,
-                    pub_dt.strftime("%Y-%m-%d"),
-                    xray["first_published_at"],
-                    xray["updated_at"],
-                    now,
-                    now,
-                    max(10, score),
-                    label or "GOOD",
-                    lane or "AUTO_FORM",
-                    1 if days_open <= 3 else 0,
-                    xray["days_open"],
-                    xray["days_open"],
-                    1 if gap_days >= 21 else xray["repost_count"],
-                    xray["freshness_tier"],
-                    xray["ghost_reason"],
-                    wmode or "Hybrid",
-                    reasons or "Curated",
-                    salary,
-                    snippet,
-                ),
-            )
-            inserted += 1
-
-        conn.execute(
-            """
-            UPDATE companies
-            SET jobs_found = (SELECT COUNT(*) FROM jobs WHERE jobs.company_name = companies.name AND jobs.status = 'NEW')
-            """
-        )
-        conn.commit()
-        LIVE_INDEX_STATE["boards_total"] = len(catalog)
-        LIVE_INDEX_STATE["seeded_only"] = True
-        return {"seeded": inserted, "existing": 0}
-    finally:
-        conn.close()
+    LIVE_INDEX_STATE["boards_total"] = len(catalog)
 
 
 async def _fetch_single_board(
@@ -361,7 +136,17 @@ async def _fetch_single_board(
                     continue
                 if resp.status_code != 200:
                     return (board, [], False)
+                payload = resp.json()
+                key = {"greenhouse": "jobs", "ashby": "jobs", "smartrecruiters": "content"}.get(ats_type)
+                if ats_type == "lever":
+                    rows = payload
+                else:
+                    rows = payload.get(key) if isinstance(payload, dict) else None
+                if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                    raise ValueError("ATS response does not contain a valid listing collection")
                 jobs = parse_jobs_from_response(ats_type, cfg, resp.text, resp.status_code)
+                if len(jobs) != len(rows) or any(not job.get("title") or not job.get("url") for job in jobs):
+                    raise ValueError("ATS response contains incomplete or invalid listings")
                 return (board, jobs, True)
             except Exception:
                 if attempt == 0:
@@ -371,8 +156,6 @@ async def _fetch_single_board(
 
 def _persist_batch_results(
     batch_results: list[tuple[dict[str, Any], list[dict[str, Any]], bool]],
-    *,
-    clear_seed_fallback: bool = False,
 ) -> tuple[int, int, int, int]:
     """Write a batch of crawled ATS boards to SQLite with Ghost X-Ray tracking."""
     now = utc_now()
@@ -384,9 +167,6 @@ def _persist_batch_results(
     jobs_upserted = 0
     new_jobs = 0
     try:
-        if clear_seed_fallback:
-            cur.execute("DELETE FROM jobs WHERE url LIKE '%?ghostless_seed=%'")
-
         for board, raw_jobs, ok in batch_results:
             cname = str(board["name"]).strip()
             ats_type = str(board["ats_type"]).strip().lower()
@@ -589,21 +369,13 @@ async def refresh_live_index(
     total_err = 0
     total_jobs = 0
     total_new = 0
-    cleared_seed = False
 
     try:
         batch_size = 12
         for idx in range(0, len(boards), batch_size):
             batch = boards[idx : idx + batch_size]
             batch_res = await asyncio.gather(*(_fetch_single_board(client, sem, b) for b in batch))
-            has_live_jobs = any(ok and len(raw) > 0 for _, raw, ok in batch_res)
-            ok_b, err_b, upserted, new_j = _persist_batch_results(
-                batch_res,
-                clear_seed_fallback=(not cleared_seed and has_live_jobs),
-            )
-            if has_live_jobs:
-                cleared_seed = True
-                LIVE_INDEX_STATE["seeded_only"] = False
+            ok_b, err_b, upserted, new_j = _persist_batch_results(batch_res)
             total_ok += ok_b
             total_err += err_b
             total_jobs += upserted
@@ -626,8 +398,8 @@ async def refresh_live_index(
 
     conn = get_conn()
     try:
-        active_total = conn.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW'").fetchone()[0]
-        hot_total = conn.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND fit_score >= 75").fetchone()[0]
+        active_total = conn.execute(f"SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND {visible_jobs_sql()}").fetchone()[0]
+        hot_total = conn.execute(f"SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND fit_score >= 75 AND {visible_jobs_sql()}").fetchone()[0]
         conn.execute(
             """
             INSERT INTO runs (
@@ -680,7 +452,7 @@ def query_ghost_index(
     conn = get_conn()
     try:
         params: list[Any] = []
-        where = ["j.status = 'NEW'"]
+        where = ["j.status = 'NEW'", visible_jobs_sql("j")]
         if q.strip():
             like = f"%{q.strip().lower()}%"
             where.append("(LOWER(j.company_name) LIKE ? OR LOWER(c.domain) LIKE ?)")

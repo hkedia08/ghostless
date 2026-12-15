@@ -18,6 +18,9 @@ def demo_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     """Isolated FastAPI client backed by a fresh temp SQLite DB with synthetic data."""
     monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "test_jobos.db"))
     monkeypatch.setenv("JOBOS_DISABLE_SCHEDULER", "1")
+    monkeypatch.setenv("JOBOS_DEMO", "1")
+    monkeypatch.delenv("JOBOS_LIVE_INDEX", raising=False)
+    monkeypatch.setenv("JOBOS_DEMO_SESSIONS_DIR", str(tmp_path / "sessions"))
     seed_demo_db()
     with TestClient(app) as client:
         yield client
@@ -116,6 +119,219 @@ def test_doctor_runs_cleanly_against_isolated_db(tmp_path: Path, monkeypatch: py
     by_name = {c["name"]: c["status"] for c in report["checks"]}
     assert by_name["python"] == "OK"
     assert by_name["database"] == "OK"
+
+
+def test_role_and_city_search_matches_across_fields_and_rss(demo_client: TestClient) -> None:
+    import xml.etree.ElementTree as ET
+
+    response = demo_client.get("/api/jobs", params={"q": " engineer   HYDERABAD ", "loc": "india", "freshness": "no_ghost"})
+    assert response.status_code == 200
+    data = response.json()
+    assert data["total"] == 2
+    assert all("engineer" in job["title"].lower() and "hyderabad" in job["location"].lower() for job in data["items"])
+    assert demo_client.get("/api/jobs", params={"q": "engineer Atlantis"}).json()["total"] == 0
+    assert demo_client.get("/api/jobs", params={"q": "%"}).json()["total"] == 0
+    feed = demo_client.get("/api/feed.xml", params={"q": "engineer Hyderabad", "loc": "india", "freshness": "no_ghost"})
+    assert len(ET.fromstring(feed.text).findall("./channel/item")) == 2
+    assert demo_client.get("/ghost-index").status_code == 200
+
+
+@pytest.mark.parametrize("mode", ["live", "local", "both"])
+def test_legacy_synthetic_rows_are_excluded_everywhere_without_deleting_data(tmp_path, monkeypatch, mode):
+    import csv
+    import io
+    import xml.etree.ElementTree as ET
+    from jobos.db import get_conn
+    from jobos.mcp_server import tool_check_company_jobs, tool_get_ghost_index, tool_search_fresh_jobs
+
+    monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "mixed.db"))
+    monkeypatch.setenv("JOBOS_DISABLE_SCHEDULER", "1")
+    monkeypatch.setenv("JOBOS_LIVE_INDEX", "1" if mode in ("live", "both") else "0")
+    monkeypatch.setenv("JOBOS_DEMO", "1" if mode == "both" else "0")
+    seed_demo_db()
+    conn = get_conn()
+    real_urls = {
+        "Stripe": "https://boards.greenhouse.io/stripe/jobs/real-101",
+        "Databricks": "https://boards.greenhouse.io/databricks/jobs/real-102?note=ghostless_seed=not-a-marker",
+    }
+    for company, url in real_urls.items():
+        conn.execute("UPDATE jobs SET url = ? WHERE company_name = ? AND LOWER(location) LIKE '%hyderabad%'", (url, company))
+    conn.execute(
+        "UPDATE jobs SET url = 'https://stripe.com/jobs?ghostless_seed=1' "
+        "WHERE company_name = 'Stripe' AND LOWER(location) LIKE '%bengaluru%'"
+    )
+    conn.execute(
+        "UPDATE jobs SET url = 'https://boards.greenhouse.io/databricks/jobs/old?view=all&ghostless_seed=2' "
+        "WHERE company_name = 'Databricks' AND LOWER(location) LIKE '%bengaluru%'"
+    )
+    conn.execute("UPDATE jobs SET status = 'SAVED' WHERE company_name = 'Confluent'")
+    sample_hash = conn.execute("SELECT job_hash FROM jobs WHERE company_name = 'Confluent'").fetchone()[0]
+    conn.execute(
+        "INSERT INTO applications (job_hash, company_name, title, url, applied_at, lane, resume_path, status, notes) "
+        "SELECT job_hash, company_name, title, url, first_seen_at, apply_lane, '', 'APPLIED', 'Keep this note' "
+        "FROM jobs WHERE job_hash = ?", (sample_hash,),
+    )
+    conn.execute(
+        "INSERT INTO runs (run_type, started_at, finished_at, total_jobs, new_jobs, hot_jobs) "
+        "VALUES ('live_index', '2026-01-01', '2026-01-01', 999, 999, 999)"
+    )
+    conn.commit()
+    before = [dict(row) for row in conn.execute("SELECT * FROM jobs ORDER BY job_hash")]
+    conn.close()
+    with TestClient(app) as client:
+        for path in ("/api/jobs?freshness=", "/api/jobs?status=ALL", "/api/jobs?one_per_company=true"):
+            result = client.get(path).json()
+            assert result["total"] == 2
+            assert {job["url"] for job in result["items"]} == set(real_urls.values())
+        feed = ET.fromstring(client.get("/api/feed.xml?freshness=").text)
+        assert {item.findtext("link") for item in feed.findall("./channel/item")} == set(real_urls.values())
+        exported = list(csv.DictReader(io.StringIO(client.get("/api/export/csv?status=ALL&min_score=0").text)))
+        assert {row["url"] for row in exported} == set(real_urls.values())
+        for path in ("/healthz", "/api/stats/live"):
+            stats = client.get(path).json()
+            assert stats["active_jobs"] == 2
+            assert stats["companies_indexed"] == 2
+            assert stats["example_jobs"] == 0
+            assert stats["index_state"] == "ready"
+        stats = client.get("/api/stats").json()
+        assert stats["total_jobs"] == stats["to_apply_jobs"] == 2
+        assert stats["saved_jobs"] == stats["applied_jobs"] == 0
+        assert stats["ghost_jobs"] == stats["reposted_jobs"] == 0
+        assert sum(tier["open_jobs"] for tier in stats["tier_breakdown"]) == 2
+        assert "total_jobs" not in stats["last_run"]
+        companies = client.get("/api/companies?has_jobs=true").json()
+        assert {c["name"]: c["jobs_found"] for c in companies["items"]} == {"Stripe": 1, "Databricks": 1}
+        assert client.get("/api/companies?q=Confluent").json()["items"][0]["jobs_found"] == 0
+        assert client.get("/api/ghost-index").json()["total_open_roles"] == 2
+        assert client.post(f"/api/apply/{sample_hash}", json={"live": False}).status_code == 404
+        assert {j["url"] for j in tool_search_fresh_jobs({"freshness": "all"})["jobs"]} == set(real_urls.values())
+        assert tool_get_ghost_index({})["total_open_roles"] == 2
+        assert tool_check_company_jobs({"company_name": "Stripe"})["total_returned"] == 1
+        assert tool_check_company_jobs({"company_name": "Confluent"})["total_returned"] == 0
+    conn = get_conn()
+    assert [dict(row) for row in conn.execute("SELECT * FROM jobs ORDER BY job_hash")] == before
+    assert conn.execute("SELECT notes FROM applications WHERE job_hash = ?", (sample_hash,)).fetchone()[0] == "Keep this note"
+    conn.close()
+
+
+def test_synthetic_only_live_index_is_empty_and_initialization_is_non_destructive(tmp_path, monkeypatch):
+    import xml.etree.ElementTree as ET
+    from jobos.db import get_conn
+    from jobos.live_index import LIVE_INDEX_STATE, initialize_public_index
+    from jobos.mcp_server import tool_search_fresh_jobs
+
+    monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "empty-live.db"))
+    monkeypatch.setenv("JOBOS_DISABLE_SCHEDULER", "1")
+    monkeypatch.setenv("JOBOS_LIVE_INDEX", "1")
+    monkeypatch.setenv("JOBOS_DEMO", "0")
+    monkeypatch.setitem(LIVE_INDEX_STATE, "running", False)
+    seed_demo_db()
+    initialize_public_index()
+    initialize_public_index()
+    with TestClient(app) as client:
+        result = client.get("/api/jobs").json()
+        assert result["items"] == [] and result["total"] == 0
+        assert result["index_state"] == "unavailable"
+        assert client.get("/healthz").json()["active_jobs"] == 0
+        assert client.get("/api/stats").json()["total_jobs"] == 0
+        assert client.get("/api/companies?has_jobs=true").json()["total"] == 0
+        assert client.get("/api/ghost-index").json()["items"] == []
+        assert ET.fromstring(client.get("/api/feed.xml").text).findall("./channel/item") == []
+        assert len(client.get("/api/export/csv?status=ALL&min_score=0").text.splitlines()) == 1
+        assert tool_search_fresh_jobs({"freshness": "all"})["total_matches"] == 0
+        monkeypatch.setitem(LIVE_INDEX_STATE, "running", True)
+        assert client.get("/api/jobs").json()["index_state"] == "indexing"
+    conn = get_conn()
+    assert conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 14
+    conn.close()
+
+
+def test_explicit_demo_keeps_synthetic_search_feed_and_counts(demo_client):
+    import xml.etree.ElementTree as ET
+
+    jobs = demo_client.get("/api/jobs?freshness=").json()
+    assert jobs["mode"] == "demo" and jobs["total"] == 14
+    assert all(job["url"].startswith("https://example.com/demo-jobs/") for job in jobs["items"])
+    assert demo_client.get("/api/stats/live").json()["example_jobs"] == 14
+    assert demo_client.get("/api/stats").json()["total_jobs"] == 14
+    assert demo_client.get("/api/ghost-index").json()["total_open_roles"] == 14
+    assert len(ET.fromstring(demo_client.get("/api/feed.xml?freshness=").text).findall("./channel/item")) == 14
+
+
+def test_bangalore_and_bengaluru_are_equivalent_in_role_city_search_and_rss(demo_client):
+    import xml.etree.ElementTree as ET
+
+    def search(city, **filters):
+        response = demo_client.get("/api/jobs", params={"q": f"engineer {city}", **filters})
+        assert response.status_code == 200
+        return {job["job_hash"] for job in response.json()["items"]}
+
+    for filters in ({}, {"one_per_company": "true"}, {"freshness": "no_ghost", "loc": "india"}):
+        assert search("Bangalore", **filters) == search("Bengaluru", **filters) != set()
+    feeds = [
+        ET.fromstring(demo_client.get("/api/feed.xml", params={"q": f"engineer {city}"}).text)
+        for city in ("Bangalore", "Bengaluru")
+    ]
+    assert {node.text for node in feeds[0].findall("./channel/item/link")} == {
+        node.text for node in feeds[1].findall("./channel/item/link")
+    }
+
+
+@pytest.mark.parametrize("status,payload,closed", [
+    (503, {"error": "Temporarily unavailable"}, False),
+    (200, {"error": "Temporarily unavailable"}, False),
+    (200, "not json", False),
+    (200, {"jobs": [{"title": "Incomplete listing"}]}, False),
+    (200, {"jobs": []}, True),
+])
+def test_live_refresh_does_not_close_jobs_on_failed_or_invalid_sources(tmp_path, monkeypatch, status, payload, closed):
+    import asyncio
+    import json
+    import httpx
+    from jobos.db import get_conn
+    from jobos.live_index import _persist_batch_results, initialize_public_index, refresh_live_index
+
+    monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "source-check.db"))
+    monkeypatch.setenv("JOBOS_LIVE_INDEX", "1")
+    monkeypatch.setenv("JOBOS_DEMO", "0")
+    monkeypatch.setenv("JOBOS_DISABLE_SCHEDULER", "1")
+    board = {
+        "name": "Stripe", "ats_type": "greenhouse", "slug": "stripe",
+        "url": "https://boards-api.greenhouse.io/v1/boards/stripe/jobs",
+    }
+    catalog = tmp_path / "catalog.json"
+    catalog.write_text(json.dumps({"boards": [board]}), encoding="utf-8")
+    initialize_public_index([board])
+    _persist_batch_results([(board, [{
+        "title": "Backend Engineer", "location": "Bengaluru, India",
+        "url": "https://stripe.com/careers/listing/backend-engineer/source-test",
+        "first_published_at": "2026-01-01T00:00:00Z",
+    }], True)])
+    conn = get_conn()
+    conn.execute("UPDATE jobs SET last_seen_at = '2026-01-02T00:00:00Z'")
+    conn.commit()
+    conn.close()
+
+    def handler(request):
+        if isinstance(payload, str):
+            return httpx.Response(status, text=payload)
+        return httpx.Response(status, json=payload)
+
+    async def refresh():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await refresh_live_index(catalog_path=catalog, client=client)
+
+    result = asyncio.run(refresh())
+    assert result["boards_ok"] == int(closed)
+    assert result["boards_err"] == int(not closed)
+    with TestClient(app) as client:
+        jobs = client.get("/api/jobs", params={"status": "ALL"}).json()["items"]
+        assert len(jobs) == 1
+        assert jobs[0]["status"] == ("CLOSED" if closed else "NEW")
+        assert jobs[0]["last_seen_at"] == "2026-01-02T00:00:00Z"
+        assert jobs[0]["first_published_at"] == "2026-01-01T00:00:00Z"
+        assert jobs[0]["source_health_ok"] == int(closed)
+        assert jobs[0]["source_last_checked_at"] > jobs[0]["last_seen_at"]
 
 
 def test_webhook_alerts_ssrf_guard_and_formatting() -> None:
@@ -296,6 +512,7 @@ def test_live_index_isolation_ghost_index_rss_events_and_ui(tmp_path: Path, monk
     from datetime import datetime, timedelta, UTC
     import httpx
     from jobos.live_index import refresh_live_index
+    from jobos.db import get_conn
 
     db_file = tmp_path / "live_public.db"
     monkeypatch.setenv("JOBOS_LIVE_INDEX", "1")
@@ -400,16 +617,24 @@ def test_live_index_isolation_ghost_index_rss_events_and_ui(tmp_path: Path, monk
             return await refresh_live_index(concurrency=4, catalog_path=cat_path, client=client)
 
     with TestClient(app) as client:
-        # Cold-boot fallback seeded immediately on startup
+        # A cold start registers the catalog but never fabricates job listings.
         r_health_boot = client.get("/healthz")
         assert r_health_boot.status_code == 200
         assert r_health_boot.json()["mode"] == "live_index"
-        assert r_health_boot.json()["active_jobs"] >= 10
+        assert r_health_boot.json()["active_jobs"] == 0
+        assert r_health_boot.json()["index_state"] == "unavailable"
 
-        # Run mocked live ATS refresh — replaces fallback seed with real crawled jobs
+        # A legacy seeded database also stays empty publicly, without losing its rows.
+        seed_demo_db()
+        assert client.get("/api/jobs").json()["total"] == 0
+
+        # Run mocked live ATS refresh.
         crawl_res = asyncio.run(_run_crawl())
         assert crawl_res["boards_ok"] == 2
         assert crawl_res["jobs_indexed"] == 4
+        conn = get_conn()
+        assert conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 18
+        conn.close()
 
         # Live stats reflect 2 FRESH, 2 GHOST (one >45d, one hidden repost 24d gap)
         live = client.get("/api/stats/live").json()
@@ -478,6 +703,8 @@ def test_mcp_server_protocol_and_tools(tmp_path: Path, monkeypatch: pytest.Monke
 
     monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "mcp_test.db"))
     monkeypatch.setenv("JOBOS_DISABLE_SCHEDULER", "1")
+    monkeypatch.setenv("JOBOS_DEMO", "1")
+    monkeypatch.delenv("JOBOS_LIVE_INDEX", raising=False)
     seed_demo_db()
 
     init_resp = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})

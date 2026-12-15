@@ -13,9 +13,9 @@ import json
 import sys
 from typing import Any
 
-from .db import get_conn, init_db
+from .db import get_conn, init_db, visible_jobs_sql
 from .ghost_xray import ALLOWED_ATS_HOSTS, GHOST_AGE_THRESHOLD_DAYS, HIDDEN_REPOST_GAP_DAYS
-from .live_index import load_public_catalog, query_ghost_index, seed_cold_boot_fallback
+from .live_index import initialize_public_index, load_public_catalog, query_ghost_index
 
 SERVER_INFO = {
     "name": "ghostless-mcp",
@@ -126,11 +126,11 @@ def _ensure_index_ready() -> None:
     init_db()
     conn = get_conn()
     try:
-        cnt = conn.execute("SELECT COUNT(*) FROM jobs WHERE status = 'NEW'").fetchone()[0]
+        cnt = conn.execute("SELECT COUNT(*) FROM companies").fetchone()[0]
     finally:
         conn.close()
     if cnt == 0:
-        seed_cold_boot_fallback()
+        initialize_public_index()
 
 
 def tool_search_fresh_jobs(args: dict[str, Any]) -> dict[str, Any]:
@@ -142,7 +142,7 @@ def tool_search_fresh_jobs(args: dict[str, Any]) -> dict[str, Any]:
     min_score = max(0, min(100, int(args.get("min_score") or 0)))
     limit = max(1, min(100, int(args.get("limit") or 20)))
 
-    where = ["j.status = 'NEW'"]
+    where = ["j.status = 'NEW'", visible_jobs_sql("j")]
     params: list[Any] = []
 
     if freshness in ("hide_ghosts", "no_ghost"):
@@ -192,7 +192,8 @@ def tool_search_fresh_jobs(args: dict[str, Any]) -> dict[str, Any]:
             f"""
             SELECT j.job_hash, j.company_name, j.title, j.location, j.region, j.work_mode,
                    j.ats_type, j.url, j.days_open, j.freshness_tier, j.repost_count,
-                   j.ghost_reason, j.first_published_at, j.updated_at, j.fit_score, j.salary_text
+                   j.ghost_reason, j.first_published_at, j.updated_at, j.last_seen_at, j.fit_score, j.salary_text,
+                   c.health_ok AS source_health_ok, c.last_checked_at AS source_last_checked_at
             FROM jobs j
             JOIN companies c ON c.name = j.company_name
             WHERE {where_sql}
@@ -233,11 +234,11 @@ def tool_check_company_jobs(args: dict[str, Any]) -> dict[str, Any]:
     conn = get_conn()
     try:
         comp = conn.execute(
-            "SELECT name, tier, domain, comp_band, market, ats_type, career_url, last_checked_at FROM companies WHERE LOWER(name) = ? OR LOWER(name) LIKE ? ORDER BY (LOWER(name) = ?) DESC LIMIT 1",
+            "SELECT name, tier, domain, comp_band, market, ats_type, career_url, health_ok, last_checked_at FROM companies WHERE LOWER(name) = ? OR LOWER(name) LIKE ? ORDER BY (LOWER(name) = ?) DESC LIMIT 1",
             (company_name.lower(), f"%{company_name.lower()}%", company_name.lower()),
         ).fetchone()
         target_name = comp["name"] if comp else company_name
-        where = ["status = 'NEW'", "LOWER(company_name) = ?"]
+        where = ["status = 'NEW'", "LOWER(company_name) = ?", visible_jobs_sql()]
         params: list[Any] = [target_name.lower()]
         if not include_ghosts:
             where.append("freshness_tier != 'GHOST'")
@@ -245,7 +246,7 @@ def tool_check_company_jobs(args: dict[str, Any]) -> dict[str, Any]:
             f"""
             SELECT job_hash, title, location, region, work_mode, ats_type, url,
                    days_open, freshness_tier, repost_count, ghost_reason,
-                   first_published_at, updated_at, fit_score, salary_text, department
+                   first_published_at, updated_at, last_seen_at, fit_score, salary_text, department
             FROM jobs
             WHERE {" AND ".join(where)}
             ORDER BY days_open ASC, fit_score DESC

@@ -22,9 +22,9 @@ else:
 from jobos.server import app  # noqa: E402
 
 if _LIVE:
-    from jobos.live_index import seed_cold_boot_fallback  # noqa: E402
+    from jobos.live_index import initialize_public_index  # noqa: E402
 
-    seed_cold_boot_fallback()
+    initialize_public_index()
 else:
     from jobos.demo_seed import seed_demo_db  # noqa: E402
 

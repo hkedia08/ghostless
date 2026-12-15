@@ -59,6 +59,22 @@ def utc_now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def synthetic_jobs_sql(alias: str = "") -> str:
+    """Recognize only reserved URL markers emitted by the legacy seeders."""
+    url = f"LOWER(COALESCE({alias + '.' if alias else ''}url, ''))"
+    return (
+        f"(INSTR({url}, '?ghostless_seed=') > 0 OR INSTR({url}, '&ghostless_seed=') > 0 "
+        f"OR {url} LIKE 'https://example.com/demo-jobs/%')"
+    )
+
+
+def visible_jobs_sql(alias: str = "") -> str:
+    """Synthetic jobs are visible only in explicitly selected demo mode."""
+    if os.environ.get("JOBOS_DEMO") == "1" and os.environ.get("JOBOS_LIVE_INDEX") != "1":
+        return "1=1"
+    return f"NOT {synthetic_jobs_sql(alias)}"
+
+
 def get_conn() -> sqlite3.Connection:
     db_file = active_db_path()
     db_file.parent.mkdir(parents=True, exist_ok=True)
@@ -268,9 +284,10 @@ def get_stats() -> dict:
     res["ats_breakdown"] = dict(
         cur.execute("SELECT ats_type, COUNT(*) FROM companies GROUP BY ats_type ORDER BY COUNT(*) DESC").fetchall()
     )
-    res["total_jobs"] = cur.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
-    res["new_jobs"] = cur.execute("SELECT COUNT(*) FROM jobs WHERE is_new_this_run = 1").fetchone()[0]
-    res["hot_jobs"] = cur.execute("SELECT COUNT(*) FROM jobs WHERE fit_score >= 70 AND status = 'NEW'").fetchone()[0]
-    res["applied_jobs"] = cur.execute("SELECT COUNT(*) FROM applications WHERE status = 'APPLIED'").fetchone()[0]
+    visible = visible_jobs_sql()
+    res["total_jobs"] = cur.execute(f"SELECT COUNT(*) FROM jobs WHERE {visible}").fetchone()[0]
+    res["new_jobs"] = cur.execute(f"SELECT COUNT(*) FROM jobs WHERE is_new_this_run = 1 AND {visible}").fetchone()[0]
+    res["hot_jobs"] = cur.execute(f"SELECT COUNT(*) FROM jobs WHERE fit_score >= 70 AND status = 'NEW' AND {visible}").fetchone()[0]
+    res["applied_jobs"] = cur.execute(f"SELECT COUNT(*) FROM applications WHERE status = 'APPLIED' AND {visible}").fetchone()[0]
     conn.close()
     return res

@@ -1,10 +1,10 @@
-# Ghostless v3 — Zero Ghost Jobs · Live Direct-ATS Job Engine
+# Ghostless v3 — Job dates. Less guesswork.
 
 [![Live App](https://img.shields.io/badge/live%20index-200%2B%20ATS%20boards-0a84ff.svg)](https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io)
 [![License: MIT](https://img.shields.io/badge/license-MIT-30d158.svg)](LICENSE)
 
-> **Stop applying to 90-day recycled ghost listings.**
-> Ghostless indexes **200+ verified Greenhouse, Ashby, Lever & SmartRecruiters JSON career APIs directly**, runs **Ghost X-Ray** repost-age detection on every role, matches your resume **100% locally in your browser** (zero uploads, zero paywalls), and serves live filtered **RSS alerts** + an **MCP server** for Claude Desktop & Cursor.
+> **Search company listings and inspect the date evidence before applying.**
+> Ghostless indexes a catalog of **200+ Greenhouse, Ashby, Lever & SmartRecruiters career APIs**, shows **Ghost X-Ray** age and update heuristics, offers optional **browser-local resume keyword matching**, and serves filtered **RSS feeds** + an **MCP server**. Coverage and availability depend on successful crawls. Date signals cannot guarantee active hiring or prove a ghost job.
 
 **Try Live Now (zero login, zero install, zero PII):**
 [ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io](https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io)
@@ -15,7 +15,7 @@
 
 | Capability | LinkedIn / Indeed | HiringCafe | Jobright | Simplify | **Ghostless v3 (MIT)** |
 |---|---|---|---|---|---|
-| Direct ATS JSON indexing (no scraper lag) | No | Yes | Partial | Partial | **Yes (200+ verified Greenhouse, Ashby, Lever, SmartRecruiters)** |
+| Direct ATS JSON indexing | No | Yes | Partial | Partial | **Yes (Greenhouse, Ashby, Lever, SmartRecruiters; periodic refresh)** |
 | **Ghost X-Ray** (tracks `first_published` vs `updated_at` hidden reposts) | No | Basic age | No | No | **Yes (`FRESH` / `ACTIVE` / `AGING` / `GHOST` + repost count)** |
 | **Public `/ghost-index` Company Leaderboard** + shareable report | No | No | No | No | **Yes (grades `A+`–`F`, % fresh, % ghost, median days open)** |
 | **Free 100% Browser-Local Resume Matching** (PDF/MD/TXT) | Paywalled | No | $25–$40/mo | Paywalled | **100% Free & Local (zero server upload)** |
@@ -28,18 +28,27 @@
 
 ## Core v3 Features
 
-1. **Live Public Index (`JOBOS_LIVE_INDEX=1`)** — Crawls 200+ live-verified public ATS boards every 6 hours with bounded concurrency and a strict SSRF allowlist (`boards-api.greenhouse.io`, `api.ashbyhq.com`, `api.lever.co`, `api.smartrecruiters.com`). Zero visitor PII ever touches the shared SQLite WAL database; saved roles, applied status, notes, and resume text stay 100% in your browser.
+1. **Live Public Index (`JOBOS_LIVE_INDEX=1`)** — Attempts to crawl the public ATS catalog every 6 hours with bounded concurrency and a strict SSRF allowlist (`boards-api.greenhouse.io`, `api.ashbyhq.com`, `api.lever.co`, `api.smartrecruiters.com`). Saved roles, applied status, notes, and resume text stay in your browser in live-index mode. Startup registers companies but never fabricates listings. Known legacy seed URLs (`ghostless_seed` query markers and `https://example.com/demo-jobs/` URLs) remain stored, but are excluded from normal searches, feeds, exports, public counts, company inventory, Ghost Index and MCP results. Counts use visible job rows, not cached company totals. Only explicit demo mode (`JOBOS_DEMO=1` without live mode) exposes illustrative examples; live mode takes precedence if both flags are set.
 2. **Ghost X-Ray & Public Ghost Index** — Tracks `first_published_at`, `updated_at`, `first_seen_at`, `repost_count`, and `days_open`:
    - **`FRESH`** (`<=3d` open, 0 reposts)
    - **`ACTIVE`** (`4–21d`)
    - **`AGING`** (`22–45d`)
    - **`GHOST`** (`>45d` open **or** hidden repost where `updated_at - first_published_at >= 21d`)
-   - Includes a 1-click **"Copy Shareable Ghost Report"** button on the Ghost Index tab.
+   - These are heuristic database categories, not verified ghost-job classifications. Dates can fall back to an update or first-indexed timestamp. The UI labels unknown publication age and describes observed updates as possible reposts, not confirmed reposts.
+   - Includes a 1-click **"Copy Shareable Ghost Report"** button on the Ghost Index tab, also available at `/ghost-index`.
 3. **100% Client-Side Resume Matcher** — Drag & drop `.pdf`, `.md`, or `.txt` (or paste text) to score & rank loaded jobs via pure-JS TF-IDF + skill overlap with **Matched Skills** and **Missing Keywords** chips — never uploaded to any server.
-4. **One-Click Referrer Finder & Custom RSS Alerts** — Every card links straight to the employer's direct ATS page plus a targeted LinkedIn people search for engineers/recruiters at that company & city. Subscribe to any active search/location/company filter via `/api/feed.xml?q=...&loc=india&freshness=no_ghost`.
+4. **One-Click Referrer Finder & Custom RSS Alerts** — Non-example cards link to the employer's ATS listing plus a targeted LinkedIn people search for engineers/recruiters at that company & city. Confirm availability and compensation on the employer's page. Subscribe to any active search/location/company filter via `/api/feed.xml?q=...&loc=india&freshness=no_ghost`.
 5. **Ghostless MCP Server (`ghostless-mcp`)** — Give your AI assistant direct access to fresh non-ghost openings and company hiring hygiene metrics.
+6. **Browser-Local Saved Searches** — In Openings, enter a query and choose location, company, freshness, one-role-per-company, and sort filters, then click **Save this search**. Reopen any entry under **Saved searches** after a reload to fetch current matching jobs from page one, or remove it without affecting saved jobs or the tracker. Identical searches are not duplicated. Best Match uses your current browser-local resume, if present; it does not save a resume with the search. No account, resume upload, background alerts, or cross-device sync is required or provided. Searches stay in this browser on this site; clearing site data removes them. Storage failures are shown without claiming a successful save, and unavailable jobs can be retried without losing the restored filters.
 
 ---
+
+## First visit: find, inspect, apply, return
+
+1. Open **Openings** and type a role and city, such as `engineer Hyderabad`, or use the example button. Every whitespace-separated word must match somewhere across title, location, company, domain or department; words do not have to appear together in one field. Bangalore and Bengaluru are treated as the same city. `%` and `_` are literal search characters, not wildcards. No login or resume is needed.
+2. Inspect **Date evidence**. Recent means a 0–3 day age signal (calendar-day buckets, not an exact 72-hour guarantee). Older or update flags are reasons to investigate, not proof of stale hiring. Unknown ATS publication dates are not advertised as fresh. **Last seen in employer feed** is the UTC time Ghostless successfully observed that particular listing, not its publication date or a guarantee of hiring. Failed checks retain previous listings and flag availability as unconfirmed; HTTP errors, malformed payloads and incomplete listings are not treated as successful empty feeds or definitive closures.
+3. Use **Direct Apply** to open the employer's listing in a new tab; Ghostless does not submit an application. Only job-level ATS salary text is shown as **Posted salary**; unsupported company-wide compensation bands are omitted. No personal fit score is shown without a resume; optional resume scores describe keyword similarity only.
+4. Select **Save this search** to reopen the same criteria after a reload and fetch current matches. If there are no matches in an available index, shorten the query, keep the query and clear filters, or clear the query and retain filters. If the live index itself is empty, the UI instead shows **Indexing company listings** or **Live listings unavailable**, with **Check again** to refetch without losing your criteria or saved data. No examples substitute for unavailable listings. Empty index results do not mean there are no jobs in that city.
 
 ## 1-Command Quickstarts
 
@@ -106,4 +115,20 @@ Available MCP tools:
 | `GET /og-image.svg` | Static OpenGraph social preview card |
 
 Set `GHOSTLESS_WEBHOOK_URL` (HTTPS Slack, Discord, Telegram, or JSON webhook) for real-time alerts whenever fresh `HOT` roles drop.
+
+## Customer-journey regression checks
+
+Run `python -m pytest` for the API suite and optional browser regressions. The browser
+checks in `tests/test_saved_searches.py` require Playwright
+(`pip install -e ".[dev,apply]"` and `python -m playwright install chromium`).
+They exercise the real API against isolated synthetic data, with all browser
+requests routed in-process and no external network calls. Coverage includes
+Hyderabad filters, save/reload/reopen/remove on mobile and desktop, updated results,
+tracker preservation, duplicate saves, storage failures, and retryable job errors.
+Day-one checks also cover role-plus-city matching and a nonmatch, date evidence,
+salary provenance, a fixture employer application page (no submission), empty-result
+recovery, and direct `/ghost-index` navigation. These are isolated fixtures, not a
+verification of live employer availability. Mixed real/legacy-example, empty-index,
+and explicit-demo cases check public exclusion without deleting stored jobs or
+application notes, plus mobile/desktop retry recovery with saved criteria intact.
 

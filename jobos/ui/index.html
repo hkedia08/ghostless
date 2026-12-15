@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Ghostless — Zero Ghost Jobs · Live Direct-ATS Job Engine</title>
+<title>Ghostless — Job dates. Less guesswork.</title>
 <meta name="description" content="Live direct-ATS job radar across 200+ verified Greenhouse, Ashby, Lever & SmartRecruiters boards. Ghost X-Ray repost detection, 100% browser-local resume matching, one-click referrer finder & custom RSS alerts." />
-<meta property="og:title" content="Ghostless — Zero Ghost Jobs · Live Direct-ATS Job Engine" />
+<meta property="og:title" content="Ghostless — Job dates. Less guesswork." />
 <meta property="og:description" content="Direct from 200+ company ATS APIs with Ghost X-Ray repost tracking, public Ghost Index leaderboard, 100% client-side resume matching, and filtered RSS feeds." />
 <meta property="og:type" content="website" />
 <meta property="og:image" content="/og-image.svg" />
 <meta name="twitter:card" content="summary_large_image" />
-<meta name="twitter:title" content="Ghostless — Zero Ghost Jobs · Live Direct-ATS Job Engine" />
-<meta name="twitter:description" content="Zero ghost jobs. Direct from 200+ company ATS APIs with Ghost X-Ray & 100% local browser resume matching." />
+<meta name="twitter:title" content="Ghostless — Job dates. Less guesswork." />
+<meta name="twitter:description" content="Search company ATS listings by role and city. Inspect date and update signals; confirm availability on the employer's site." />
 <meta name="twitter:image" content="/og-image.svg" />
 <link rel="alternate" type="application/rss+xml" title="Ghostless Fresh Jobs RSS" href="/api/feed.xml?freshness=no_ghost" />
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%230a84ff'/%3E%3Ccircle cx='16' cy='16' r='9' fill='none' stroke='%23ffffff' stroke-width='2.2'/%3E%3Ccircle cx='16' cy='16' r='3' fill='%2330d158'/%3E%3Cpath d='M8 24L24 8' stroke='%23ff453a' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E" />
@@ -439,6 +439,17 @@
     background: var(--surface); border: 1px solid var(--hairline);
     border-radius: var(--radius-lg); padding: 48px 24px; text-align: center; color: var(--text-2);
   }
+  .saved-searches { margin-top: 12px; border-top: 1px solid var(--hairline); padding-top: 12px; }
+  .saved-searches summary { cursor: pointer; font-size: 13px; font-weight: 650; }
+  .saved-search-note { color: var(--text-2); font-size: 12px; line-height: 1.5; }
+  .saved-search-list { list-style: none; margin: 0; padding: 0; }
+  #savedSearches .pill-btn { min-height: 44px; }
+  .saved-search-row { display: flex; align-items: center; gap: 8px; padding-top: 10px; }
+  .saved-search-row .restore-search { flex: 1; min-width: 0; justify-content: flex-start; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+  .saved-search-error { color: var(--red); }
+  .journey-note { font-size: 13px; line-height: 1.6; color: var(--text-2); margin: 0 0 12px; }
+  .card-actions > .pill-btn, .card-foot > .pill-btn, .journey-note .pill-btn { min-height: 44px; }
+  .listing-evidence { margin: 10px 0 0; font-size: 12px; line-height: 1.5; color: var(--text-2); }
 
   /* Dynamic Pill Toast */
   .toast {
@@ -456,6 +467,7 @@
     .container { padding: 16px 14px 48px; }
     .hero-title { font-size: 21px; }
     .hero-kpis { width: 100%; justify-content: flex-start; }
+    .hero-kpis.index-kpis { display: none; }
     .kpi { align-items: flex-start; }
     .filter-shell { padding: 12px; }
     .search-box { flex: 1 1 100%; }
@@ -470,7 +482,7 @@
 <body>
   <header class="nav">
     <div class="brand-wrap">
-      <div class="brand-link" onclick="switchView('jobs')" title="Ghostless — Zero Ghost Jobs">
+      <div class="brand-link" onclick="switchView('jobs')" title="Ghostless — Job dates. Less guesswork.">
         <div class="app-icon">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <circle cx="12" cy="12" r="8" stroke="#ffffff" stroke-width="2" opacity="0.95"/>
@@ -494,9 +506,9 @@
     </nav>
 
     <div class="nav-right">
-      <button class="pill-btn primary" id="resumeBtn" onclick="openResumeDrawer()">
+      <button class="pill-btn" id="resumeBtn" onclick="openResumeDrawer()">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M9 15l2 2 4-4"/></svg>
-        <span id="resumeBtnTxt">Match Resume</span>
+        <span id="resumeBtnTxt">Resume (optional)</span>
       </button>
       <button class="pill-btn" onclick="copyRssFeed()" title="Copy filtered RSS feed URL for your feed reader or Slack/Discord">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/></svg>
@@ -541,6 +553,7 @@ const LS_KEYS = {
   theme: 'ghostless_theme',
   resume: 'ghostless_resume_text',
   tracker: 'ghostless_tracker_v3', // { jobHash: { status, notes, job, updatedAt } }
+  searches: 'ghostless_saved_searches_v1',
 };
 
 const SKILL_LEXICON = [
@@ -584,41 +597,9 @@ const STOPWORDS = new Set([
   'amer','americas','regional','office','hq','full','part','time','contract','intern','internship','graduate','campus'
 ]);
 
-const REGION_COMP_RE = {
-  india: /\b(india|bengaluru|bangalore|hyderabad|mumbai|pune|delhi|new delhi|gurgaon|gurugram|noida|chennai|kolkata|ahmedabad|karnataka|telangana|maharashtra)\b|remote[\s,/()-]*india/i,
-  us: /\b(united states|u\.s\.a?\.?|usa|san francisco|new york|nyc|seattle|austin|boston|chicago|los angeles|denver|atlanta|miami|mountain view|palo alto|menlo park|sunnyvale|cupertino|redmond|bellevue|california|texas|washington|massachusetts|illinois|colorado|virginia|bay area|silicon valley|north america)\b|,\s*(ca|ny|wa|tx|ma|il|co|va|ga|fl|nc|nj|pa|or|az|ut|mn|oh|mi)\b/i,
-  europe: /\b(europe|emea|uk|united kingdom|england|london|dublin|ireland|amsterdam|netherlands|berlin|munich|germany|zurich|switzerland|paris|france|stockholm|sweden|madrid|barcelona|spain|warsaw|krakow|poland|prague|vienna|austria|lisbon|portugal|helsinki|finland|copenhagen|denmark|oslo|norway|tallinn|estonia|milan|italy|brussels|belgium)\b/i,
-  uk: /\b(uk|united kingdom|england|london|manchester|edinburgh|cambridge|oxford|bristol|scotland|wales)\b/i,
-  canada: /\b(canada|toronto|vancouver|montreal|ottawa|waterloo|calgary)\b/i,
-  remote: /\b(remote|anywhere|worldwide|global|distributed)\b/i,
-};
-
-function formatMatchedCompBand(job) {
-  const band = String(job?.comp_band || '').trim();
-  if (!band) return '';
-  const loc = String(job?.location || '').trim();
-  const isIndia = REGION_COMP_RE.india.test(loc) || (!loc && job?.region === 'India');
-  const isUs = REGION_COMP_RE.us.test(loc) || (!loc && job?.region === 'US');
-  const isEurope = REGION_COMP_RE.europe.test(loc) || (!loc && job?.region === 'Europe');
-  const isUk = REGION_COMP_RE.uk.test(loc);
-  const isCanada = REGION_COMP_RE.canada.test(loc);
-  const isRemote = REGION_COMP_RE.remote.test(loc) || job?.region === 'Remote';
-
-  if (band.includes('₹')) return isIndia ? band : '';
-  if (band.includes('€')) return (isEurope && !isUk && !isIndia && !isUs) ? band : '';
-  if (band.includes('£')) return isUk ? band : '';
-  if (band.includes('C$')) return isCanada ? band : '';
-  if (band.includes('$')) {
-    if (isUs) return band;
-    if (isRemote && !isIndia && !isEurope && !isCanada) return band;
-    return '';
-  }
-  return '';
-}
-
 const S = {
   mode: 'live_index',
-  view: 'jobs',
+  view: window.location.pathname.replace(/\/$/, '') === '/ghost-index' ? 'ghost-index' : 'jobs',
   q: '',
   loc: '',
   freshness: 'no_ghost',
@@ -641,11 +622,14 @@ const S = {
   resumeSkills: new Set(),
   tracker: {},
   ghostData: null,
+  savedSearches: [],
+  savedSearchError: '',
 };
 
 let debounceTimer = null;
 let toastTimer = null;
 let pollTimer = null;
+let renderRequest = 0;
 
 const ICON = {
   search: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>`,
@@ -679,7 +663,10 @@ function pingEvent(eventName) {
 }
 
 function initTheme() {
-  const saved = localStorage.getItem(LS_KEYS.theme) || (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+  let saved;
+  try { saved = localStorage.getItem(LS_KEYS.theme); }
+  catch { toast('Browser storage is unavailable. Saved data cannot be loaded.'); }
+  saved ||= (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
   document.documentElement.setAttribute('data-theme', saved);
 }
 function toggleTheme() {
@@ -713,6 +700,117 @@ function updateTrackerBadge() {
   const cnt = vals.filter(v => v && (v.status === 'SAVED' || v.status === 'APPLIED')).length;
   const el = document.getElementById('cnt-tracker');
   if (el) el.textContent = cnt;
+}
+
+/* ---- Browser-local saved search criteria, never cached job results ---- */
+function searchFilters(source = S) {
+  return {
+    q: source.q.trim(), loc: source.loc, company: source.company,
+    freshness: source.freshness, one_per_company: source.one_per_company, sort: source.sort,
+  };
+}
+
+function validSearchFilters(f) {
+  return f && typeof f.q === 'string' && typeof f.company === 'string' &&
+    ['', 'india', 'us', 'europe', 'remote'].includes(f.loc) &&
+    ['', 'no_ghost', 'fresh_72h', 'ghost'].includes(f.freshness) &&
+    typeof f.one_per_company === 'boolean' && ['freshest', 'match', 'score'].includes(f.sort);
+}
+
+function loadSavedSearches() {
+  try {
+    const raw = localStorage.getItem(LS_KEYS.searches);
+    const data = raw === null ? { version: 1, items: [] } : JSON.parse(raw);
+    if (!data || data.version !== 1 || !Array.isArray(data.items) ||
+        !data.items.every(item => item && typeof item.id === 'string' && validSearchFilters(item.filters)) ||
+        new Set(data.items.map(item => item.id)).size !== data.items.length) {
+      throw new Error('Invalid saved searches');
+    }
+    S.savedSearches = data.items.map(item => ({ id: item.id, filters: searchFilters(item.filters) }));
+    S.savedSearchError = '';
+    return true;
+  } catch {
+    S.savedSearchError = 'Saved searches could not be read. Browser storage may be blocked or the saved data is damaged. Existing data has not been changed.';
+    return false;
+  }
+}
+
+function persistSavedSearches(items) {
+  try {
+    localStorage.setItem(LS_KEYS.searches, JSON.stringify({ version: 1, items }));
+    S.savedSearches = items;
+    S.savedSearchError = '';
+    return true;
+  } catch {
+    S.savedSearchError = 'Changes could not be saved. Browser storage may be full or blocked. Your saved searches have not been changed. Free space or allow site storage, then try again.';
+    return false;
+  }
+}
+
+function searchSummary(f) {
+  const locations = { '': 'All locations', india: 'India', us: 'US', europe: 'Europe', remote: 'Remote' };
+  const ages = { '': 'All ages', no_ghost: 'Hide older / flagged', fresh_72h: 'Recent (0-3d)', ghost: 'Older / flagged only' };
+  const sorts = { freshest: 'Recent date first', match: 'Keyword match (uses local resume)', score: 'Listing priority (not personal fit)' };
+  return [f.q || 'All roles', locations[f.loc], f.company || 'All companies', ages[f.freshness],
+    f.one_per_company ? '1 / Company' : 'All roles per company', sorts[f.sort]].join(' · ');
+}
+
+function renderSavedSearches() {
+  const el = document.getElementById('savedSearches');
+  if (!el) return;
+  el.innerHTML = `
+    <div class="filter-row">
+      <button class="pill-btn" onclick="saveCurrentSearch()">${ICON.bookmark} Save this search</button>
+      <span class="saved-search-note" id="savedSearchStatus" role="status"></span>
+    </div>
+    <details class="saved-searches" ${S.savedSearches.length || S.savedSearchError ? 'open' : ''}>
+      <summary>Saved searches (${S.savedSearches.length})</summary>
+      <p class="saved-search-note">Only on this browser. Reopen to load current matching jobs, not a saved results snapshot. No account or alerts. Clearing site data removes these searches.</p>
+      ${S.savedSearchError ? `<p class="saved-search-note saved-search-error" role="alert">${esc(S.savedSearchError)}</p><button class="pill-btn" onclick="loadSavedSearches(); renderSavedSearches()">Retry storage</button>` : ''}
+      ${!S.savedSearchError && !S.savedSearches.length ? '<p class="saved-search-note">No saved searches yet. Choose your query and filters, then save this search.</p>' : ''}
+      <ul class="saved-search-list">
+        ${S.savedSearches.map((item, i) => `<li class="saved-search-row">
+          <button class="pill-btn restore-search" onclick="restoreSavedSearch(${i})" aria-label="Reopen ${esc(searchSummary(item.filters))}">${esc(searchSummary(item.filters))}</button>
+          <button class="pill-btn" onclick="removeSavedSearch(${i})" aria-label="Remove ${esc(searchSummary(item.filters))}">Remove</button>
+        </li>`).join('')}
+      </ul>
+    </details>`;
+}
+
+function saveCurrentSearch() {
+  if (!loadSavedSearches()) { renderSavedSearches(); return; }
+  const filters = searchFilters();
+  if (S.savedSearches.some(item => JSON.stringify(item.filters) === JSON.stringify(filters))) {
+    renderSavedSearches();
+    document.getElementById('savedSearchStatus').textContent = 'This search is already saved.';
+    return;
+  }
+  const saved = persistSavedSearches([...S.savedSearches, {
+    id: crypto.getRandomValues(new Uint32Array(4)).join('-'), filters,
+  }]);
+  renderSavedSearches();
+  if (saved) document.getElementById('savedSearchStatus').textContent = 'Search saved on this browser.';
+}
+
+function restoreSavedSearch(index) {
+  const item = S.savedSearches[index];
+  if (!item) return;
+  clearTimeout(debounceTimer);
+  Object.assign(S, item.filters);
+  switchView('jobs');
+  document.getElementById('searchInput')?.focus();
+  document.getElementById('savedSearchStatus').textContent = 'Search restored.';
+}
+
+function removeSavedSearch(index) {
+  const id = S.savedSearches[index]?.id;
+  if (!id || !loadSavedSearches()) { renderSavedSearches(); return; }
+  const saved = persistSavedSearches(S.savedSearches.filter(item => item.id !== id));
+  renderSavedSearches();
+  if (saved) {
+    document.getElementById('savedSearchStatus').textContent = 'Saved search removed.';
+    document.querySelector('#savedSearches .restore-search, #savedSearches button')?.focus();
+  }
 }
 
 /* ---- 100% Client-Side Resume Matcher (TF-IDF + Curated Skill Overlap + Pure-JS PDF Parser) ---- */
@@ -773,8 +871,8 @@ function updateResumeButton() {
     txt.textContent = `Resume · ${S.resumeSkills.size} skills`;
   } else {
     btn.classList.remove('matched');
-    btn.classList.add('primary');
-    txt.textContent = 'Match Resume';
+    btn.classList.remove('primary');
+    txt.textContent = 'Resume (optional)';
   }
 }
 
@@ -949,15 +1047,60 @@ async function copyRssFeed() {
   pingEvent('rss_fetch');
 }
 
+function isExampleJob(job) {
+  return S.mode === 'demo' || /[?&]ghostless_seed=/.test(job.url || '') || /^https:\/\/example\.com\/demo-jobs\//.test(job.url || '');
+}
+
+function listingAge(job) {
+  return Number.isFinite(job.days_open) && job.days_open >= 0 && job.days_open < 900 ? job.days_open : null;
+}
+
+function hasAtsDate(job) {
+  return [job.first_published_at, job.updated_at, job.posted_at].some(
+    value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}/.test(value) && Number.isFinite(Date.parse(value))
+  );
+}
+
+function freshnessExplanation(job) {
+  if (isExampleJob(job)) return 'Illustrative example, not a confirmed opening. Dates and salary are synthetic.';
+  const days = listingAge(job);
+  if (!hasAtsDate(job)) {
+    return job.first_seen_at ? 'ATS publication date unavailable. First indexed ' + job.first_seen_at.slice(0, 10) + '; original listing age is unknown.' : 'No publication date available; listing age is unknown.';
+  }
+  const source = days === null ? 'ATS date available; listing age unknown.' : `Age signal: ${days} day(s) from an ATS date.`;
+  const flag = job.freshness_tier === 'GHOST'
+    ? ' Older than 45 days or updated 21+ days after publication; possible stale or reposted listing, not proof.'
+    : job.freshness_tier === 'AGING' ? ' Older date (22-45 days).' : ' ATS dates can change; a recent date does not confirm active hiring.';
+  return source + flag + ((job.repost_count || 0) > 0 ? ` ${job.repost_count} update signal(s) observed, not confirmed reposts.` : '');
+}
+
+function salaryLabel(job) {
+  return !isExampleJob(job) && job.salary_text ? `<span class="tag t-sal">Posted salary: ${esc(job.salary_text)}</span>` : '';
+}
+
+function sourceCheckExplanation(job) {
+  if (isExampleJob(job)) return '';
+  const seen = Date.parse(job.last_seen_at || '');
+  const checked = Number.isFinite(seen)
+    ? 'Last seen in employer feed: ' + new Date(seen).toISOString().replace('T', ' ').replace('.000Z', ' UTC') + '.'
+    : 'Last successful source check unavailable.';
+  return checked + (job.source_health_ok === 0
+    ? ' Latest source check failed; availability is unconfirmed, not known closed.'
+    : ' A feed observation is not a hiring guarantee.');
+}
+
 function freshnessBadge(job) {
+  if (isExampleJob(job)) return '<span class="tag t-neutral">EXAMPLE · Not a confirmed opening</span>';
+  if (!hasAtsDate(job)) return '<span class="tag t-neutral">AGE UNKNOWN</span>';
   const tier = String(job.freshness_tier || 'ACTIVE').toUpperCase();
-  const d = Number.isFinite(job.days_open) ? job.days_open : (job.age_days < 900 ? job.age_days : 0);
-  const label = d === 0 ? 'Today' : `${d}d`;
+  const d = listingAge(job);
+  const label = d === null ? 'Age unknown' : `${d}d ATS date`;
+  const names = { FRESH: 'RECENT', ACTIVE: '4-21d', AGING: 'OLDER', GHOST: 'OLDER / FLAGGED' };
   const cls = tier === 'FRESH' ? 'fx-fresh' : (tier === 'ACTIVE' ? 'fx-active' : (tier === 'AGING' ? 'fx-aging' : 'fx-ghost'));
   const repost = (job.repost_count || 0) > 0
-    ? `<span class="tag fx-ghost" title="${esc(job.ghost_reason || 'Reposted listing')}">Reposted ${job.repost_count}x</span>`
+    ? `<span class="tag fx-ghost">Possible repost · ${job.repost_count} update(s)</span>`
     : '';
-  return `<span class="tag ${cls}" title="${esc(job.ghost_reason || `Open ${d} day(s)`)}">${esc(tier)} · ${label}</span>${repost}`;
+  return `<span class="tag ${cls}" title="${esc(freshnessExplanation(job))}">${esc(names[tier] || 'DATE SIGNAL')} · ${label}</span>${repost}`;
 }
 
 function gradeClass(g) {
@@ -969,10 +1112,12 @@ function gradeClass(g) {
 
 /* ---- Data Loading ---- */
 async function loadLiveMetrics() {
-  const [liveRes, statsRes] = await Promise.all([
-    fetch('/api/stats/live').then(r => r.json()),
-    fetch('/api/stats').then(r => r.json()),
+  const responses = await Promise.all([
+    fetch('/api/stats/live'),
+    fetch('/api/stats'),
   ]);
+  if (responses.some(response => !response.ok)) throw new Error('Index status request failed');
+  const [liveRes, statsRes] = await Promise.all(responses.map(response => response.json()));
   S.liveMetrics = liveRes;
   S.stats = statsRes;
   S.mode = liveRes.mode || statsRes.mode || 'live_index';
@@ -993,7 +1138,9 @@ async function loadLiveMetrics() {
     } else {
       dot.classList.remove('warming');
       const liveCount = liveRes.companies_indexed || liveRes.companies;
-      note.textContent = `Live · ${liveCount} ATS · ${(liveRes.active_jobs || 0).toLocaleString()} roles`;
+      note.textContent = liveRes.active_jobs
+        ? `Index · ${liveCount} ATS · ${liveRes.active_jobs.toLocaleString()} listings`
+        : 'Live listings unavailable';
       clearInterval(pollTimer); pollTimer = null;
     }
   } else if (S.mode === 'demo') {
@@ -1011,24 +1158,34 @@ function scheduleWarmupPoll() {
   if (pollTimer) return;
   pollTimer = setInterval(async () => {
     const prevJobs = S.liveMetrics?.active_jobs || 0;
-    await loadLiveMetrics();
-    if ((S.liveMetrics?.active_jobs || 0) !== prevJobs) {
-      loadCompanyOptions();
-      if (S.view === 'jobs' || S.view === 'ghost-index') renderMain();
+    const prevState = S.liveMetrics?.index_state;
+    try {
+      await loadLiveMetrics();
+      if ((S.liveMetrics?.active_jobs || 0) !== prevJobs || S.liveMetrics?.index_state !== prevState) {
+        await loadCompanyOptions();
+        if (S.view === 'jobs' || S.view === 'ghost-index') await renderMain();
+      }
+    } catch {
+      clearInterval(pollTimer); pollTimer = null;
+      document.getElementById('liveNote').textContent = 'Index status unavailable';
+      toast('Index status could not be refreshed. Check again to retry.');
     }
   }, 3500);
 }
 
 async function loadCompanyOptions() {
   try {
-    const res = await fetch('/api/companies?has_jobs=true&page_size=200').then(r => r.json());
+    const response = await fetch('/api/companies?has_jobs=true&page_size=200');
+    if (!response.ok) throw new Error('Company filters request failed');
+    const res = await response.json();
     S.companyOptions = (res.items || []).map(c => ({ name: c.name, jobs: c.jobs_found }));
     const sel = document.getElementById('companySelect');
     if (sel) {
       sel.innerHTML = `<option value="">All Companies (${S.companyOptions.length})</option>` +
+        (S.company && !S.companyOptions.some(c => c.name === S.company) ? `<option value="${esc(S.company)}" selected>${esc(S.company)} (saved filter)</option>` : '') +
         S.companyOptions.map(c => `<option value="${esc(c.name)}" ${S.company === c.name ? 'selected' : ''}>${esc(c.name)} (${c.jobs})</option>`).join('');
     }
-  } catch {}
+  } catch { toast('Company filters could not be refreshed. Existing filters were kept.'); }
 }
 
 function renderHero() {
@@ -1038,7 +1195,7 @@ function renderHero() {
     el.innerHTML = `
       <div>
         <h1 class="hero-title">Public Ghost Index</h1>
-        <p class="hero-sub">Live employer hiring hygiene ranked by original ATS publish timestamps &amp; hidden reposts.</p>
+        <p class="hero-sub">Company listing-age and update signals. These heuristics cannot prove a role is a ghost job or that an employer is actively hiring.</p>
       </div>
       <div class="hero-kpis">
         <button class="pill-btn primary" onclick="copyShareableGhostReport()">${ICON.copy} Copy Shareable Ghost Report</button>
@@ -1058,13 +1215,14 @@ function renderHero() {
   } else {
     el.innerHTML = `
       <div>
-        <h1 class="hero-title">Zero ghost jobs. Direct from company ATS.</h1>
-        <p class="hero-sub">Real openings with original publish dates, Ghost X-Ray repost detection &amp; instant browser-local resume matching.</p>
+        <h1 class="hero-title">Find a role. Check the dates. Apply direct.</h1>
+        <p class="hero-sub">Search by role and city without a login or resume. Date signals aren't hiring guarantees; confirm availability on the employer's page.</p>
+        ${(m.example_jobs || 0) > 0 ? `<p class="listing-evidence" role="status">Index includes ${m.example_jobs} illustrative example(s), not confirmed openings. Examples have no application links and are included in these counts.</p>` : ''}
       </div>
-      <div class="hero-kpis tnum">
-        <div class="kpi"><span class="kpi-v">${(m.active_jobs ?? 0).toLocaleString()}</span><span class="kpi-k">Live Openings</span></div>
-        <div class="kpi"><span class="kpi-v fresh">${(m.fresh_72h_jobs ?? 0).toLocaleString()}</span><span class="kpi-k">Fresh ≤72h</span></div>
-        <div class="kpi"><span class="kpi-v ghost">${(m.ghost_jobs ?? 0).toLocaleString()}</span><span class="kpi-k">Ghosts Caught</span></div>
+      <div class="hero-kpis index-kpis tnum">
+        <div class="kpi"><span class="kpi-v">${(m.active_jobs ?? 0).toLocaleString()}</span><span class="kpi-k">Indexed Listings</span></div>
+        <div class="kpi"><span class="kpi-v fresh">${(m.fresh_72h_jobs ?? 0).toLocaleString()}</span><span class="kpi-k">Recent Signals (0-3d)</span></div>
+        <div class="kpi"><span class="kpi-v ghost">${(m.ghost_jobs ?? 0).toLocaleString()}</span><span class="kpi-k">Older / Flagged</span></div>
       </div>`;
   }
 }
@@ -1072,6 +1230,7 @@ function renderHero() {
 function switchView(v) {
   S.view = v;
   S.page = 1;
+  history.replaceState(null, '', v === 'ghost-index' ? '/ghost-index' : '/');
   document.querySelectorAll('.seg-tab').forEach(b => b.classList.toggle('active', b.dataset.view === v));
   renderHero();
   renderDock();
@@ -1090,27 +1249,29 @@ function renderDock() {
   if (S.view === 'jobs') {
     const locs = [['','All'],['india','India'],['us','US'],['europe','Europe'],['remote','Remote']];
     const freshOpts = [
-      ['no_ghost','Hide Ghosts','active-green'],
-      ['fresh_72h','Fresh ≤72h','active-green'],
+      ['no_ghost','Hide older / flagged','active-green'],
+      ['fresh_72h','Recent (0-3d)','active-green'],
       ['','All Ages','active'],
-      ['ghost','Ghosts Only','active-red'],
+      ['ghost','Older / flagged only','active-red'],
     ];
     dock.innerHTML = `
       <div class="filter-shell">
+        <p class="journey-note">Try a role + city: <button class="pill-btn" onclick="tryCitySearch()">Try engineer Hyderabad</button></p>
         <div class="filter-row">
           <div class="search-box">
             <span class="ico">${ICON.search}</span>
-            <input id="searchInput" class="search-input" placeholder="Search role, skill, company, city…" value="${esc(S.q)}" oninput="S.q=this.value; debouncedRender()" />
+            <input id="searchInput" class="search-input" aria-label="Search openings" aria-describedby="searchHelp" placeholder="Role + city, e.g. engineer Hyderabad" value="${esc(S.q)}" oninput="S.q=this.value; debouncedRender()" />
             <span class="kbd">/</span>
           </div>
-          <select id="companySelect" class="select" onchange="S.company=this.value; S.page=1; renderMain()">
+          <select id="companySelect" class="select" aria-label="Company filter" onchange="S.company=this.value; S.page=1; renderMain()">
             <option value="">All Companies (${S.companyOptions.length})</option>
+            ${S.company && !S.companyOptions.some(c => c.name === S.company) ? `<option value="${esc(S.company)}" selected>${esc(S.company)} (saved filter)</option>` : ''}
             ${S.companyOptions.map(c => `<option value="${esc(c.name)}" ${S.company === c.name ? 'selected' : ''}>${esc(c.name)} (${c.jobs})</option>`).join('')}
           </select>
           <select class="select" onchange="S.sort=this.value; S.page=1; renderMain()" aria-label="Sort openings">
-            <option value="freshest" ${S.sort==='freshest'?'selected':''}>Sort: Freshest</option>
-            <option value="match" ${S.sort==='match'?'selected':''}>Sort: Best Match</option>
-            <option value="score" ${S.sort==='score'?'selected':''}>Sort: Fit Score</option>
+            <option value="freshest" ${S.sort==='freshest'?'selected':''}>Sort: Recent date first</option>
+            <option value="match" ${S.sort==='match'?'selected':''}>Sort: Resume keywords (optional)</option>
+            <option value="score" ${S.sort==='score'?'selected':''}>Sort: Listing priority</option>
           </select>
         </div>
         <div class="filter-row" style="justify-content:space-between">
@@ -1122,7 +1283,10 @@ function renderDock() {
             <button class="chip ${S.one_per_company?'active':''}" onclick="S.one_per_company=!S.one_per_company; S.page=1; renderDock(); renderMain()" title="Show at most 1 top role per company">1 / Company</button>
           </div>
         </div>
+        <p class="saved-search-note" id="searchHelp">Every word must match; words can be in different fields. Listing priority is not personal fit.</p>
+        <section id="savedSearches" aria-label="Saved searches" style="margin-top:12px"></section>
       </div>`;
+    renderSavedSearches();
     sb.innerHTML = `
       <span id="resultMeta" class="tnum">Loading openings…</span>
       <span class="privacy-note">${ICON.shield} ${S.mode === 'live_index' ? 'Saved jobs, notes &amp; resume stay 100% local in your browser' : 'Isolated session workspace · Zero PII'}</span>`;
@@ -1150,7 +1314,7 @@ function renderDock() {
           </select>
         </div>
       </div>`;
-    sb.innerHTML = `<span id="resultMeta" class="tnum"></span><span class="privacy-note">Ghost = open &gt;45d OR updated ≥21d after first_published</span>`;
+    sb.innerHTML = `<span id="resultMeta" class="tnum"></span><span class="privacy-note">Flag = age &gt;45d OR update ≥21d after ATS publish date; not proof of a ghost job</span>`;
   } else if (S.view === 'tracker') {
     const tabs = [['SAVED','Saved'],['APPLIED','Applied'],['SKIPPED','Hidden']];
     dock.innerHTML = `
@@ -1176,8 +1340,7 @@ function renderDock() {
 
 function renderJobCard(j, matchInfo) {
   const localSt = S.mode === 'live_index' ? getLocalStatus(j.job_hash) : (j.status || 'NEW');
-  const displayScore = matchInfo ? matchInfo.score : j.fit_score;
-  const displaySub = matchInfo ? 'match' : 'fit';
+  const displayScore = matchInfo ? matchInfo.score : 0;
   const sbCls = displayScore >= 75 ? 'sb-hot' : (displayScore >= 55 ? 'sb-good' : (displayScore >= 35 ? 'sb-mid' : 'sb-check'));
 
   const skillsHtml = matchInfo && (matchInfo.matched.length || matchInfo.missing.length)
@@ -1191,21 +1354,19 @@ function renderJobCard(j, matchInfo) {
   <article class="card">
     <div class="card-top">
       <div class="card-left">
-        <div class="score-badge ${sbCls}" title="${matchInfo ? `Resume Match: ${matchInfo.score}%` : esc(j.fit_reasons || 'Fit score')}">
-          ${displayScore}${matchInfo ? '%' : ''}<small>${displaySub}</small>
-        </div>
+        ${matchInfo ? `<div class="score-badge ${sbCls}" title="Local keyword similarity, not a hiring probability">${displayScore}%<small>keywords</small></div>` : ''}
         <div class="job-info">
           <button class="role-btn" onclick="openJobDetail('${escJs(j.job_hash)}')">${esc(j.title)}</button>
           <div class="comp-row">
             <button class="comp-btn" onclick="filterByCompany('${escJs(j.company_name)}')">${esc(j.company_name)}</button>
             ${j.department ? `<span class="dot-sep">·</span><span>${esc(j.department)}</span>` : ''}
-            ${j.salary_text ? `<span class="tag t-sal">${esc(j.salary_text)}</span>` : (() => { const cb = formatMatchedCompBand(j); return cb ? `<span class="dot-sep">·</span><span>${esc(cb)}</span>` : ''; })()}
+            ${salaryLabel(j)}
           </div>
           ${skillsHtml}
         </div>
       </div>
       <div class="card-actions">
-        <a class="pill-btn primary" href="${esc(j.url)}" target="_blank" rel="noopener noreferrer" onclick="pingEvent('apply')">Direct Apply ${ICON.ext}</a>
+        ${isExampleJob(j) ? '<span class="saved-search-note">Example only · no application link</span>' : `<a class="pill-btn primary" href="${esc(j.url)}" target="_blank" rel="noopener noreferrer" onclick="pingEvent('apply')">Direct Apply ${ICON.ext}</a>`}
         <a class="pill-btn" href="${esc(referrerUrl(j.company_name, j.location))}" target="_blank" rel="noopener noreferrer" onclick="pingEvent('referral_click')" title="Find engineers &amp; recruiters at ${esc(j.company_name)}">
           ${ICON.users} Referrer
         </a>
@@ -1225,15 +1386,20 @@ function renderJobCard(j, matchInfo) {
         ${j.work_mode ? `<span class="tag t-neutral">${esc(j.work_mode)}</span>` : ''}
         <span class="tag t-neutral">${esc(j.ats_type || 'ats')}</span>
       </div>
-      <button class="pill-btn subtle" style="padding:3px 9px;font-size:11.5px" onclick="openJobDetail('${escJs(j.job_hash)}')">Ghost X-Ray →</button>
+      <button class="pill-btn subtle" style="padding:3px 9px;font-size:11.5px" onclick="openJobDetail('${escJs(j.job_hash)}')">Date evidence →</button>
     </div>
+    <p class="listing-evidence">${esc(freshnessExplanation(j))} ${esc(sourceCheckExplanation(j))}</p>
   </article>`;
 }
 
 async function renderMain() {
   const m = document.getElementById('main');
+  const request = ++renderRequest;
 
   if (S.view === 'jobs') {
+    m.innerHTML = '<div class="empty" role="status">Loading current matching jobs...</div>';
+    const loadingMeta = document.getElementById('resultMeta');
+    if (loadingMeta) loadingMeta.textContent = 'Loading openings...';
     const apiSort = S.sort === 'match' ? 'freshest' : S.sort;
     const qs = new URLSearchParams({
       q: S.q, loc: S.loc, freshness: S.freshness, company: S.company,
@@ -1241,7 +1407,23 @@ async function renderMain() {
       page_size: S.sort === 'match' && S.resumeText ? 120 : 40,
       status: 'NEW',
     });
-    const res = await fetch('/api/jobs?' + qs).then(r => r.json());
+    let res;
+    try {
+      const response = await fetch('/api/jobs?' + qs);
+      if (!response.ok) throw new Error('Jobs request failed');
+      res = await response.json();
+      if (!Array.isArray(res.items) || !Number.isFinite(res.total) || !(res.page_size > 0)) {
+        throw new Error('Invalid jobs response');
+      }
+    } catch {
+      if (request !== renderRequest) return;
+      S.loadedJobs = [];
+      const rm = document.getElementById('resultMeta');
+      if (rm) rm.textContent = 'Openings unavailable';
+      m.innerHTML = '<div class="empty" role="alert">Could not load current jobs. Your search and filters are still here.<br><button class="pill-btn" style="margin-top:12px" onclick="renderMain()">Retry jobs</button></div>';
+      return;
+    }
+    if (request !== renderRequest) return;
     let items = res.items || [];
     S.loadedJobs = items;
 
@@ -1257,12 +1439,28 @@ async function renderMain() {
 
     const rm = document.getElementById('resultMeta');
     if (rm) {
-      const suffix = S.resumeText ? ' · Ranked locally against your resume' : '';
+      const suffix = S.resumeText && S.sort === 'match' ? ' · Ranked by local resume keywords' : S.sort === 'match' ? ' · No resume loaded; showing recent dates first' : '';
       rm.textContent = `${(res.total || 0).toLocaleString()} matching roles${S.company ? ' at ' + S.company : ''}${suffix}`;
     }
 
     if (!items.length) {
-      m.innerHTML = `<div class="empty">No roles match these filters.<br><button class="pill-btn" style="margin-top:12px" onclick="resetFilters()">Reset Filters</button></div>`;
+      if (res.mode === 'live_index' && res.index_state !== 'ready') {
+        const indexing = res.index_state === 'indexing';
+        m.innerHTML = `<div class="empty" role="status">
+          <strong>${indexing ? 'Indexing company listings...' : 'Live listings unavailable'}</strong>
+          <p>${indexing ? 'No live listings have loaded yet. Results will appear as indexing progresses.' : 'No live listings are available in this index right now. The next successful refresh may bring results.'}
+          We do not substitute example jobs. Your query, saved searches and tracker are unchanged.</p>
+          <button class="pill-btn" onclick="retryLiveJobs()">Check again</button>
+        </div>`;
+        if (rm) rm.textContent = indexing ? 'Waiting for indexed listings' : 'No live listings available';
+        return;
+      }
+      m.innerHTML = `<div class="empty" role="status">No roles match these filters.<p>Try fewer words or another city. Every search word must match. This only covers indexed listings, not every job available.</p>
+        <div class="card-actions" style="justify-content:center;flex-wrap:wrap">
+          ${S.company || S.loc || S.freshness || S.one_per_company ? '<button class="pill-btn" onclick="broadenSearch()">Keep query, clear filters</button>' : ''}
+          ${S.q ? '<button class="pill-btn" onclick="S.q=\'\'; S.page=1; renderDock(); renderMain()">Clear query, keep filters</button>' : ''}
+          <button class="pill-btn" onclick="resetFilters()">Reset Filters</button>
+        </div></div>`;
       return;
     }
 
@@ -1280,6 +1478,7 @@ async function renderMain() {
       q: S.ghostQ, sort: S.ghostSort, min_jobs: S.ghostMinJobs, limit: 150,
     });
     const data = await fetch('/api/ghost-index?' + qs).then(r => r.json());
+    if (request !== renderRequest) return;
     S.ghostData = data;
     const rm = document.getElementById('resultMeta');
     if (rm) rm.textContent = `${data.total_companies} companies ranked across ${(data.total_open_roles || 0).toLocaleString()} live openings`;
@@ -1287,9 +1486,9 @@ async function renderMain() {
     const bento = `
       <div class="bento">
         <div class="bento-card"><div class="k">Companies Ranked</div><div class="v">${data.total_companies}</div><div class="sub">Direct ATS feeds</div></div>
-        <div class="bento-card"><div class="k">Open Roles Audited</div><div class="v">${(data.total_open_roles || 0).toLocaleString()}</div><div class="sub">Zero scraper lag</div></div>
+        <div class="bento-card"><div class="k">Listings Indexed</div><div class="v">${(data.total_open_roles || 0).toLocaleString()}</div><div class="sub">Availability may change between crawls</div></div>
         <div class="bento-card"><div class="k">Fresh (&lt;7 Days)</div><div class="v" style="color:var(--green)">${data.overall_fresh_pct}%</div><div class="sub">Active hiring velocity</div></div>
-        <div class="bento-card"><div class="k">Ghost Rate (&gt;45d / Repost)</div><div class="v" style="color:var(--red)">${data.overall_ghost_pct}%</div><div class="sub">Stale or recycled listings</div></div>
+        <div class="bento-card"><div class="k">Older / Flagged Rate</div><div class="v" style="color:var(--red)">${data.overall_ghost_pct}%</div><div class="sub">Age &gt;45d or update gap ≥21d; not proof</div></div>
       </div>`;
 
     if (!data.items.length) {
@@ -1339,6 +1538,7 @@ async function renderMain() {
         .map(v => v.job);
     } else {
       const res = await fetch(`/api/jobs?status=${encodeURIComponent(S.trackerTab)}&page_size=100`).then(r => r.json());
+      if (request !== renderRequest) return;
       items = res.items || [];
     }
     S.loadedJobs = items;
@@ -1351,6 +1551,7 @@ async function renderMain() {
   } else {
     const qs = new URLSearchParams({ q: S.compQ, has_jobs: S.compHasJobs, page: S.page, page_size: 60 });
     const res = await fetch('/api/companies?' + qs).then(r => r.json());
+    if (request !== renderRequest) return;
     const rm = document.getElementById('resultMeta');
     if (rm) rm.textContent = `${(res.total || 0).toLocaleString()} verified companies`;
     const cards = (res.items || []).map(c => `
@@ -1359,7 +1560,7 @@ async function renderMain() {
           <div class="job-info">
             <span style="font-size:15px;font-weight:680">${esc(c.name)}</span>
             <span class="tag t-neutral" style="margin-left:7px">${esc(c.ats_type)}</span>
-            <div class="comp-row">${esc(c.domain)} ${c.comp_band ? `<span class="dot-sep">·</span><span>${esc(c.comp_band)}</span>` : ''} ${c.market ? `<span class="dot-sep">·</span><span>${esc(c.market)}</span>` : ''}</div>
+            <div class="comp-row">${esc(c.domain)} ${c.market ? `<span class="dot-sep">·</span><span>${esc(c.market)}</span>` : ''}</div>
           </div>
           <div class="card-actions">
             ${c.jobs_found > 0 ? `<button class="pill-btn primary" onclick="filterByCompany('${escJs(c.name)}')">${c.jobs_found} Openings</button>` : ''}
@@ -1380,17 +1581,38 @@ async function renderMain() {
   }
 }
 
+async function retryLiveJobs() {
+  try {
+    await loadLiveMetrics();
+    await loadCompanyOptions();
+  } catch {
+    toast('Index status could not be refreshed. Retrying listings.');
+  }
+  await renderMain();
+}
+
 function resetFilters() {
   S.q = ''; S.loc = ''; S.company = ''; S.freshness = 'no_ghost'; S.one_per_company = false; S.page = 1;
   renderDock(); renderMain();
 }
 
+function tryCitySearch() {
+  S.q = 'engineer Hyderabad'; S.loc = 'india'; S.company = ''; S.freshness = 'no_ghost';
+  S.one_per_company = false; S.sort = 'freshest'; S.page = 1;
+  clearTimeout(debounceTimer);
+  renderDock(); renderMain();
+  document.getElementById('searchInput')?.focus();
+}
+
+function broadenSearch() {
+  S.loc = ''; S.company = ''; S.freshness = ''; S.one_per_company = false; S.page = 1;
+  clearTimeout(debounceTimer);
+  renderDock(); renderMain();
+}
+
 function filterByCompany(name) {
   S.company = name;
-  S.view = 'jobs';
-  S.page = 1;
-  document.querySelectorAll('.seg-tab').forEach(b => b.classList.toggle('active', b.dataset.view === 'jobs'));
-  renderHero(); renderDock(); renderMain();
+  switchView('jobs');
 }
 
 async function markJobStatus(jobHash, status) {
@@ -1431,14 +1653,15 @@ async function copyShareableGhostReport() {
 
   const lines = [
     `# Ghostless Ghost Index Report (${dateStr})`,
-    `Audited **${(data.total_open_roles || 0).toLocaleString()}** live direct-ATS openings across **${data.total_companies}** tech companies.`,
-    `Overall Fresh (<7d): **${data.overall_fresh_pct}%** | Overall Ghost Rate (>45d or hidden repost): **${data.overall_ghost_pct}%**`,
+    `Indexed **${(data.total_open_roles || 0).toLocaleString()}** listings across **${data.total_companies}** companies.`,
+    `Recent age signals (<7d): **${data.overall_fresh_pct}%** | Older / flagged (>45d or update gap >=21d): **${data.overall_ghost_pct}%**`,
+    `Heuristics only, not proof of ghost jobs or active hiring. ATS dates can change or fall back to first-indexed dates. The index may include labeled illustrative examples.`,
     ``,
-    `### Freshest Hiring Hygiene`,
-    ...cleanest.map((c, i) => `${i + 1}. **${c.company_name}** (${c.health_grade}) — ${c.total_open} roles · ${c.fresh_pct}% fresh · ${c.ghost_pct}% ghost · ${c.median_days_open}d median`),
+    `### Most Recent Date Signals`,
+    ...cleanest.map((c, i) => `${i + 1}. **${c.company_name}** (${c.health_grade}) — ${c.total_open} listings · ${c.fresh_pct}% recent · ${c.ghost_pct}% older / flagged · ${c.median_days_open}d median`),
     ``,
-    `### Highest Ghost / Stale Rates`,
-    ...worst.map((c, i) => `${i + 1}. **${c.company_name}** (${c.health_grade}) — ${c.total_open} roles · ${c.ghost_pct}% ghost · ${c.median_days_open}d median`),
+    `### Highest Older / Flagged Rates`,
+    ...worst.map((c, i) => `${i + 1}. **${c.company_name}** (${c.health_grade}) — ${c.total_open} listings · ${c.ghost_pct}% older / flagged · ${c.median_days_open}d median`),
     ``,
     `Live index & free local resume matcher: ${window.location.origin}`,
   ];
@@ -1477,30 +1700,32 @@ function openJobDetail(jobHash) {
       ${freshnessBadge(j)}
       <span class="tag t-neutral">${esc(j.work_mode || 'On-site')}</span>
       <span class="tag t-neutral">${esc(j.ats_type || 'ats')}</span>
-      ${j.salary_text ? `<span class="tag t-sal">${esc(j.salary_text)}</span>` : ''}
+      ${salaryLabel(j)}
     </div>
 
     <div class="panel">
-      <div class="panel-title">Ghost X-Ray Forensics</div>
+      <div class="panel-title">Listing date evidence</div>
+      <p class="listing-evidence">${esc(freshnessExplanation(j))} ${esc(sourceCheckExplanation(j))}</p>
       <div class="xray-grid">
-        <div class="xray-cell"><div class="k">Days Open</div><div class="v">${j.days_open ?? j.age_days ?? 0} days</div></div>
-        <div class="xray-cell"><div class="k">Repost Count</div><div class="v">${j.repost_count || 0}x</div></div>
-        <div class="xray-cell"><div class="k">First Published</div><div class="v">${esc((j.first_published_at || j.posted_at || 'Unknown').slice(0, 10))}</div></div>
+        <div class="xray-cell"><div class="k">ATS Age Signal</div><div class="v">${hasAtsDate(j) && listingAge(j) !== null ? listingAge(j) + ' days' : 'Unknown'}</div></div>
+        <div class="xray-cell"><div class="k">Update Signals</div><div class="v">${j.repost_count || 0}x</div></div>
+        <div class="xray-cell"><div class="k">ATS Publish / Fallback Date</div><div class="v">${esc((j.first_published_at || j.posted_at || 'Unknown').slice(0, 10))}</div></div>
         <div class="xray-cell"><div class="k">Last Updated</div><div class="v">${esc((j.updated_at || j.posted_at || 'Unknown').slice(0, 10))}</div></div>
       </div>
-      ${j.ghost_reason ? `<div style="margin-top:9px;font-size:12px;color:var(--text-2)">${esc(j.ghost_reason)}</div>` : ''}
+      <p class="listing-evidence">Publication dates may fall back to an ATS update date. Update signals can also be edits, not reposts. None of these signals proves a ghost job or confirms that hiring is active.</p>
     </div>
 
     ${match ? `
       <div class="panel">
-        <div class="panel-title">Local Resume Match · ${match.score}%</div>
+        <div class="panel-title">Local Resume Keywords · ${match.score}%</div>
+        <p class="listing-evidence">Text and skill similarity only, not a hiring probability or a personalized recommendation.</p>
         <div class="match-row" style="margin-top:0">
           ${match.matched.map(s => `<span class="tag t-skill-hit">✓ ${esc(s)}</span>`).join('')}
           ${match.missing.map(s => `<span class="tag t-skill-miss">+ ${esc(s)}</span>`).join('')}
         </div>
       </div>` : `
       <div class="panel" style="display:flex;align-items:center;justify-content:space-between;gap:10px">
-        <div style="font-size:12.5px;color:var(--text-2)">Check your local skill match score for this role</div>
+        <div style="font-size:12.5px;color:var(--text-2)">No resume needed to apply. Optional: compare resume keywords privately on this browser.</div>
         <button class="pill-btn" onclick="openResumeDrawer()">Match Resume</button>
       </div>`}
 
@@ -1513,7 +1738,7 @@ function openJobDetail(jobHash) {
     <div class="panel">
       <div class="panel-title">Direct Apply &amp; Warm Referral</div>
       <div class="card-actions">
-        <a class="pill-btn primary" href="${esc(j.url)}" target="_blank" rel="noopener noreferrer" onclick="pingEvent('apply')">Direct ATS Apply ${ICON.ext}</a>
+        ${isExampleJob(j) ? '<p class="saved-search-note">Example only, not an available application.</p>' : `<a class="pill-btn primary" href="${esc(j.url)}" target="_blank" rel="noopener noreferrer" onclick="pingEvent('apply')">Direct ATS Apply ${ICON.ext}</a>`}
         <a class="pill-btn" href="${esc(referrerUrl(j.company_name, j.location))}" target="_blank" rel="noopener noreferrer" onclick="pingEvent('referral_click')">${ICON.users} Find Engineers ${ICON.ext}</a>
         <a class="pill-btn" href="${esc(recruiterUrl(j.company_name))}" target="_blank" rel="noopener noreferrer" onclick="pingEvent('referral_click')">Recruiters &amp; EMs ${ICON.ext}</a>
         <button class="pill-btn" onclick="copyText('${escJs(dm)}', 'Referral DM copied')">${ICON.copy} Copy DM</button>
@@ -1637,11 +1862,16 @@ document.addEventListener('keydown', e => {
 (async () => {
   initTheme();
   loadLocalTracker();
-  const savedResume = localStorage.getItem(LS_KEYS.resume);
-  if (savedResume) setResumeText(savedResume, { persist: false, silent: true });
+  loadSavedSearches();
+  document.querySelectorAll('.seg-tab').forEach(b => b.classList.toggle('active', b.dataset.view === S.view));
+  try {
+    const savedResume = localStorage.getItem(LS_KEYS.resume);
+    if (savedResume) setResumeText(savedResume, { persist: false, silent: true });
+  } catch { toast('Stored resume could not be loaded from this browser.'); }
   renderHero();
   renderDock();
-  await loadLiveMetrics();
+  try { await loadLiveMetrics(); }
+  catch { toast('Index status is unavailable. Trying to load openings.'); }
   await loadCompanyOptions();
   await renderMain();
 })();
