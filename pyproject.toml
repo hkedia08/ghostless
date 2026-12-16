@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ghostless"
-version = "3.0.0"
-description = "Zero ghost jobs — live direct-ATS job engine, Ghost X-Ray repost detection, client-side resume matcher, RSS alerts & MCP server"
+version = "3.1.0"
+description = "Direct company ATS job search across 200+ boards — Career Scout with opt-in AI planning, skill-evidence prep, listing date signals, stateless RSS feeds & 6-tool MCP server"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"

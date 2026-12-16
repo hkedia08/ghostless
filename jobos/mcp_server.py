@@ -24,7 +24,7 @@ from .live_index import initialize_public_index, load_public_catalog, query_ghos
 
 SERVER_INFO = {
     "name": "ghostless-mcp",
-    "version": "3.0.0",
+    "version": "3.1.0",
 }
 
 PROTOCOL_VERSION = "2024-11-05"

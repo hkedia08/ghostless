@@ -195,7 +195,7 @@ async def _lifespan(_app: FastAPI):
                 pass
 
 
-app = FastAPI(title="Ghostless API", version="3.0.0", lifespan=_lifespan)
+app = FastAPI(title="Ghostless API", version="3.1.0", lifespan=_lifespan)
 
 
 @app.middleware("http")
