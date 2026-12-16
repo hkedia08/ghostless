@@ -9,6 +9,8 @@
 **Try Live Now (zero login, zero install, zero PII):**
 [ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io](https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io)
 
+![Ghostless — Direct Company ATS Job Search](docs/assets/ghostless-ui.png)
+
 ---
 
 ## Why Ghostless v3?
