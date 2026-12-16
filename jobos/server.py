@@ -9,7 +9,7 @@ import sqlite3
 import tempfile
 import threading
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from datetime import datetime, UTC
 from email.utils import format_datetime
 from html import escape as html_escape
@@ -51,6 +51,7 @@ from .live_index import (
     initialize_public_index,
 )
 from .scanner import fetch_feed, make_job_hash, run_full_scan, score_job
+from . import scout, scout_ai
 
 UI_PATH = ROOT_DIR / "jobos" / "ui" / "index.html"
 SCAN_STATE = {"running": False, "last_result": None, "error": None}
@@ -593,6 +594,16 @@ def api_ghost_index(
     return query_ghost_index(q=q, sort=sort, min_jobs=min_jobs, limit=limit)
 
 
+def _feed_base_url(request: Request) -> str:
+    public_url = request.base_url
+    forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    if forwarded_proto in ("http", "https"):
+        public_url = public_url.replace(scheme=forwarded_proto)
+    if request.headers.get("x-forwarded-host") == "ghostless-six.vercel.app":
+        public_url = public_url.replace(netloc="ghostless-six.vercel.app")
+    return str(public_url).rstrip("/")
+
+
 @app.get("/api/feed.xml")
 def api_rss_feed(
     request: Request,
@@ -635,13 +646,7 @@ def api_rss_feed(
     finally:
         conn.close()
 
-    public_url = request.base_url
-    forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
-    if forwarded_proto in ("http", "https"):
-        public_url = public_url.replace(scheme=forwarded_proto)
-    if request.headers.get("x-forwarded-host") == "ghostless-six.vercel.app":
-        public_url = public_url.replace(netloc="ghostless-six.vercel.app")
-    base = str(public_url).rstrip("/")
+    base = _feed_base_url(request)
     query_pairs = {
         k: v
         for k, v in [
@@ -928,6 +933,132 @@ def _query_job_rows(
     return rows, total
 
 
+_JOB_COLUMNS = scout.SNAPSHOT_COLUMNS
+
+
+@app.get("/api/scout/snapshot")
+def api_scout_snapshot():
+    if not _is_live_index():
+        raise HTTPException(404, "Career scout requires the live index")
+    with closing(get_conn()) as conn:
+        return scout.read_snapshot(conn)
+
+
+class ScoutPlanRequest(BaseModel):
+    goal: str = Field(..., max_length=scout_ai.GOAL_MAX_CHARS)
+
+
+@app.get("/api/scout/plan/status")
+def api_scout_plan_status():
+    return Response(
+        content=json.dumps(scout_ai.public_status()), media_type="application/json",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/api/scout/plan")
+def api_scout_plan(body: ScoutPlanRequest, request: Request):
+    # The goal is forwarded once to the operator-configured provider; it is never stored or logged here.
+    try:
+        if not scout_ai.config()["enabled"]:
+            raise scout_ai.PlannerError(404, "Server AI planning is not configured.")
+        scout_ai.check_rate(request.client.host if request.client else "unknown")
+        proposal = scout_ai.plan(body.goal)
+    except scout_ai.PlannerError as exc:
+        return Response(
+            content=json.dumps({"detail": exc.message}), status_code=exc.status, media_type="application/json",
+            headers={"Cache-Control": "no-store"},
+        )
+    return Response(
+        content=json.dumps({"plan": proposal, "source": "server_ai", "model": scout_ai.config()["model"]}),
+        media_type="application/json", headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/api/scout/feed.xml")
+def api_scout_feed(
+    request: Request,
+    required: str = Query(..., max_length=160),
+    preferred: str = Query("", max_length=160),
+    excluded: str = Query("", max_length=160),
+    freshness: str = "no_ghost",
+    limit: int = Query(25, ge=1, le=100),
+):
+    if not _is_live_index():
+        raise HTTPException(404, "Career scout requires the live index")
+    try:
+        must, want, avoid = scout.criteria(required, preferred, excluded)
+        scout.freshness_allows({}, freshness)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    with closing(get_conn()) as conn:
+        result = scout.match_snapshot(scout.read_snapshot(conn), must, want, avoid, freshness)
+    base = _feed_base_url(request)
+    query = {"required": ",".join(must), "preferred": ",".join(want), "excluded": ",".join(avoid),
+             "freshness": freshness, "limit": str(limit)}
+    self_url = f"{base}/api/scout/feed.xml?{urlencode({k: v for k, v in query.items() if v})}"
+
+    def text(value) -> str:
+        return xml_escape(scout.xml_text(value), {'"': "&quot;"})
+
+    items = []
+    for match in result["matches"][:limit]:
+        job = match["job"]
+        # Only a validated, non-future index observation becomes pubDate; otherwise the element is omitted.
+        first_seen = job["scout_first_seen_at"]
+        details = [
+            f"{job['company_name']} — {job['title']}",
+            f"Location: {job['location'] or 'Not listed'}",
+            "Matched: " + " · ".join(match["evidence"]),
+        ]
+        if want:
+            details.append(f"Preferred {len(match['preferred_hits'])}/{len(want)}: {', '.join(match['preferred_hits']) or 'none'}")
+        if match["excluded_not_found"]:
+            details.append("Excluded phrases not found: " + ", ".join(match["excluded_not_found"]))
+        if match["unclear_work_mode"]:
+            details.append("Unclear work-mode mention, not counted: " + " · ".join(match["unclear_work_mode"]))
+        details.append(
+            f"Date signal: {job['freshness_tier'] or 'Unknown'} · {int(job['days_open'] or 0)}d · "
+            + (f"first indexed {first_seen} (not a publication date)" if first_seen else "first indexed time unknown")
+        )
+        pub_date = (
+            f"      <pubDate>{text(format_datetime(datetime.fromisoformat(first_seen)))}</pubDate>\n"
+            if first_seen else ""
+        )
+        items.append(
+            "    <item>\n"
+            f"      <title>{text(job['company_name'] + ': ' + job['title'])}</title>\n"
+            f"      <link>{text(job['url'])}</link>\n"
+            f'      <guid isPermaLink="false">ghostless-scout:{text(job["job_hash"])}</guid>\n'
+            + pub_date
+            + f"      <description>{text(' | '.join(details))}</description>\n"
+            "    </item>"
+        )
+    xml_doc = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">\n'
+        "  <channel>\n"
+        f"    <title>{text('Ghostless Scout · ' + ', '.join(must))}</title>\n"
+        f"    <link>{text(base + '/')}</link>\n"
+        f'    <atom:link href="{text(self_url)}" rel="self" type="application/rss+xml" />\n'
+        "    <description>"
+        + text(
+            f"Literal-text matches among the {result['reviewed']} most recently indexed of {result['total_indexed']} "
+            f"listings; {result['excluded_unverified_sources']} with failed or unknown source checks were skipped. "
+            "Rules, not AI. Dates are index observations. Confirm availability with the employer."
+        )
+        + "</description>\n"
+        "    <language>en-us</language>\n"
+        f"    <lastBuildDate>{xml_escape(format_datetime(datetime.now(UTC)))}</lastBuildDate>\n"
+        "    <ttl>60</ttl>\n"
+        + ("\n".join(items) + "\n" if items else "")
+        + "  </channel>\n"
+        "</rss>\n"
+    )
+    # Criteria arrive in the URL and are never stored; ask shared caches not to keep them.
+    return Response(content=xml_doc, media_type="application/rss+xml; charset=utf-8",
+                    headers={"Cache-Control": "private, max-age=300"})
+
 @app.get("/api/jobs")
 def api_jobs(
     request: Request,
@@ -966,18 +1097,8 @@ def api_jobs(
     )
 
     offset = (page - 1) * page_size
-    cols = """
-        j.job_hash, j.company_name, j.tier, j.ats_type, j.title, j.location, j.region, j.url,
-        j.posted_at, j.first_published_at, j.updated_at, j.first_seen_at, j.last_seen_at,
-        j.fit_score, j.fit_label, j.apply_lane, j.status, j.is_new_this_run,
-        j.age_days, j.days_open, j.repost_count, j.freshness_tier, j.ghost_reason,
-        j.work_mode, j.fit_reasons, j.salary_text, j.department, j.description_snippet,
-        c.domain, c.comp_band, c.conns, c.recs, c.tracker_status,
-        c.health_ok AS source_health_ok, c.last_checked_at AS source_last_checked_at
-    """
-
     rows, total = _query_job_rows(
-        conn, cols=cols, where_sql=where_sql, params=params, sort=sort,
+        conn, cols=_JOB_COLUMNS, where_sql=where_sql, params=params, sort=sort,
         one_per_company=one_per_company, limit=page_size, offset=offset,
     )
     active_jobs = cur.execute(f"SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND {visible_jobs_sql()}").fetchone()[0]

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from jobos import server
+from jobos.db import active_db_path, get_conn
 from jobos.demo_seed import seed_demo_db
 from jobos.doctor import run_doctor
 from jobos.scanner import score_job
@@ -24,6 +27,68 @@ def demo_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     seed_demo_db()
     with TestClient(app) as client:
         yield client
+
+
+def test_scout_snapshot_order_cap_and_equal_count_refresh(demo_client, monkeypatch):
+    monkeypatch.setenv("JOBOS_LIVE_INDEX", "1")
+    conn = get_conn()
+    conn.execute("DELETE FROM jobs")
+    conn.execute("UPDATE companies SET health_ok=1, last_checked_at='2024-01-03T00:00:00Z' WHERE name='Stripe'")
+    conn.executemany(
+        """INSERT INTO jobs (job_hash, company_name, tier, title, url, first_seen_at, last_seen_at)
+           VALUES (?, 'Stripe', 'Tier 1', 'Engineer', 'https://example.org/job', ?, '2024-01-02T00:00:00Z')""",
+        [(f"fixture-{i:04}", "2024-01-02T00:00:00Z" if i > 0 else "2024-01-01T00:00:00Z") for i in range(1001)],
+    )
+    conn.commit()
+    conn.close()
+    refreshed = False
+
+    class RefreshAfterCount(sqlite3.Connection):
+        def execute(self, sql, parameters=(), /):
+            cursor = super().execute(sql, parameters)
+            nonlocal refreshed
+            if sql.startswith("SELECT COUNT(*) FROM jobs j") and not refreshed:
+                refreshed = True
+                writer = get_conn()
+                writer.execute("UPDATE jobs SET job_hash='replacement', first_seen_at='2024-01-03T00:00:00Z' WHERE job_hash='fixture-0001'")
+                writer.execute("UPDATE companies SET health_ok=0 WHERE name='Stripe'")
+                writer.commit()
+                writer.close()
+            return cursor
+
+    def scout_conn():
+        conn = sqlite3.connect(active_db_path(), factory=RefreshAfterCount)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    monkeypatch.setattr(server, "get_conn", scout_conn)
+    first = demo_client.get("/api/scout/snapshot").json()
+    assert refreshed and first["total"] == 1001
+    assert [row["job_hash"] for row in first["items"]] == [f"fixture-{i:04}" for i in range(1, 1001)]
+    assert all(row["scout_source_verified"] for row in first["items"])
+    second = demo_client.get("/api/scout/snapshot").json()
+    assert second["total"] == first["total"]
+    assert second["items"][0]["job_hash"] == "replacement"
+    assert not any(row["scout_source_verified"] for row in second["items"])
+
+
+@pytest.mark.parametrize("stamp", [
+    "", "invalid", "2024-02-31T00:00:00Z", "2024-03-01", "2999-01-01T00:00:00Z", "2024-03-01T00:00:00+00:60",
+])
+def test_scout_snapshot_rejects_unproven_source_timestamp(demo_client, monkeypatch, stamp):
+    assert demo_client.get("/api/scout/snapshot").status_code == 404
+    monkeypatch.setenv("JOBOS_LIVE_INDEX", "1")
+    conn = get_conn()
+    conn.execute("UPDATE jobs SET url='https://example.org/job', last_seen_at='2024-01-01T00:00:00Z' WHERE company_name='Stripe'")
+    conn.execute("UPDATE companies SET health_ok=1, last_checked_at=? WHERE name='Stripe'", (stamp,))
+    conn.commit()
+    snapshot = demo_client.get("/api/scout/snapshot").json()
+    assert snapshot["items"]
+    assert not any(row["scout_source_verified"] for row in snapshot["items"])
+    conn.execute("UPDATE companies SET last_checked_at='2024-03-01T00:00:00Z' WHERE name='Stripe'")
+    conn.commit()
+    conn.close()
+    assert all(row["scout_source_verified"] for row in demo_client.get("/api/scout/snapshot").json()["items"])
 
 
 def test_score_job_default_swe_and_ghost_penalty() -> None:
@@ -848,7 +913,10 @@ def test_mcp_server_protocol_and_tools(tmp_path: Path, monkeypatch: pytest.Monke
 
     list_resp = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
     tool_names = {t["name"] for t in list_resp["result"]["tools"]}
-    assert tool_names == {"search_fresh_jobs", "get_ghost_index", "check_company_jobs", "list_supported_ats"}
+    assert tool_names == {
+        "search_fresh_jobs", "get_ghost_index", "check_company_jobs", "list_supported_ats",
+        "scout_match_jobs", "prepare_application_evidence",
+    }
 
     # search_fresh_jobs
     r_search = handle_jsonrpc_message(

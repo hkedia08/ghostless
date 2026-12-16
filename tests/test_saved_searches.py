@@ -5,12 +5,14 @@ All browser requests are routed in-process; no server or external service is use
 """
 
 import json
+import xml.etree.ElementTree as ET
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
 
+from jobos import scout
 from jobos.db import get_conn
 from jobos.demo_seed import seed_demo_db
 from jobos.server import app
@@ -19,6 +21,7 @@ playwright = pytest.importorskip("playwright.sync_api")
 
 SEARCH_KEY = "ghostless_saved_searches_v1"
 TRACKER_KEY = "ghostless_tracker_v3"
+SCOUT_KEY = "ghostless_scout_v1"
 
 
 @pytest.fixture()
@@ -70,7 +73,7 @@ def browser_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request):
 
 def open_app(page):
     with page.expect_response("**/api/jobs?**"):
-        page.goto("http://ghostless.test/")
+        page.goto("https://ghostless.test/")
     playwright.expect(page.locator("#resultMeta")).to_contain_text("matching roles")
 
 
@@ -88,6 +91,936 @@ def select_hyderabad(page):
 def open_resume(page):
     page.locator("#toolbox > summary").click()
     page.locator("#resumeBtn").click()
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_scout_local_ranking_return_and_tracker(browser_app, width):
+    page, requests = browser_app
+    page.set_viewport_size({"width": width, "height": 900})
+    open_app(page)
+    page.get_by_role("button", name="Career scout").click()
+    page.get_by_label("Required phrases").fill("engineer, hyderabad")
+    page.get_by_label("Preferred phrases").fill("ledger, private-test, ledger")
+    check = page.get_by_role("button", name="Save goal")
+    check.click()
+    expect = playwright.expect
+    expect(page.locator("#scoutStatus")).to_contain_text("Last successful check")
+    first = page.locator(".job-card").first
+    expect(first).to_contain_text("1/2 preferred: ledger")
+    expect(first).to_contain_text("Location: IN-Remote-Hyderabad")
+    expect(page.locator("#main")).to_contain_text("First check for this goal")
+    assert page.evaluate("document.documentElement.scrollWidth") == width
+    first.get_by_role("button", name="Date evidence").click()
+    expect(page.locator("#sheet")).to_be_visible()
+    page.keyboard.press("Escape")
+    first.locator("[data-action=save]").click()
+    expect(page.locator("#cnt-tracker")).to_have_text("1")
+    first.locator("summary").click()
+    first.get_by_text("Hide role").click()
+    expect(page.locator("#main")).not_to_contain_text("Distributed Systems Engineer, Ledger")
+    page.get_by_text("Undo last tracker change").click()
+    expect(first.locator("[data-action=save]")).to_have_attribute("aria-pressed", "true")
+    conn = get_conn()
+    conn.execute("UPDATE jobs SET title='New Engineer', location='Hyderabad' WHERE location LIKE '%Bengaluru%' AND company_name='Databricks'")
+    conn.commit()
+    conn.close()
+    page.reload()
+    page.get_by_role("button", name="Career scout").click()
+    expect(page.get_by_label("Required phrases")).to_have_value("engineer, hyderabad")
+    check.click()
+    expect(page.locator("#main")).to_contain_text("0 newly indexed · 1 other changes")
+    page.get_by_text("Changes only").click()
+    expect(page.locator(".job-card")).to_have_count(1)
+    expect(first).to_contain_text("New Engineer")
+    expect(first).to_contain_text("0/2 preferred")
+    check.click()
+    expect(page.locator("#main")).to_contain_text("0 newly indexed · 0 other changes")
+    page.get_by_label("Required phrases").fill("no-such-title")
+    check.click()
+    expect(page.locator("#main")).to_contain_text("First check for this goal")
+    expect(page.locator(".job-card")).to_have_count(0)
+    assert not any("private-test" in url or "no-such-title" in url for url in requests)
+    assert len([url for url in requests if url.endswith("/api/scout/snapshot")]) == 4
+    page.get_by_text("Forget goal and check history").click()
+    expect(page.locator("#scoutStatus")).to_have_text("Your first check sets a baseline.")
+    assert page.evaluate(f"localStorage.getItem('{SCOUT_KEY}')") is None
+    expect(page.locator("#cnt-tracker")).to_have_text("1")
+
+
+def open_planner(page, availability="available"):
+    open_app(page)
+    page.get_by_role("button", name="Career scout").click()
+    page.evaluate("""availability => {
+        window.ai = {availability, calls: [], created: 0, destroyed: 0, output: JSON.stringify({
+            required: ['engineer', 'Hyderabad'], preferred: ['remote'], excluded: ['Databricks']
+        })};
+        Object.defineProperty(globalThis, 'LanguageModel', {value: {
+            availability: async options => { ai.availabilityOptions = options; return ai.availability; },
+            create: async options => {
+                const {signal} = options;
+                ai.created++;
+                ai.signal = signal;
+                ai.createOptions = options;
+                if (options.monitor) {
+                    ai.monitor = new EventTarget();
+                    options.monitor(ai.monitor);
+                }
+                if (ai.setupWait) await new Promise((resolve, reject) => {
+                    ai.finishSetup = resolve;
+                    ai.failSetup = name => reject(new DOMException('setup failed', name));
+                    signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+                });
+                return {
+                    async *promptStreaming(input, options) {
+                        ai.calls.push({input, schema: options.responseConstraint, signal: options.signal === signal});
+                        if (ai.wait) await new Promise(resolve => { ai.finish = resolve; });
+                        yield ai.output.slice(0, 10);
+                        yield ai.output.slice(10);
+                    },
+                    destroy() { ai.destroyed++; }
+                };
+            }
+        }});
+    }""", availability)
+    page.get_by_label("What are you looking for?").fill(
+        "Private-goal: engineer in Hyderabad, prefer remote, avoid Databricks"
+    )
+    return page.get_by_role("button", name="Suggest criteria on device")
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_planner_review_exclusions_and_private_prep(browser_app, width):
+    page, requests = browser_app
+    page.set_viewport_size({"width": width, "height": 850})
+    conn = get_conn()
+    conn.execute("UPDATE jobs SET description_snippet='Python, C++ and Django.' WHERE title LIKE '%Ledger%'")
+    conn.commit()
+    conn.close()
+    start = open_planner(page)
+    expect = playwright.expect
+    traffic = []
+    page.on("request", lambda request: traffic.append((request.url, request.post_data)))
+    page.get_by_label("Required phrases").fill("previous criteria")
+    start.click()
+    expect(page.get_by_label("Proposed required")).to_have_value("engineer, Hyderabad")
+    expect(page.get_by_label("Required phrases")).to_have_value("previous criteria")
+    assert page.evaluate("ai.created === 1 && ai.calls.length === 1 && ai.destroyed === 1")
+    call = page.evaluate("ai.calls[0]")
+    assert call["signal"] and "Private-goal" in call["input"]
+    assert call["schema"]["additionalProperties"] is False
+    assert call["schema"]["required"] == ["required", "preferred", "excluded"]
+    assert page.evaluate("document.documentElement.scrollWidth") == width
+    page.get_by_label("Proposed preferred").fill("ledger")
+    page.get_by_role("button", name="Use these criteria").click()
+    expect(page.get_by_label("Preferred phrases")).to_have_value("ledger")
+    expect(page.get_by_label("Excluded phrases")).to_have_value("Databricks")
+    assert not any("scout/snapshot" in url for url in requests)
+    assert page.evaluate(f"localStorage.getItem('{SCOUT_KEY}')") is None
+    page.get_by_role("button", name="Save goal").click()
+    expect(page.locator(".job-card")).to_have_count(1)
+    expect(page.locator(".scout-proof")).to_contain_text("1/1 preferred: ledger")
+    expect(page.locator(".scout-proof")).to_contain_text("Not found in checked fields: databricks")
+    page.get_by_role("button", name="Prepare application").click()
+    expect(page.locator("#sheet")).to_contain_text("Skill keywords mentioned")
+    expect(page.locator("#prepDraft")).to_contain_text("Distributed Systems Engineer, Ledger")
+    assert "Stripe" in page.locator("#prepDraft").input_value()
+    assert page.locator("#s-body").evaluate("el => el.scrollWidth <= el.clientWidth")
+    page.get_by_label("Your skills").fill("Python, C++, Go, private-skill")
+    expect(page.locator("#skillEvidence")).to_contain_text("mentioned literally: c++, python")
+    expect(page.locator("#skillEvidence")).to_contain_text("Not evidenced in available text: go, private-skill")
+    page.locator("#prepDraft").fill("private-draft")
+    page.evaluate("() => { navigator.clipboard.writeText = async value => { window.copied = value; }; }")
+    page.get_by_role("button", name="Copy draft").click()
+    assert page.evaluate("window.copied") == "private-draft"
+    page.keyboard.press("Escape")
+    expect(page.get_by_role("button", name="Prepare application")).to_be_focused()
+    expect(page.locator("#prepDraft")).to_have_count(0)
+    page.get_by_role("button", name="Prepare application").click()
+    expect(page.locator("#prepSkills")).to_have_value("")
+    assert "private-draft" not in page.locator("#prepDraft").input_value()
+    state = page.evaluate("JSON.stringify([localStorage, sessionStorage])")
+    for secret in ("Private-goal", "private-skill", "private-draft"):
+        assert secret not in state and secret not in str(traffic)
+    assert all("ghostless.test/" in url and not body for url, body in traffic)
+    page.reload()
+    page.get_by_role("button", name="Career scout").click()
+    expect(page.get_by_label("Excluded phrases")).to_have_value("databricks")
+    expect(page.locator("#plainGoal")).to_have_value("")
+    page.get_by_label("Excluded phrases").fill("engineer")
+    page.get_by_role("button", name="Save goal").click()
+    expect(page.locator("#scoutStatus")).to_contain_text("conflicting")
+    page.get_by_label("Excluded phrases").fill("")
+    page.get_by_role("button", name="Save goal").click()
+    expect(page.locator(".job-card")).to_have_count(2)
+    expect(page.locator("#main")).to_contain_text("First check for this goal")
+
+
+def test_planner_unavailable_and_untrusted_results_leave_manual_path(browser_app):
+    page, requests = browser_app
+    start = open_planner(page, "downloadable")
+    expect = playwright.expect
+    start.click()
+    expect(page.locator("#planStatus")).to_contain_text("Nothing was downloaded")
+    expect(page.locator("#aiSetup")).to_be_visible()
+    assert page.evaluate("ai.created") == 0
+    page.evaluate("ai.availability = 'available'")
+    for count, text in enumerate([
+        "not JSON", " " * 2050,
+        '{"required":["engineer"],"preferred":[],"excluded":[],"extra":true}',
+        '{"required":["engineer"],"preferred":["Engineer"],"excluded":[]}',
+        '{"required":["invented"],"preferred":[],"excluded":[]}',
+        '{"required":[1],"preferred":[],"excluded":[]}',
+    ], 1):
+        page.evaluate("value => { ai.output = value; }", text)
+        start.click()
+        expect(page.locator("#planStatus")).to_contain_text("valid on-device proposal")
+        expect(page.locator("#planReview")).to_be_hidden()
+        assert page.evaluate("ai.destroyed") == count
+    assert not any("scout/snapshot" in url for url in requests)
+    assert page.evaluate(f"localStorage.getItem('{SCOUT_KEY}')") is None
+    goal = page.locator("#plainGoal")
+    goal.fill("I want a ledger role")
+    goal.evaluate("el => { el.focus(); el.setSelectionRange(9, 15); }")
+    page.get_by_role("button", name="+ required").click()
+    expect(page.get_by_label("Required phrases")).to_have_value("ledger")
+    page.get_by_role("button", name="Save goal").click()
+    expect(page.locator(".job-card")).to_have_count(1)
+
+
+@pytest.mark.parametrize("action", ["cancel", "edit", "navigate", "timeout"])
+def test_planner_discards_late_output(browser_app, action):
+    page, requests = browser_app
+    start = open_planner(page)
+    page.evaluate("""() => {
+        ai.wait = true;
+        const schedule = window.setTimeout;
+        window.setTimeout = (fn, ms, ...args) => {
+            if (ms === 20000) ai.expire = fn;
+            return schedule(fn, ms, ...args);
+        };
+    }""")
+    start.click()
+    page.wait_for_function("!!ai.finish")
+    expect = playwright.expect
+    if action == "cancel":
+        page.get_by_role("button", name="Cancel planning").click()
+        expect(page.locator("#planStatus")).to_contain_text("cancelled")
+    elif action == "edit":
+        page.get_by_label("Excluded phrases").fill("new criteria")
+    elif action == "navigate":
+        page.get_by_text("Back to openings").click()
+    else:
+        page.evaluate("ai.expire()")
+        expect(page.locator("#planStatus")).to_contain_text("timed out")
+    page.evaluate("ai.finish()")
+    assert page.evaluate("ai.signal.aborted && ai.destroyed === 1 && ai.calls.length === 1")
+    expect(page.locator("#planReview")).to_be_hidden()
+    assert page.evaluate(f"localStorage.getItem('{SCOUT_KEY}')") is None
+    assert not any("scout/snapshot" in url for url in requests)
+
+
+def test_ai_setup_is_opt_in_and_never_prompts(browser_app):
+    page, requests = browser_app
+    start = open_planner(page, "downloadable")
+    expect = playwright.expect
+    setup = page.get_by_role("button", name="Set up on-device AI")
+    expect(setup).to_be_hidden()
+    start.click()
+    expect(page.locator("#aiSetup")).to_contain_text("several gigabytes")
+    expect(page.locator("#aiSetup")).to_contain_text("manually")
+    assert page.evaluate("ai.created") == 0
+    page.evaluate("ai.setupWait = true")
+    setup.click()
+    page.wait_for_function("!!ai.monitor")
+    assert page.evaluate("ai.createOptions.expectedInputs[0].languages[0] === 'en'")
+    assert page.evaluate("JSON.stringify(ai.availabilityOptions) === JSON.stringify({expectedInputs: ai.createOptions.expectedInputs, expectedOutputs: ai.createOptions.expectedOutputs})")
+    page.evaluate("ai.monitor.dispatchEvent(Object.assign(new Event('downloadprogress'), {loaded: 0.42}))")
+    expect(page.locator("#planStatus")).to_contain_text("42%")
+    expect(page.locator("#setupProgress")).to_have_attribute("value", "0.42")
+    expect(start).to_be_disabled()
+    page.get_by_label("Required phrases").fill("ledger")
+    expect(page.locator("#planStatus")).to_contain_text("42%")
+    page.get_by_role("button", name="Save goal").click()
+    expect(page.locator("#scoutStatus")).to_contain_text("setup is in progress")
+    page.evaluate("ai.monitor.dispatchEvent(Object.assign(new Event('downloadprogress'), {loaded: 1}))")
+    expect(page.locator("#planStatus")).to_contain_text("preparing")
+    page.evaluate("ai.finishSetup()")
+    expect(page.locator("#planStatus")).to_contain_text("ready")
+    expect(start).to_be_focused()
+    expect(page.locator("#aiSetup")).to_be_hidden()
+    assert page.evaluate("ai.calls.length === 0 && ai.destroyed === 1")
+    expect(page.locator("#planReview")).to_be_hidden()
+    assert not any("scout/snapshot" in url for url in requests)
+    page.evaluate("ai.availability = 'available'; ai.setupWait = false")
+    start.click()
+    expect(page.get_by_label("Proposed required")).to_have_value("engineer, Hyderabad")
+    assert page.evaluate("ai.calls.length === 1 && ai.createOptions.monitor === undefined")
+    expect(page.get_by_label("Required phrases")).to_have_value("ledger")
+
+
+@pytest.mark.parametrize("outcome", ["cancel", "NotAllowedError", "QuotaExceededError", "navigate"])
+def test_ai_setup_interruptions_leave_manual_path(browser_app, outcome):
+    page, _ = browser_app
+    start = open_planner(page, "downloading")
+    expect = playwright.expect
+    start.click()
+    expect(page.locator("#planStatus")).to_contain_text("already downloading")
+    page.evaluate("ai.setupWait = true")
+    page.get_by_role("button", name="Set up on-device AI").click()
+    page.wait_for_function("!!ai.monitor")
+    if outcome == "cancel":
+        page.get_by_role("button", name="Cancel setup").click()
+        expect(page.locator("#planStatus")).to_contain_text("Setup cancelled")
+        assert page.evaluate("ai.signal.aborted")
+    elif outcome == "navigate":
+        page.get_by_text("Back to openings").click()
+        assert page.evaluate("ai.signal.aborted")
+        return
+    else:
+        page.evaluate("name => ai.failSetup(name)", outcome)
+        expect(page.locator("#planStatus")).to_contain_text("blocked" if outcome == "NotAllowedError" else "storage")
+    expect(page.locator("#planStatus")).to_contain_text("manually")
+    expect(page.get_by_role("button", name="Set up on-device AI")).to_be_enabled()
+    expect(start).to_be_enabled()
+    assert page.evaluate("ai.calls.length") == 0
+    page.get_by_label("Required phrases").fill("ledger")
+    page.get_by_role("button", name="Save goal").click()
+    expect(page.locator(".job-card")).to_have_count(1)
+
+
+@pytest.mark.parametrize("availability", ["unavailable", None])
+def test_ai_unavailable_offers_no_setup(browser_app, availability):
+    page, _ = browser_app
+    start = open_planner(page, availability or "available")
+    if availability is None:
+        page.evaluate("() => { Object.defineProperty(globalThis, 'LanguageModel', {value: undefined}); }")
+    start.click()
+    playwright.expect(page.locator("#planStatus")).to_contain_text("unavailable")
+    playwright.expect(page.locator("#aiSetup")).to_be_hidden()
+    assert page.evaluate("ai.created") == 0
+
+
+def test_scout_explicit_work_mode_labels_and_unclear_mentions(browser_app):
+    page, _ = browser_app
+    conn = get_conn()
+    conn.execute("UPDATE jobs SET title='Software Engineer', location='Remote (US)' WHERE title LIKE 'Distributed Systems Engineer, Ledger%'")
+    conn.execute("UPDATE jobs SET location='Remote US' WHERE company_name='Databricks' AND location='Hyderabad, India'")
+    conn.execute("UPDATE jobs SET location='Remote India' WHERE company_name='Databricks' AND location LIKE 'Bengaluru%'")
+    conn.execute("UPDATE jobs SET title='Remote Sensing Engineer', location='Hyderabad, India' WHERE company_name='Supabase'")
+    conn.commit()
+    conn.close()
+    open_app(page)
+    page.get_by_role("button", name="Career scout").click()
+    must = page.get_by_label("Required phrases")
+    avoid = page.get_by_label("Excluded phrases")
+    check = page.get_by_role("button", name="Save goal")
+    must.fill("engineer")
+    avoid.fill("remote")
+    check.click()
+    expect = playwright.expect
+    main = page.locator("#main")
+    expect(main.locator(".scout-proof").first).to_be_visible()
+    for location in ("Remote (US)", "Remote US", "Remote India", "(Remote)"):
+        expect(main).not_to_contain_text(location)
+    sensing = page.locator(".job-card").filter(has_text="Remote Sensing Engineer").first
+    expect(sensing).to_contain_text("Unclear work-mode mention, not counted: remote (Title: Remote Sensing Engineer)")
+    expect(sensing).not_to_contain_text("Not found in checked fields")
+    other = page.locator(".job-card").filter(has_not_text="Remote Sensing").first
+    expect(other).to_contain_text("Not found in checked fields: remote")
+    avoid.fill("")
+    must.fill("engineer, remote")
+    check.click()
+    for location in ("Location: Remote (US)", "Location: Remote US", "Location: Remote India"):
+        expect(main).to_contain_text(location)
+    expect(main).not_to_contain_text("Remote Sensing Engineer")
+
+
+def test_copied_draft_has_no_unfilled_instructions(browser_app):
+    page, _ = browser_app
+    open_app(page)
+    page.get_by_role("button", name="Career scout").click()
+    page.get_by_label("Required phrases").fill("ledger")
+    page.get_by_role("button", name="Save goal").click()
+    page.get_by_role("button", name="Prepare application").click()
+    page.evaluate("() => { navigator.clipboard.writeText = async value => { window.copied = value; }; }")
+    page.get_by_role("button", name="Copy draft").click()
+    copied = page.evaluate("window.copied")
+    assert "[" not in copied and "]" not in copied and "Add a specific example" not in copied
+    playwright.expect(page.locator("#sheet")).to_contain_text("true example")
+
+
+def _server_ai(page, status, plan_reply=None):
+    pending, bodies = [], []
+    page.route("**/api/scout/plan/status", lambda route: route.fulfill(json=status))
+
+    def reply(route):
+        bodies.append(route.request.post_data)
+        if plan_reply is None:
+            pending.append(route)
+        else:
+            route.fulfill(**plan_reply)
+
+    page.route("**/api/scout/plan", reply)
+    return pending, bodies
+
+
+@pytest.mark.parametrize("status", ["disabled", "failed"])
+def test_server_ai_not_configured_shows_manual_only(browser_app, status):
+    page, requests = browser_app
+    if status == "failed":
+        page.route("**/api/scout/plan/status", lambda route: route.fulfill(status=500, body="boom"))
+    open_app(page)
+    page.get_by_role("button", name="Career scout").click()
+    expect = playwright.expect
+    page.wait_for_function("performance.getEntriesByType('resource').some(e => e.name.endsWith('/api/scout/plan/status'))")
+    page.wait_for_timeout(100)
+    expect(page.locator("#serverAi")).to_be_hidden()
+    expect(page.locator("#serverAiNote")).to_have_text("")
+    expect(page.get_by_role("button", name="Suggest with server AI")).to_be_hidden()
+    hero = page.locator(".hero-sub")
+    expect(hero).to_have_text(
+        "Check up to 1,000 recently indexed roles. Your goal and criteria stay in this browser. "
+        "Ranking uses keyword rules, not AI or a hiring prediction."
+    )
+    visible = page.locator("body").inner_text().lower()
+    assert "operator" not in visible and "server ai" not in visible
+    assert "not configured" not in page.content()
+    if status == "disabled":
+        assert any(url.endswith("/api/scout/plan/status") for url in requests)
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_server_ai_proposal_is_explicit_reviewed_and_not_applied(browser_app, width):
+    page, requests = browser_app
+    page.set_viewport_size({"width": width, "height": 850})
+    _, bodies = _server_ai(
+        page, {"enabled": True, "host": "ai.example", "model": "test-model"},
+        {"json": {"plan": {"required": ["engineer", "Hyderabad"], "preferred": ["remote"], "excluded": ["Databricks"]}}},
+    )
+    open_app(page)
+    page.get_by_role("button", name="Career scout").click()
+    expect = playwright.expect
+    note = page.locator("#serverAiNote")
+    expect(note).to_contain_text("ai.example, model test-model")
+    expect(note).to_contain_text("not on-device")
+    expect(page.locator("#serverAi")).to_be_visible()
+    expect(page.locator(".hero-sub")).to_contain_text(
+        "Your goal and criteria stay in this browser, unless you choose Suggest with server AI, "
+        "which sends only your typed goal to ai.example."
+    )
+    server = page.get_by_role("button", name="Suggest with server AI")
+    server.click()
+    expect(page.locator("#planStatus")).to_contain_text("1–500")
+    assert bodies == []
+    page.get_by_label("What are you looking for?").fill(
+        "Private-goal: engineer in Hyderabad, prefer remote, avoid Databricks"
+    )
+    server.click()
+    expect(page.locator("#planReview")).to_contain_text("Server AI proposal")
+    expect(page.get_by_label("Proposed required")).to_have_value("engineer, Hyderabad")
+    expect(page.get_by_label("Required phrases")).to_have_value("")
+    assert json.loads(bodies[0]) == {"goal": "Private-goal: engineer in Hyderabad, prefer remote, avoid Databricks"}
+    assert not any("scout/snapshot" in url for url in requests)
+    assert page.evaluate(f"localStorage.getItem('{SCOUT_KEY}')") is None
+    assert page.evaluate("document.documentElement.scrollWidth") == width
+    page.get_by_role("button", name="Use these criteria").click()
+    expect(page.get_by_label("Excluded phrases")).to_have_value("Databricks")
+    assert not any("scout/snapshot" in url for url in requests)
+
+
+@pytest.mark.parametrize(("reply", "message"), [
+    ({"json": {"plan": {"required": ["invented"], "preferred": [], "excluded": []}}}, "valid proposal"),
+    ({"json": {"plan": {"required": ["engineer"], "preferred": [], "excluded": [], "extra": []}}}, "valid proposal"),
+    ({"status": 429, "json": {"detail": "Too many planning requests. Wait a minute or enter phrases manually."}}, "Too many"),
+    ({"status": 502, "body": "<html>bad gateway</html>"}, "could not produce a proposal"),
+])
+def test_server_ai_invalid_or_failed_replies_leave_manual_path(browser_app, reply, message):
+    page, _ = browser_app
+    _server_ai(page, {"enabled": True, "host": "ai.example", "model": "m"}, reply)
+    open_app(page)
+    page.get_by_role("button", name="Career scout").click()
+    page.get_by_label("What are you looking for?").fill("engineer role")
+    page.get_by_role("button", name="Suggest with server AI").click()
+    expect = playwright.expect
+    expect(page.locator("#planStatus")).to_contain_text(message)
+    expect(page.locator("#planStatus")).to_contain_text("manually")
+    expect(page.locator("#planReview")).to_be_hidden()
+    expect(page.get_by_role("button", name="Suggest with server AI")).to_be_enabled()
+
+
+@pytest.mark.parametrize("action", ["cancel", "edit"])
+def test_server_ai_late_reply_is_discarded(browser_app, action):
+    page, _ = browser_app
+    pending, _ = _server_ai(page, {"enabled": True, "host": "ai.example", "model": "m"})
+    open_app(page)
+    page.get_by_role("button", name="Career scout").click()
+    goal = page.get_by_label("What are you looking for?")
+    goal.fill("engineer in Hyderabad")
+    page.get_by_role("button", name="Suggest with server AI").click()
+    page.wait_for_function("document.getElementById('cancelPlan').hidden === false")
+    expect = playwright.expect
+    if action == "cancel":
+        page.get_by_role("button", name="Cancel planning").click()
+        expect(page.locator("#planStatus")).to_contain_text("cancelled")
+    else:
+        goal.fill("something else")
+    for route in pending:
+        try:
+            route.fulfill(json={"plan": {"required": ["engineer"], "preferred": [], "excluded": []}})
+        except Exception:
+            pass  # Aborted by the page, as intended.
+    page.wait_for_timeout(200)
+    expect(page.locator("#planReview")).to_be_hidden()
+    expect(page.get_by_label("Required phrases")).to_have_value("")
+
+
+def test_scout_rss_link_uses_checked_criteria(browser_app):
+    page, _ = browser_app
+    open_app(page)
+    page.get_by_role("button", name="Career scout").click()
+    page.get_by_label("Required phrases").fill("engineer, hyderabad")
+    page.get_by_label("Excluded phrases").fill("databricks")
+    page.get_by_role("button", name="Save goal").click()
+    expect = playwright.expect
+    expect(page.locator(".scout-proof").first).to_be_visible()
+    page.evaluate("() => { navigator.clipboard.writeText = async value => { window.copied = value; }; }")
+    page.get_by_role("button", name="Copy RSS link for these criteria").click()
+    page.wait_for_function("!!window.copied")
+    link = page.evaluate("window.copied")
+    assert link.startswith(page.evaluate("location.origin") + "/api/scout/feed.xml?")
+    assert "required=engineer%2Chyderabad" in link and "excluded=databricks" in link
+    xml = page.evaluate("url => fetch(url).then(r => r.text())", link)
+    titles = [i.findtext("title") for i in ET.fromstring(xml).findall("./channel/item")]
+    cards = page.locator(".job-card .role-btn").all_inner_texts()
+    assert sorted(t.split(": ", 1)[1] for t in titles) == sorted(cards)
+
+
+def test_scout_rss_link_fits_server_limit_for_longest_accepted_goal(browser_app):
+    page, _ = browser_app
+    open_app(page)
+    page.get_by_role("button", name="Career scout").click()
+    expect = playwright.expect
+    expect(page.locator(".hero-sub")).to_contain_text("Your goal and criteria stay in this browser.")
+    letters = "abcdefghijklmnopqrstuvwxyz"
+    compact = ",".join([a + b for a in letters for b in letters][:53])
+    assert len(compact) == 158
+    page.get_by_label("Required phrases").fill("engineer\x01")
+    page.get_by_role("button", name="Save goal").click()
+    expect(page.locator("#scoutStatus")).to_contain_text("Remove control characters")
+    assert page.evaluate(f"localStorage.getItem('{SCOUT_KEY}')") is None
+    page.get_by_label("Required phrases").fill("engineer")
+    page.get_by_label("Preferred phrases").fill(compact)
+    page.get_by_role("button", name="Save goal").click()
+    expect(page.locator(".scout-proof").first).to_be_visible()
+    page.evaluate("() => { navigator.clipboard.writeText = async value => { window.copied = value; }; }")
+    page.get_by_role("button", name="Copy RSS link for these criteria").click()
+    page.wait_for_function("!!window.copied")
+    link = page.evaluate("window.copied")
+    params = dict(parse_qsl(urlsplit(link).query))
+    assert params["preferred"] == compact and all(len(v) <= 160 for v in params.values())
+    status, xml = page.evaluate("url => fetch(url).then(async r => [r.status, await r.text()])", link)
+    assert status == 200
+    items = ET.fromstring(xml).findall("./channel/item")
+    assert len(items) == min(25, page.evaluate("scoutRun.matches.length"))
+
+
+def test_ui_plan_grounding_matches_server_token_rule(browser_app):
+    page, _ = browser_app
+    open_app(page)
+    cases = [
+        ("Django developer", "go"), ("Go and Django", "go"), ("Senior C++ engineer", "C++"),
+        ("Senior C++ engineer", "c"), ("C# on .NET", "C#"), ("C# on .NET", ".NET"), ("Node.js backend", "Node.js"),
+        ("machine learning engineer", "machine learning"), ("engineers wanted", "engineer"),
+        ("rust_lang team", "rust"), ("über-cool Zürich", "zürich"), ("Gö in Göttingen", "gö"),
+    ]
+    browser = page.evaluate("cases => cases.map(([goal, phrase]) => phraseGrounded(goal, phrase))", cases)
+    assert browser == [scout.phrase_grounded(goal, phrase) for goal, phrase in cases]
+    assert browser[:4] == [False, True, True, False]
+    plan = json.dumps({"required": ["go"], "preferred": [], "excluded": []})
+    assert page.evaluate("([plan, goal]) => { try { validatePlan(plan, goal); return true; } catch { return false; } }",
+                         [plan, "Django developer"]) is False
+
+
+def test_scout_failed_source_recovery_is_not_new(browser_app):
+    page, _ = browser_app
+    open_app(page)
+    page.get_by_role("button", name="Career scout").click()
+    page.get_by_label("Required phrases").fill("ledger")
+    check = page.get_by_role("button", name="Save goal")
+    check.click()
+    expect = playwright.expect
+    expect(page.locator(".role-btn")).to_have_text("Distributed Systems Engineer, Ledger")
+    conn = get_conn()
+    conn.execute("UPDATE companies SET health_ok=0 WHERE name='Stripe'")
+    conn.commit()
+    check.click()
+    expect(page.locator("#main")).to_contain_text("0 visible matches")
+    conn.execute("UPDATE companies SET health_ok=1 WHERE name='Stripe'")
+    conn.commit()
+    conn.close()
+    check.click()
+    expect(page.locator("#main")).to_contain_text("1 visible matches · 0 newly indexed · 0 other changes")
+
+
+def test_scout_failures_keep_last_success(browser_app):
+    page, _ = browser_app
+    open_app(page)
+    page.get_by_role("button", name="Career scout").click()
+    page.get_by_label("Required phrases").fill("engineer")
+    check = page.get_by_role("button", name="Save goal")
+    check.click()
+    expect = playwright.expect
+    expect(page.locator("#scoutStatus")).to_contain_text("Last successful check")
+    before = page.evaluate(f"localStorage.getItem('{SCOUT_KEY}')")
+    page.get_by_label("Preferred phrases").fill("changed")
+    pattern = "**/api/scout/snapshot"
+    page.route(pattern, lambda route: route.fulfill(status=503))
+    check.click()
+    expect(page.locator("#scoutStatus")).to_contain_text("not advanced")
+    assert page.evaluate(f"localStorage.getItem('{SCOUT_KEY}')") == before
+    page.unroute(pattern)
+    conn = get_conn()
+    conn.execute("UPDATE companies SET health_ok=0")
+    conn.commit()
+    check.click()
+    expect(page.locator("#scoutStatus")).to_contain_text("not advanced")
+    assert page.evaluate(f"localStorage.getItem('{SCOUT_KEY}')") == before
+    conn.execute("UPDATE companies SET health_ok=1 WHERE name='Stripe'")
+    conn.commit()
+    conn.close()
+    page.evaluate("() => { Storage.prototype.setItem = () => { throw new Error('quota') } }")
+    check.click()
+    expect(page.locator("#scoutStatus")).to_contain_text("could not be saved")
+    expect(page.locator(".job-card")).to_have_count(0)
+    assert page.evaluate(f"localStorage.getItem('{SCOUT_KEY}')") == before
+
+
+def test_scout_rejects_truncated_snapshot(browser_app):
+    page, _ = browser_app
+    open_app(page)
+    page.get_by_role("button", name="Career scout").click()
+    page.get_by_label("Required phrases").fill("analyst")
+    check = page.get_by_role("button", name="Save goal")
+    calls = []
+
+    def serve(route):
+        calls.append(route.request.url)
+        items = [
+            dict(job_hash=str(i), title="Analyst" if i == 999 else "Other",
+                 company_name="Fixture", url="https://example.org/listing", scout_source_verified=True)
+            for i in range(1000)
+        ]
+        if len(calls) == 2:
+            items.pop()
+        route.fulfill(json=dict(observed_at="2026-10-16T00:00:00Z", total=1100, items=items))
+
+    page.route("**/api/scout/snapshot", serve)
+    check.click()
+    expect = playwright.expect
+    expect(page.locator("#main")).to_contain_text("Reviewed 1000 of 1100")
+    expect(page.locator(".role-btn")).to_have_text("Analyst")
+    before = page.evaluate(f"localStorage.getItem('{SCOUT_KEY}')")
+    assert json.loads(before)["ids"] == ["999"]
+    check.click()
+    expect(page.locator("#scoutStatus")).to_contain_text("not advanced")
+    assert page.evaluate(f"localStorage.getItem('{SCOUT_KEY}')") == before
+    assert len(calls) == 2
+
+
+def test_scout_edits_clear_proof_and_cancel_pending_check(browser_app):
+    page, _ = browser_app
+    open_app(page)
+    page.get_by_role("button", name="Career scout").click()
+    must = page.get_by_label("Required phrases")
+    must.fill("ledger")
+    check = page.get_by_role("button", name="Save goal")
+    check.click()
+    expect = playwright.expect
+    expect(page.locator("#main")).to_contain_text("All required matched")
+    saved = page.evaluate(f"localStorage.getItem('{SCOUT_KEY}')")
+    must.fill(" , ,")
+    expect(page.locator(".scout-proof")).to_have_count(0)
+    check.click()
+    expect(page.locator("#scoutStatus")).to_contain_text("Enter at least one")
+
+    pending = []
+    snapshot = page.evaluate("fetch('/api/scout/snapshot').then(r => r.json())")
+    page.route("**/api/scout/snapshot", lambda route: pending.append(route))
+    must.fill("ledger")
+    check.click()
+    expect(page.locator("#scoutStatus")).to_contain_text("Checking")
+    page.get_by_label("Preferred phrases").fill("remote")
+    expect(page.locator("#scoutStatus")).to_contain_text("Goal edited")
+    pending[0].fulfill(json=snapshot)
+    page.evaluate("renderMain()")
+    expect(page.locator(".scout-proof")).to_have_count(0)
+    assert page.evaluate(f"localStorage.getItem('{SCOUT_KEY}')") == saved
+
+
+def test_scout_stale_tab_cannot_forget_or_publish_pending_result(browser_app):
+    first, _ = browser_app
+    open_app(first)
+    first.get_by_role("button", name="Career scout").click()
+    first.get_by_label("Required phrases").fill("ledger")
+    first.get_by_role("button", name="Save goal").click()
+    expect = playwright.expect
+    expect(first.locator(".scout-proof")).to_have_count(1)
+
+    second = first.context.new_page()
+    open_app(second)
+    second.get_by_role("button", name="Career scout").click()
+    snapshot = second.evaluate("fetch('/api/scout/snapshot').then(r => r.json())")
+    pending = []
+    second.route("**/api/scout/snapshot", lambda route: pending.append(route))
+    second.get_by_role("button", name="Save goal").click()
+    expect(second.locator("#scoutStatus")).to_contain_text("Checking")
+
+    first.get_by_label("Required phrases").fill("hyderabad")
+    first.get_by_role("button", name="Save goal").click()
+    expect(first.locator("#scoutStatus")).to_contain_text("Last successful check")
+    saved = first.evaluate(f"localStorage.getItem('{SCOUT_KEY}')")
+    assert json.loads(saved)["required"] == "hyderabad"
+    expect(second.locator("#scoutStatus")).to_contain_text("changed in another tab")
+    pending[0].fulfill(json=snapshot)
+    second.get_by_text("Forget goal and check history").click()
+    expect(second.locator("#scoutStatus")).to_contain_text("Reopen Scout")
+    expect(second.locator(".scout-proof")).to_have_count(0)
+    assert second.evaluate(f"localStorage.getItem('{SCOUT_KEY}')") == saved
+    second.get_by_text("Back to openings").click()
+    second.get_by_role("button", name="Career scout").click()
+    expect(second.get_by_label("Required phrases")).to_have_value("hyderabad")
+
+
+def test_scout_labels_reentry_separately_from_newly_indexed(browser_app):
+    page, _ = browser_app
+    open_app(page)
+    page.get_by_role("button", name="Career scout").click()
+    page.get_by_label("Required phrases").fill("engineer")
+    check = page.get_by_role("button", name="Save goal")
+    old = dict(job_hash="old", title="Old Engineer", company_name="Test", url="https://example.org/old",
+               scout_source_verified=True, scout_first_seen_at="2024-01-01T00:00:00Z")
+    new = {**old, "job_hash": "new", "title": "New Engineer", "scout_first_seen_at": "2024-04-02T00:00:00Z"}
+    snapshots = iter([
+        ("2024-02-01T00:00:00Z", [old]),
+        ("2024-03-01T00:00:00Z", [{**old, "job_hash": "different", "title": "Other"}]),
+        ("2024-05-01T00:00:00Z", [new, old]),
+    ])
+
+    def serve(route):
+        observed, items = next(snapshots)
+        route.fulfill(json=dict(observed_at=observed, total=len(items), items=items))
+
+    page.route("**/api/scout/snapshot", serve)
+    expect = playwright.expect
+    check.click()
+    expect(page.locator("#main")).to_contain_text("First check")
+    check.click()
+    expect(page.locator("#main")).to_contain_text("0 visible matches")
+    check.click()
+    expect(page.locator("#main")).to_contain_text("1 newly indexed · 1 other changes")
+    expect(page.locator(".job-card").filter(has_text="Old Engineer")).to_contain_text("Not in last matching window")
+    expect(page.locator(".job-card").filter(has_text="New Engineer")).to_contain_text("Newly indexed")
+
+
+def test_tracker_tabs_merge_fields_and_reject_stale_status_note_and_undo(browser_app):
+    first, _ = browser_app
+    second = first.context.new_page()
+    expect = playwright.expect
+    open_app(first)
+    first.get_by_role("button", name="Career scout").click()
+    first.get_by_label("Required phrases").fill("engineer, hyderabad")
+    first.get_by_role("button", name="Save goal").click()
+    expect(first.locator(".scout-proof")).to_have_count(2)
+    one, two = first.locator(".job-card").evaluate_all("cards => cards.map(c => c.dataset.job)")
+    open_app(second)
+    second.get_by_role("textbox", name="Search openings").fill("engineer hyderabad")
+    second.locator("#filtersPanel > summary").click()
+    second.get_by_role("button", name="All Ages").click()
+    second.locator("#filtersPanel > summary").click()
+    for tab in (first, second):
+        tab.locator(f'[data-job="{one}"]').get_by_role("button", name="Date evidence").click()
+    first.locator("#jobNotes").fill("First tab note")
+    expect(first.locator("#jobNotesStatus")).to_have_text("Note saved.")
+    second.locator("#jobNotes").fill("Stale draft")
+    expect(second.locator("#jobNotesStatus")).to_contain_text("draft was not saved")
+    for tab in (first, second):
+        tab.keyboard.press("Escape")
+
+    def hide(tab, job_id):
+        card = tab.locator(f'[data-job="{job_id}"]')
+        card.locator("summary").click()
+        card.get_by_text("Hide role").click()
+
+    # Synthetic and touch clicks need not move focus. The card still shows the old status.
+    second.locator(f'[data-job="{one}"] [title="Hide role"]').evaluate("button => button.click()")
+    expect(second.locator("#toast")).to_contain_text("status changed in another tab")
+    hide(second, one)
+    expect(second.locator(f'[data-job="{one}"]')).to_have_count(0)
+    save = first.locator(f'[data-job="{two}"] [data-action=save]')
+    save.click()
+    expect(save).to_have_attribute("aria-pressed", "true")
+    hide(second, two)
+    expect(second.locator("#toast")).to_contain_text("status changed in another tab")
+    hide(second, two)
+    expect(second.locator(f'[data-job="{two}"]')).to_have_count(0)
+    first.get_by_text("Undo last tracker change").click()
+    expect(first.locator("#toast")).to_contain_text("status changed in another tab")
+    entries = json.loads(first.evaluate(f"localStorage.getItem('{TRACKER_KEY}')"))
+    assert len(entries) == 2
+    assert all(entry["status"] == "SKIPPED" for entry in entries.values())
+    assert any(entry.get("notes") == "First tab note" for entry in entries.values())
+
+
+def test_scout_refreshes_external_hide_without_losing_note_draft(browser_app):
+    scout, _ = browser_app
+    other = scout.context.new_page()
+    open_app(scout)
+    scout.get_by_role("button", name="Career scout").click()
+    scout.get_by_label("Required phrases").fill("ledger")
+    check = scout.get_by_role("button", name="Save goal")
+    check.click()
+    expect = playwright.expect
+    expect(scout.locator(".job-card")).to_have_count(1)
+    job_id = scout.locator(".job-card").get_attribute("data-job")
+    scout.get_by_role("button", name="Date evidence").click()
+    open_app(other)
+    card = other.locator(f'[data-job="{job_id}"]')
+    card.get_by_role("button", name="Date evidence").click()
+    other.locator("#jobNotes").fill("Saved in other tab")
+    expect(other.locator("#jobNotesStatus")).to_have_text("Note saved.")
+    other.keyboard.press("Escape")
+    scout.locator("#jobNotes").fill("Unsaved draft")
+    expect(scout.locator("#jobNotesStatus")).to_contain_text("draft was not saved")
+    # Refresh the other card after its note implicitly saved the role.
+    other.reload()
+    card.locator("summary").click()
+    card.get_by_text("Hide role").click()
+    expect(scout.locator("#main")).to_contain_text("0 visible matches")
+    expect(scout.locator("#jobNotes")).to_have_value("Unsaved draft")
+    scout.keyboard.press("Escape")
+    check.click()
+    expect(scout.locator("#main")).to_contain_text("0 visible matches · 0 newly indexed")
+    expect(scout.locator(".job-card")).to_have_count(0)
+
+
+def test_scout_resave_updates_listing_without_replacing_note(browser_app):
+    page, _ = browser_app
+    open_app(page)
+    page.get_by_role("button", name="Career scout").click()
+    page.get_by_label("Required phrases").fill("ledger")
+    check = page.get_by_role("button", name="Save goal")
+    check.click()
+    expect = playwright.expect
+    save = page.locator("[data-action=save]")
+    save.click()
+    expect(save).to_have_attribute("aria-pressed", "true")
+    page.get_by_role("button", name="Date evidence").click()
+    page.locator("#jobNotes").fill("Keep this note")
+    expect(page.locator("#jobNotesStatus")).to_have_text("Note saved.")
+    page.keyboard.press("Escape")
+    save.click()
+    expect(save).to_have_attribute("aria-pressed", "false")
+    job_id = page.locator(".job-card").get_attribute("data-job")
+
+    def entry():
+        return json.loads(page.evaluate(f"localStorage.getItem('{TRACKER_KEY}')"))[job_id]
+
+    before = entry()
+    conn = get_conn()
+    conn.execute("UPDATE jobs SET location='Berlin', updated_at='2025-02-03T00:00:00Z' WHERE job_hash=?", (job_id,))
+    conn.commit()
+    conn.close()
+    check.click()
+    expect(page.locator(".job-card")).to_contain_text("Berlin")
+    save.click()
+    expect(save).to_have_attribute("aria-pressed", "true")
+    after = entry()
+    assert after["job"]["location"] == "Berlin"
+    assert after["job"]["updated_at"] == "2025-02-03T00:00:00Z"
+    assert after["notes"] == "Keep this note" and after["noteVersion"] == before["noteVersion"]
+    assert after["statusVersion"] != before["statusVersion"]
+    page.locator("[data-view=tracker]").click()
+    expect(page.locator(".job-card")).to_contain_text("Berlin")
+
+
+def test_missing_web_locks_keeps_browser_data_and_search_usable(browser_app):
+    page, _ = browser_app
+    open_app(page)
+    page.get_by_role("button", name="Career scout").click()
+    page.get_by_label("Required phrases").fill("ledger")
+    check = page.get_by_role("button", name="Save goal")
+    check.click()
+    save = page.locator("[data-action=save]")
+    save.click()
+    expect = playwright.expect
+    expect(save).to_have_attribute("aria-pressed", "true")
+    state = f"() => [localStorage.getItem('{SCOUT_KEY}'), localStorage.getItem('{TRACKER_KEY}')]"
+    before = page.evaluate(state)
+    page.evaluate("() => { Object.defineProperty(navigator, 'locks', {value: undefined}); }")
+    save.click()
+    expect(page.locator("#toast")).to_contain_text("Web Locks")
+    page.get_by_role("button", name="Date evidence").click()
+    page.locator("#jobNotes").fill("Not saved")
+    expect(page.locator("#jobNotesStatus")).to_contain_text("Web Locks")
+    page.keyboard.press("Escape")
+    page.locator("#forgetScout").click()
+    expect(page.locator("#scoutStatus")).to_contain_text("Web Locks")
+    page.get_by_label("Required phrases").fill("different")
+    check.click()
+    expect(page.locator("#scoutStatus")).to_contain_text("Web Locks")
+    assert page.evaluate(state) == before
+    page.get_by_text("Back to openings").click()
+    page.get_by_role("textbox", name="Search openings").fill("ledger")
+    expect(page.locator("#resultMeta")).to_contain_text("1 matching roles")
+    expect(page.locator(".role-btn")).to_contain_text("Ledger")
+
+
+def test_scout_uses_explicit_text_not_legacy_work_mode(browser_app):
+    page, _ = browser_app
+    conn = get_conn()
+    conn.execute(
+        "UPDATE jobs SET title='Distributed Systems Engineer', location='London', work_mode='Remote' "
+        "WHERE title LIKE 'Distributed Systems Engineer, Ledger%'"
+    )
+    conn.execute("UPDATE jobs SET work_mode='On-site' WHERE location='Hyderabad, India'")
+    conn.execute(
+        "UPDATE jobs SET title='Engineer (Non-Remote)', location='Paris', work_mode='Remote' "
+        "WHERE company_name='Databricks' AND location LIKE 'Bengaluru%'"
+    )
+    conn.execute(
+        "UPDATE jobs SET title='Explicit Engineer', location='Remote', work_mode='On-site' "
+        "WHERE company_name='Databricks' AND location='Hyderabad, India'"
+    )
+    conn.commit()
+    conn.close()
+    open_app(page)
+    page.get_by_role("button", name="Career scout").click()
+    must = page.get_by_label("Required phrases")
+    must.fill("engineer, remote")
+    check = page.get_by_role("button", name="Save goal")
+    check.click()
+    expect = playwright.expect
+    expect(page.get_by_text("Location: Remote", exact=False).first).to_be_visible()
+    expect(page.get_by_role("button", name="Distributed Systems Engineer", exact=True)).to_have_count(0)
+    expect(page.locator("#main")).not_to_contain_text("Non-Remote")
+    must.fill("engineer, london")
+    page.get_by_label("Preferred phrases").fill("remote, on-site")
+    check.click()
+    inferred = page.locator(".job-card").filter(has_text="Distributed Systems Engineer")
+    expect(inferred).to_contain_text("0/2 preferred")
+    inferred.get_by_role("button", name="Date evidence").click()
+    expect(page.locator("#sheet")).to_contain_text("Work mode unverified")
+    page.keyboard.press("Escape")
+    page.evaluate("""key => {
+        const job = {...S.loadedJobs.find(j => j.title === 'Distributed Systems Engineer'), work_mode: 'Remote'};
+        localStorage.setItem(key, JSON.stringify({[job.job_hash]: {status: 'SAVED', job}}));
+    }""", TRACKER_KEY)
+    page.reload()
+    page.locator("[data-view=tracker]").click()
+    expect(inferred).to_be_visible()
+    expect(inferred).not_to_contain_text("Remote")
+    inferred.get_by_role("button", name="Date evidence").click()
+    expect(page.locator("#sheet")).to_contain_text("Work mode unverified")
 
 
 @pytest.mark.parametrize("width", [390, 1280])
@@ -438,7 +1371,7 @@ def test_explicit_demo_keeps_examples_labeled_and_non_actionable(browser_app):
 
 def test_ghost_index_deep_link_reload_and_return_to_openings(browser_app):
     page, _ = browser_app
-    page.goto("http://ghostless.test/ghost-index")
+    page.goto("https://ghostless.test/ghost-index")
     playwright.expect(page.locator("#heroStrip")).to_contain_text("Public Ghost Index")
     playwright.expect(page.locator("[data-view=ghost-index]")).to_have_class("seg-tab active")
     playwright.expect(page.locator("#main .ghost-tbl")).to_be_visible()
@@ -446,12 +1379,12 @@ def test_ghost_index_deep_link_reload_and_return_to_openings(browser_app):
     playwright.expect(page.locator("#heroStrip")).to_contain_text("Public Ghost Index")
     page.locator(".ghost-tbl .comp-btn").first.click()
     playwright.expect(page.locator("#resultMeta")).to_contain_text("matching roles")
-    assert page.url == "http://ghostless.test/"
+    assert page.url == "https://ghostless.test/"
     page.get_by_role("button", name="Ghost Index", exact=False).click()
-    assert page.url == "http://ghostless.test/ghost-index"
+    assert page.url == "https://ghostless.test/ghost-index"
     page.get_by_role("button", name="Openings", exact=False).click()
     playwright.expect(page.locator("#resultMeta")).to_contain_text("matching roles")
-    assert page.url == "http://ghostless.test/"
+    assert page.url == "https://ghostless.test/"
 
 
 @pytest.mark.parametrize("width", [390, 1280])

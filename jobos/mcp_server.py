@@ -1,18 +1,23 @@
 """Ghostless MCP stdio server (JSON-RPC 2.0, zero mandatory external dependencies).
 
-Exposes 4 tools to Claude Desktop, Cursor, and MCP-compatible agents:
+Exposes 6 read-only tools to Claude Desktop, Cursor, and MCP-compatible agents:
 - search_fresh_jobs
 - get_ghost_index
 - check_company_jobs
 - list_supported_ats
+- scout_match_jobs
+- prepare_application_evidence
 """
 
 from __future__ import annotations
 
 import json
 import sys
+from contextlib import closing
+from datetime import UTC, datetime
 from typing import Any
 
+from . import scout
 from .db import get_conn, init_db, visible_jobs_sql
 from .ghost_xray import ALLOWED_ATS_HOSTS, GHOST_AGE_THRESHOLD_DAYS, HIDDEN_REPOST_GAP_DAYS
 from .live_index import initialize_public_index, load_public_catalog, query_ghost_index
@@ -117,6 +122,60 @@ TOOLS_SPEC: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {},
+        },
+    },
+    {
+        "name": "scout_match_jobs",
+        "description": (
+            "Deterministic Career Scout matching (rules, not AI) over the 1,000 most recently indexed listings "
+            "with verified source checks. All required phrases must appear and no excluded phrase may appear in "
+            "title, company, location or department. Work-mode terms (remote, hybrid, on-site) count only explicit "
+            "title/location labels such as 'Remote (US)'; inferred, negated or ambiguous mentions are reported as "
+            "unclear, never as matches. Returns evidence for each ranked match."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "required": {
+                    "oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
+                    "description": "Comma-separated phrases or a list; all must appear (e.g. 'engineer, Hyderabad').",
+                },
+                "preferred": {
+                    "oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
+                    "description": "Optional phrases; each hit adds one point to the ranking.",
+                },
+                "excluded": {
+                    "oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
+                    "description": "Optional phrases; any explicit hit removes the listing.",
+                },
+                "freshness": {
+                    "type": "string",
+                    "enum": list(scout.FRESHNESS_OPTIONS),
+                    "description": "Date-signal filter (default: no_ghost).",
+                },
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Max matches (default 20)."},
+            },
+            "required": ["required"],
+        },
+    },
+    {
+        "name": "prepare_application_evidence",
+        "description": (
+            "Read-only preparation evidence for one listing: date and source-check evidence, skill keywords "
+            "mentioned in its title/department/snippet, a literal check of user-supplied skills, and an editable "
+            "referral template. Only listings whose employer source check passed are prepared. "
+            "Never infers qualifications, never contacts anyone and never submits applications."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "job_hash": {"type": "string", "description": "Listing id from scout_match_jobs or search_fresh_jobs."},
+                "user_skills": {
+                    "oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
+                    "description": "Optional skills the user supplied; checked literally, not inferred.",
+                },
+            },
+            "required": ["job_hash"],
         },
     },
 ]
@@ -304,11 +363,104 @@ def tool_list_supported_ats(_args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _job_summary(job: dict[str, Any]) -> dict[str, Any]:
+    keys = (
+        "job_hash", "company_name", "title", "location", "department", "url", "ats_type", "freshness_tier",
+        "days_open", "repost_count", "first_published_at", "updated_at", "first_seen_at", "last_seen_at",
+        "source_health_ok", "source_last_checked_at",
+    )
+    return {k: job.get(k) for k in keys}
+
+
+def tool_scout_match_jobs(args: dict[str, Any]) -> dict[str, Any]:
+    _ensure_index_ready()
+    must, want, avoid = scout.criteria(args.get("required"), args.get("preferred"), args.get("excluded"))
+    freshness = str(args.get("freshness") or "no_ghost").strip().lower()
+    if freshness not in scout.FRESHNESS_OPTIONS:
+        raise ValueError(f"freshness must be one of: {', '.join(scout.FRESHNESS_OPTIONS)}")
+    limit = max(1, min(50, int(args.get("limit") or 20)))
+    with closing(get_conn()) as conn:
+        result = scout.match_snapshot(scout.read_snapshot(conn), must, want, avoid, freshness)
+    return {
+        "criteria": {"required": must, "preferred": want, "excluded": avoid, "freshness": freshness},
+        "observed_at": result["observed_at"],
+        "total_indexed": result["total_indexed"],
+        "reviewed": result["reviewed"],
+        "excluded_unverified_sources": result["excluded_unverified_sources"],
+        "total_matches": len(result["matches"]),
+        "matches": [
+            {
+                "rank": i,
+                **_job_summary(m["job"]),
+                "preferred_hits": m["preferred_hits"],
+                "evidence": m["evidence"],
+                "excluded_not_found": m["excluded_not_found"],
+                "unclear_work_mode": m["unclear_work_mode"],
+            }
+            for i, m in enumerate(result["matches"][:limit], 1)
+        ],
+        "notes": [
+            "Rules, not AI: literal title/company/location/department text only.",
+            "Work-mode labels are not proof of eligibility; inferred scanner work modes are ignored.",
+            "first_seen_at is when the index first observed the listing, not a publication date.",
+            "Confirm availability on the employer page. Ghostless never applies or contacts anyone.",
+        ],
+    }
+
+
+def tool_prepare_application_evidence(args: dict[str, Any]) -> dict[str, Any]:
+    _ensure_index_ready()
+    job_hash = str(args.get("job_hash") or "").strip()
+    if not job_hash:
+        raise ValueError("job_hash is required")
+    with closing(get_conn()) as conn:
+        row = conn.execute(
+            f"""SELECT {scout.SNAPSHOT_COLUMNS} FROM jobs j JOIN companies c ON c.name = j.company_name
+                WHERE j.job_hash = ? AND j.status = 'NEW' AND {visible_jobs_sql("j")}""",
+            (job_hash,),
+        ).fetchone()
+    if row is None:
+        raise ValueError("Listing not found among visible indexed openings")
+    job = dict(row)
+    if not scout.source_verified(job, datetime.now(UTC)):
+        raise ValueError(
+            "Listing source is not verified: its last source check failed, or its check or last-seen time is "
+            "missing, invalid or in the future. Confirm the role on the employer page instead."
+        )
+    fields = [t for t in (job["title"], job["department"], job["description_snippet"]) if t]
+    return {
+        "listing": _job_summary(job),
+        "date_evidence": {
+            "freshness_tier": job["freshness_tier"],
+            "days_open": job["days_open"],
+            "ghost_reason": job["ghost_reason"] or None,
+            "note": "Date tiers are heuristics. Publication dates may fall back to update or first-indexed times.",
+        },
+        "source_evidence": {
+            "source_check_ok": True,
+            "source_last_checked_at": job["source_last_checked_at"],
+            "last_seen_in_employer_feed": job["last_seen_at"],
+        },
+        "checked_text": {"title": job["title"], "department": job["department"],
+                         "description_snippet": job["description_snippet"]},
+        "skills_mentioned_including_aliases": scout.mentioned_skills("\n".join(fields)),
+        "user_skills": scout.literal_skill_check(fields, args.get("user_skills")),
+        "referral_template": scout.referral_template(job),
+        "notes": [
+            "Mentions are not requirements, and missing text does not mean a skill is unneeded.",
+            "User skills are checked literally and are not treated as verified qualifications.",
+            "The template is editable text only. Optionally add one true example; nothing is sent or submitted.",
+        ],
+    }
+
+
 _TOOL_DISPATCH = {
     "search_fresh_jobs": tool_search_fresh_jobs,
     "get_ghost_index": tool_get_ghost_index,
     "check_company_jobs": tool_check_company_jobs,
     "list_supported_ats": tool_list_supported_ats,
+    "scout_match_jobs": tool_scout_match_jobs,
+    "prepare_application_evidence": tool_prepare_application_evidence,
 }
 
 
