@@ -1,13 +1,15 @@
 # Ghostless v3 — Job dates. Less guesswork.
 
 [![Live App](https://img.shields.io/badge/live%20index-200%2B%20ATS%20boards-0a84ff.svg)](https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io)
+[![PyPI](https://img.shields.io/badge/PyPI-3.1.0-0a84ff.svg)](https://pypi.org/project/ghostless/)
+[![Watch 54s Launch Demo](https://img.shields.io/badge/YouTube-54s%20Launch%20Demo-ff0000.svg)](https://youtu.be/4lV5uaWrlj0)
 [![License: MIT](https://img.shields.io/badge/license-MIT-30d158.svg)](LICENSE)
 
 > **Search company listings and inspect the date evidence before applying.**
 > Ghostless indexes a catalog of **200+ Greenhouse, Ashby, Lever & SmartRecruiters career APIs**, shows **Ghost X-Ray** age and update heuristics, offers optional **browser-local resume keyword matching**, and serves filtered **RSS feeds** + an **MCP server**. Coverage and availability depend on successful crawls. Date signals cannot guarantee active hiring or prove a ghost job.
 
 **Try Live Now (zero login, zero install, zero PII):**
-[ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io](https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io)
+[ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io](https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io) · **[Watch 54s Launch Demo (YouTube) →](https://youtu.be/4lV5uaWrlj0)**
 
 ![Ghostless — Direct Company ATS Job Search](docs/assets/ghostless-ui.png)
 
