@@ -6,8 +6,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt \
+COPY requirements.txt requirements-saas.txt ./
+# Account libraries are installed but stay inactive until SAAS_* is fully configured (docs/accounts.md).
+RUN pip install --no-cache-dir -r requirements.txt -r requirements-saas.txt \
     && useradd --create-home --shell /bin/sh jobos
 
 COPY jobos ./jobos

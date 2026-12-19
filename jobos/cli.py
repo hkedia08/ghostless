@@ -13,6 +13,25 @@ from .dashboard import generate_dashboard
 from .doctor import init_profile, run_doctor
 
 
+def _accounts_report(days: int, feedback: int) -> None:
+    url = os.environ.get("SAAS_DATABASE_URL", "").strip()
+    if not url.lower().startswith(("sqlite:///", "postgresql://", "postgres://")):
+        print("ERROR: set SAAS_DATABASE_URL to the Ghostless account database.", file=sys.stderr)
+        raise SystemExit(1)
+    try:
+        from .saas import data
+        from .saas.storage import Database
+
+        db = Database(url)
+        db.migrate()
+    except ImportError as exc:
+        print("ERROR: account dependencies are missing (pip install 'ghostless[saas]').", file=sys.stderr)
+        raise SystemExit(1) from exc
+    report = data.metrics_report(db, days)
+    report["recent_feedback"] = data.list_feedback(db, feedback) if feedback else []
+    print(json.dumps(report, indent=2, default=str))
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(
@@ -64,6 +83,11 @@ def main():
 
     sub.add_parser("mcp", help="Run Ghostless MCP stdio server (for Claude Desktop / Cursor)")
     sub.add_parser("status", help="Show SQLite JobOS stats")
+    p_acct = sub.add_parser(
+        "accounts-report", help="Show opt-in aggregate account metrics and recent feedback (needs SAAS_DATABASE_URL)"
+    )
+    p_acct.add_argument("--days", type=int, default=28, help="Metrics window in days (1-365)")
+    p_acct.add_argument("--feedback", type=int, default=20, help="Number of recent feedback messages to show")
 
     args = parser.parse_args()
 
@@ -111,6 +135,10 @@ def main():
         os.environ.setdefault("JOBOS_DB_PATH", os.path.join(tempfile.gettempdir(), "ghostless_live.db"))
         print(f"[Ghostless Live Public Index] http://{args.host}:{args.port} (200+ verified ATS boards, zero PII)")
         uvicorn.run("jobos.server:app", host=args.host, port=args.port, log_level="warning")
+        return
+
+    if args.cmd == "accounts-report":
+        _accounts_report(max(1, min(args.days, 365)), max(0, min(args.feedback, 500)))
         return
 
     if args.cmd == "mcp":

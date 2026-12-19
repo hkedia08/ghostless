@@ -30,6 +30,9 @@ from .scanner import (
 )
 
 PUBLIC_INDEX_PATH = ROOT_DIR / "feeds" / "public_index.json"
+if not PUBLIC_INDEX_PATH.exists():
+    # Installed wheel: the catalog ships inside the package (see pyproject package-dir).
+    PUBLIC_INDEX_PATH = Path(__file__).resolve().parent / "_catalog" / "public_index.json"
 DEFAULT_REFRESH_INTERVAL_HOURS = 6.0
 DEFAULT_CONCURRENCY = 10
 logger = logging.getLogger(__name__)

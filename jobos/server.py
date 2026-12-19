@@ -51,7 +51,7 @@ from .live_index import (
     initialize_public_index,
 )
 from .scanner import fetch_feed, make_job_hash, run_full_scan, score_job
-from . import scout, scout_ai
+from . import saas, scout, scout_ai
 
 UI_PATH = ROOT_DIR / "jobos" / "ui" / "index.html"
 SCAN_STATE = {"running": False, "last_result": None, "error": None}
@@ -166,7 +166,11 @@ def _resolve_demo_session(cookie_sid: str | None) -> tuple[str, Path, bool]:
 async def _lifespan(_app: FastAPI):
     _public_base_url()
     init_db()
+    saas.init_runtime()
     scheduler_task = None
+    inbox_task = None
+    if os.environ.get("JOBOS_DISABLE_SCHEDULER") != "1":
+        inbox_task = saas.start_background(LIVE_INDEX_STATE)
     if _is_live_index():
         initialize_public_index()
         if os.environ.get("JOBOS_DISABLE_SCHEDULER") != "1":
@@ -187,15 +191,18 @@ async def _lifespan(_app: FastAPI):
     try:
         yield
     finally:
-        if scheduler_task is not None:
-            scheduler_task.cancel()
+        for task in (scheduler_task, inbox_task):
+            if task is None:
+                continue
+            task.cancel()
             try:
-                await scheduler_task
+                await task
             except asyncio.CancelledError:
                 pass
 
 
 app = FastAPI(title="Ghostless API", version="3.1.0", lifespan=_lifespan)
+saas.install(app)
 
 
 @app.middleware("http")
@@ -494,7 +501,7 @@ def _seo_metadata(path: str) -> str:
 @app.get("/robots.txt", response_class=PlainTextResponse)
 def serve_robots():
     return (
-        "User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /healthz\n"
+        "User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /auth/\nDisallow: /healthz\n"
         f"Sitemap: {_public_base_url()}/sitemap.xml\n"
     )
 

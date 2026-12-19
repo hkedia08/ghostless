@@ -1,0 +1,159 @@
+# Optional accounts: synced workspace and Scout inbox
+
+Ghostless works fully as a guest. Accounts are an **opt-in, server-side feature that is off by
+default**. When an operator enables them, a job seeker can sign in with the operator's own
+OpenID Connect (OIDC) provider and get:
+
+- **Saved scouts**: the same literal Career Scout rules (required, preferred and excluded phrases plus age filter), stored on the server.
+- **In-app inbox** (opt-in): once the user turns on background checks, a bounded check of the live index adds *new*, source-verified matches for each enabled scout. No email, no external notification service and no automatic applications.
+- **Tracked roles**: status and a private note per indexed listing, synced across browsers and devices with conflict detection.
+- **Profile and preferences**: display name, turn background checks on or off, and opt-in usage metrics.
+- **Feedback, export and confirmed deletion** of all Ghostless account data.
+
+Guest data on a browser (résumé text, the local tracker and notes, referral drafts, saved searches)
+is **never uploaded or copied** into an account. Only what the user saves while signed in is stored.
+The CLI, RSS feeds and MCP server never use accounts.
+
+## Configuration
+
+Accounts activate only when **all** of these are set and valid. Any missing or invalid value keeps
+accounts disabled (the guest app is unchanged and `GET /api/account` reports `enabled: false`).
+Problems are logged by name only, without values.
+
+| Variable | Meaning |
+|---|---|
+| `SAAS_ENABLED` | Must be `1`. |
+| `SAAS_OIDC_ISSUER` | Exact issuer URL of your OIDC provider/tenant (HTTPS; plain HTTP only for loopback testing). Discovery must return the same issuer. |
+| `SAAS_OIDC_CLIENT_ID` / `SAAS_OIDC_CLIENT_SECRET` | The **Ghostless-specific** confidential client registration. |
+| `SAAS_PUBLIC_ORIGIN` | Public origin of this deployment, for example `https://ghostless.example.com` (no path). The redirect URI is exactly `<origin>/auth/callback`. Writes must come from this origin. Plain HTTP is accepted only for loopback development: `http://localhost[:port]`, a loopback IP, or exactly `http://ghostless.localhost[:port]` (an optional local host name; see Local testing). |
+| `SAAS_DATABASE_URL` | Account database. Use a **separate Postgres database** for hosted use (`postgresql://…`). `sqlite:///absolute/path.db` is supported for single-instance or local use. In-memory databases are rejected. |
+
+Optional tuning: `SAAS_INBOX_CHECK_MINUTES` (default 30, minimum 5) and
+`SAAS_INBOX_FIRST_DELAY_SECONDS` (default 60). Accounts are always disabled in synthetic demo mode.
+
+Install the account libraries with `pip install "ghostless[saas]"` (or
+`pip install -r requirements-saas.txt`). The Docker image already includes them; they remain inactive
+until configured. A plain `pip install ghostless` (guest-only) still works without them, and the
+wheel ships the public ATS catalog (`jobos/_catalog/public_index.json`), so live index mode starts
+from any working directory.
+
+### Identity provider registration
+
+Register a confidential web client for Ghostless with your provider:
+
+- Grant: authorization code with PKCE (S256). Scope: `openid` (no profile or email claims are requested or stored).
+- Redirect URI: exactly `https://<ghostless-origin>/auth/callback`.
+- Asymmetrically signed ID tokens (for example RS256/ES256), published in the provider's JWKS.
+
+Ghostless keeps its own server-side sessions with a **host-only** cookie and stores account data in its
+own database. Deleting Ghostless data does not change the user's identity provider account.
+
+## Security model
+
+- Authorization code + PKCE via Authlib; ID tokens verified with PyJWT against the discovered JWKS (issuer, audience, expiry, issued-at, nonce, authorized party; asymmetric algorithms only).
+- One-use, 10-minute login state bound to the initiating browser by a short-lived cookie.
+- Server-side sessions: random token stored only as a SHA-256 hash, 30-day absolute and 7-day idle expiry, revoked on sign-out and deletion, rotated at sign-in.
+- Cookies: `HttpOnly`, `Secure`, `SameSite=Lax`, host-only (`Path=/`, no domain). On HTTPS origins they are `__Host-` prefixed; on the loopback development origins above the prefix is omitted but they stay `Secure` (browsers treat `localhost` and `*.localhost` as secure contexts).
+- Every write requires `Origin == SAAS_PUBLIC_ORIGIN` and a per-session `X-CSRF-Token`.
+- All account data is keyed by verified issuer + subject + product (`ghostless`) and every query is scoped to the signed-in account on the server.
+- Concurrent devices: every write for an account first takes a lock on that account's row (`SELECT … FOR NO KEY UPDATE` on Postgres; SQLite allows one writer at a time), and versioned updates are additionally conditional on `version = base_version`. Lost updates, duplicate scouts and exceeding per-account limits are therefore impossible even across processes. Simultaneous first sign-ins of one identity converge on one account through an upsert.
+- Private responses (`/auth/*`, `/api/account`, `/api/me/*`) are `Cache-Control: no-store`. Logs never include tokens, codes, subjects or cookies.
+
+## HTTP endpoints
+
+| Method and path | Purpose |
+|---|---|
+| `GET /auth/login` | Start sign-in (redirects to the provider). |
+| `GET /auth/callback` | Finish sign-in, then redirects to `/?signin=welcome\|ok\|cancelled\|failed\|expired`. |
+| `POST /auth/logout` | Revoke the session (origin + CSRF). |
+| `GET /api/account` | Public status `{enabled, authenticated, product}`; when signed in also profile, counts, limits and the CSRF token. |
+| `PUT /api/me/profile` | Update display name and preferences (`base_version` for conflicts). |
+| `GET/POST /api/me/scouts`, `PUT/DELETE /api/me/scouts/{id}` | Manage scouts. |
+| `POST /api/me/scouts/{id}/check`, `GET /api/me/scouts/{id}/matches` | Check now (30 s cooldown) and view current matches. |
+| `GET /api/me/inbox`, `POST /api/me/inbox/read`, `DELETE /api/me/inbox/{id}` | Inbox, read state and dismiss. |
+| `GET /api/me/tracked`, `PUT/DELETE /api/me/tracked/{job_hash}` | Tracked roles (`base_version` for conflicts). |
+| `POST /api/me/feedback` | Feedback (idea, problem or praise). |
+| `GET /api/me/export` | Download all Ghostless account data as JSON. |
+| `POST /api/me/delete` | Delete everything; body must be `{"confirm": "delete my ghostless data"}`. |
+
+A stale `base_version` returns `409` with the current server copy. The UI shows both versions and lets
+the user keep their edit or use the latest one; nothing is silently overwritten.
+
+## Inbox behaviour and limits
+
+- Background checks are **off for new accounts**. Users turn them on with an explicit choice in onboarding, when saving a scout, from the inbox or scouts banner, or in Profile & data. Accounts created before this default keep their stored choice. While checks are off (or a scout is paused) a saved scout is not checked at all: no baseline is recorded, the UI labels it "Checks off" or "Paused" and says how to turn checks on, and manual checks return `409` with that guidance.
+
+- A scout's first check records a **baseline** of current matches without notifying. Later checks add only listings not seen before (deduplicated per account).
+- Only listings from **source-verified** boards are added. Listings from boards whose last check failed or is unknown are skipped and not marked as seen, so they are reconsidered once the source recovers. Status shows `partial` when this happens.
+- If the live index is empty or refreshing, checks wait and retry without advancing state. A failed check records an error and keeps the previous seen state.
+- Each run adds at most 25 new items per scout; any remainder is added on the next run.
+- Pausing a scout or pausing background checks in the profile stops checks without deleting anything. Matching runs outside the database transaction; results are written only if, under the account lock, the scout still has the matched version and neither it nor the inbox was paused or deleted meanwhile. An in-flight check therefore cannot repopulate a baseline that was just reset by an edit. Manual checks of a paused scout return `409`. A failed background check is marked `error` only under the same guard, so a paused or edited scout never shows a stale failure; if recording the failure itself fails, a warning naming only the exception type is logged and the scout is retried next run.
+- Metric actions (including marking inbox items read and manual checks) take the same account lock before reading the metrics opt-in, so a concurrent opt-out cannot leave an activity day behind.
+- "Seen" markers for listings still in the live index are refreshed and never expire, so long-running listings are not announced again as new. Markers for listings absent from the index expire after 120 days.
+- Criteria are stored in the compact `a,b` form, the same 160-character limit that RSS links use.
+- Limits: 10 scouts, 500 tracked roles, 2,000-character notes, 500 kept read inbox items, 10 feedback messages per day (1,000 characters).
+- The check runs inside the web process every `SAAS_INBOX_CHECK_MINUTES`. With several replicas each runs the loop; per-account inserts are idempotent, but a single replica (or one dedicated worker) is recommended.
+
+## Metrics and feedback
+
+Metrics are **opt-in** (profile setting, off by default). For opted-in accounts Ghostless records
+only the UTC day an account performed a meaningful action (saving or checking a scout, tracking or
+updating a role, reviewing the inbox) and anonymous per-day action totals. No search terms, roles,
+notes, identity claims or IP addresses are recorded. Turning metrics off deletes that account's
+activity days. Anonymous action totals have no account reference and remain after deletion.
+
+Operators can read aggregates (distinct active and returning accounts, action totals) and recent
+feedback with:
+
+```bash
+SAAS_DATABASE_URL=postgresql://… ghostless accounts-report --days 28 --feedback 20
+```
+
+## Local testing
+
+Everything below runs on loopback with synthetic data, a disposable database and an isolated test
+OIDC provider (`tests/oidc_test_provider.py`). No real identities or external services are used.
+
+```bash
+pip install -e ".[dev,saas]" playwright && python -m playwright install chromium
+
+# Automated: protocol, isolation, persistence, concurrency, inbox, export/deletion (50+ tests)
+pytest tests/test_accounts.py
+# Automated browser journey: two customers, cross-device sync, conflict, logout, deletion
+pytest tests/test_accounts_browser.py
+# Storage and concurrent-device contract against a disposable Postgres database (cases are
+# reported as skipped unless this is set; CI runs them against a throwaway postgres:16 service)
+SAAS_TEST_POSTGRES_URL=postgresql://postgres@localhost:5432/ghostless_test pytest tests/test_accounts.py -k postgres -rs
+```
+
+Manual run (two terminals):
+
+```bash
+# Terminal 1: local test identity provider
+python tests/oidc_test_provider.py --port 9400 \
+  --client ghostless:dev-secret:http://localhost:8765/auth/callback
+
+# Terminal 2: Ghostless with accounts enabled (live index mode)
+SAAS_ENABLED=1 SAAS_OIDC_ISSUER=http://127.0.0.1:9400 \
+SAAS_OIDC_CLIENT_ID=ghostless SAAS_OIDC_CLIENT_SECRET=dev-secret \
+SAAS_PUBLIC_ORIGIN=http://localhost:8765 SAAS_DATABASE_URL=sqlite:///./state/accounts-dev.db \
+python -m jobos live --port 8765
+```
+
+Open `http://localhost:8765` (use `localhost`, not `127.0.0.1`, so the browser keeps the Secure
+cookie on loopback), choose **Sign in**, enter any test user ID, and use the same ID in another
+browser profile to verify sync. Use a different ID to verify a second customer sees nothing.
+The test provider does not keep its own sign-in session, so it asks for the user ID on each sign-in.
+
+Optionally, to use a dedicated local host name during development, register
+`http://ghostless.localhost:8765/auth/callback` with the provider instead, set
+`SAAS_PUBLIC_ORIGIN=http://ghostless.localhost:8765` and open that address. Browsers resolve
+`*.localhost` to loopback; keep the issuer on `127.0.0.1` or `localhost` because the server itself
+fetches it.
+
+## Known limitations
+
+- Postgres support uses `psycopg` 3 and the same migrations. The storage and concurrent-device contract was run against a disposable local Postgres 16 and is part of CI. No hosted deployment has been tested.
+- No provider-initiated (back-channel) logout: signing out of the identity provider does not end an existing Ghostless session until it expires or the user signs out here.
+- Inbox items reflect what Ghostless indexed, not the employer's publication date. Users should confirm availability with the employer.
+- No email or push notifications; the inbox is in-app only.

@@ -26,6 +26,14 @@ Issues = "https://github.com/hkedia08/ghostless/issues"
 
 [project.optional-dependencies]
 apply = ["playwright>=1.48"]
+# Optional accounts (OIDC sign-in, synced workspace). Disabled unless SAAS_ENABLED=1 and fully configured.
+saas = [
+    "authlib>=1.9",
+    # Authlib's preferred HTTP client; its plain-httpx fallback is deprecated.
+    "httpx2>=2.18",
+    "PyJWT[crypto]>=2.8",
+    "psycopg[binary]>=3.1",
+]
 dev = [
     "pytest>=8",
     "ruff>=0.6",
@@ -36,11 +44,14 @@ ghostless = "jobos.cli:main"
 ghostless-mcp = "jobos.mcp_server:main"
 jobos = "jobos.cli:main"
 
-[tool.setuptools.packages.find]
-include = ["jobos*"]
+[tool.setuptools]
+# The public ATS catalog lives in feeds/ in the repository; wheels ship it as jobos/_catalog/.
+packages = ["jobos", "jobos.saas", "jobos._catalog"]
+package-dir = { "jobos._catalog" = "feeds" }
 
 [tool.setuptools.package-data]
 jobos = ["ui/*.html", "profile.example.json"]
+"jobos._catalog" = ["public_index.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

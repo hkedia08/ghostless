@@ -1,0 +1,5 @@
+# Optional accounts support; see docs/accounts.md. Install with: pip install -r requirements.txt -r requirements-saas.txt
+authlib>=1.9
+httpx2>=2.18
+PyJWT[crypto]>=2.8
+psycopg[binary]>=3.1

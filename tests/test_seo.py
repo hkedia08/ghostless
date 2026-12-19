@@ -61,7 +61,7 @@ def test_robots_and_sitemap(client, monkeypatch, base):
     assert robots.status_code == 200
     assert robots.headers["content-type"] == "text/plain; charset=utf-8"
     assert robots.text == (
-        "User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /healthz\n"
+        "User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /auth/\nDisallow: /healthz\n"
         f"Sitemap: {canonical}/sitemap.xml\n"
     )
     before = datetime.now(UTC).date().isoformat()

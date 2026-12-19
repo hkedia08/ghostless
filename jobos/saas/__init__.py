@@ -1,0 +1,67 @@
+"""Optional Ghostless accounts (OpenID Connect sign-in, synced workspace and Scout inbox).
+
+Disabled unless ``SAAS_ENABLED=1`` with a complete, valid configuration; the guest app, CLI,
+RSS feeds and MCP server never depend on it. See ``docs/accounts.md``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+
+from fastapi import FastAPI, Request
+
+from . import config as saas_config
+from .routes import NO_STORE, RUNTIME, router
+
+logger = logging.getLogger(__name__)
+
+_PRIVATE_PREFIXES = ("/auth/", "/api/account", "/api/me/")
+
+
+def init_runtime() -> None:
+    """(Re)load configuration and open the account database. Never raises."""
+    RUNTIME.config = RUNTIME.db = RUNTIME.provider = None
+    cfg, problems = saas_config.load()
+    RUNTIME.problems = problems
+    if problems:
+        logger.warning("Accounts disabled: %s", "; ".join(problems))
+    if cfg is None:
+        return
+    try:
+        from .oidc import Provider
+        from .storage import Database
+
+        db = Database(cfg.database_url)
+        version = db.migrate()
+    except ImportError as exc:
+        RUNTIME.problems = ["account dependencies are not installed (pip install 'ghostless[saas]')"]
+        logger.warning("Accounts disabled: %s (%s)", RUNTIME.problems[0], exc.name)
+        return
+    except Exception as exc:
+        RUNTIME.problems = ["account database is unavailable"]
+        logger.error("Accounts disabled: account database is unavailable (%s)", type(exc).__name__)
+        return
+    RUNTIME.config, RUNTIME.db, RUNTIME.provider = cfg, db, Provider(cfg)
+    logger.info("Accounts enabled (%s database, schema v%s)", db.kind, version)
+
+
+def start_background(index_state: dict) -> asyncio.Task | None:
+    if not RUNTIME.ready:
+        return None
+    from .inbox import inbox_loop
+
+    return asyncio.create_task(inbox_loop(RUNTIME.db, index_state))
+
+
+def install(app: FastAPI) -> None:
+    app.include_router(router)
+
+    @app.middleware("http")
+    async def _private_no_store(request: Request, call_next):
+        response = await call_next(request)
+        if request.url.path.startswith(_PRIVATE_PREFIXES):
+            for key, value in NO_STORE.items():
+                response.headers[key] = value
+            response.headers.setdefault("Vary", "Cookie")
+        return response
