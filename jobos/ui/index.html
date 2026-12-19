@@ -645,10 +645,10 @@
     .brand-title { font-size: 18px; }
     .nav-right { gap: 2px; }
     .tool-menu { position: fixed; top: 56px; right: 16px; }
-    .container { padding: 24px 16px 40px; }
-    .hero-strip { margin-bottom: 20px; }
+    .container { padding: 16px 16px 40px; }
+    .hero-strip { margin-bottom: 16px; }
     .eyebrow { font-size: 10px; margin-bottom: 7px; }
-    .hero-title { font-size: 28px; max-width: 320px; }
+    .hero-title { font-size: clamp(24px, 6.7vw, 28px); }
     .hero-sub { font-size: 13px; margin-top: 8px; line-height: 1.5; }
     .index-context { font-size: 11px; margin-top: 10px; }
     .search-input { padding-left: 34px; padding-right: 8px; font-size: 14px; }
@@ -656,7 +656,7 @@
     .search-form .pill-btn { min-width: 64px; padding: 10px; font-size: 12px; }
     .search-box .ico { left: 10px; }
     .kbd { display: none; }
-    .filter-shell { display: flex; gap: 8px; margin-bottom: 16px; }
+    .filter-shell { display: flex; gap: 8px; margin-bottom: 8px; }
     .filter-content { padding: 14px; }
     .search-toolbar { flex-wrap: wrap; gap: 4px; }
     .filter-disclosure { flex-basis: auto; }
@@ -664,10 +664,13 @@
     .active-criteria { font-size: 11px; }
     .sub-meta { font-size: 12px; gap: 4px; }
     .sub-meta .privacy-note { display: none; }
-    .job-card { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 16px; }
+    .job-card { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 16px 12px; }
     .company-avatar { flex-basis: 34px; width: 34px; height: 34px; border-radius: 9px; font-size: 11px; }
     .role-btn { font-size: 16px; line-height: 1.45; }
-    .job-card .card-top { gap: 10px; }
+    .job-card .card-top { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 10px; align-items: center; }
+    .job-card .job-info { display: contents; }
+    .job-card .job-info > :not(.company-heading) { grid-column: 1 / -1; }
+    .job-signals .t-sal { padding-inline: 0; }
     .job-card > .card-actions { grid-column: 1; grid-row: auto; margin: 0; width: 100%; align-self: auto; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; }
     .job-card .apply-link { width: 100%; min-width: 0; }
     .job-card .card-foot { grid-column: 1; grid-row: auto; flex-direction: row; align-items: center; gap: 4px; }
@@ -1586,6 +1589,7 @@ function updateFilterSummary() {
 }
 
 function changeSearchFilter(key, value) {
+  clearTimeout(debounceTimer);
   S[key] = value;
   S.page = 1;
   renderDock();

@@ -100,6 +100,25 @@ def no_horizontal_overflow(page):
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
 
 
+def test_mobile_apply_stays_above_fold_with_accounts(live):
+    browser, origin = live
+    page, errors = new_page(browser, origin, width=390, height=844)
+    page.emulate_media(reduced_motion="reduce")
+
+    def check_openings():
+        expect(page.locator("#resultMeta")).to_contain_text("matching roles")
+        no_horizontal_overflow(page)
+        apply = page.locator("#main .apply-link").first.bounding_box()
+        assert apply["y"] + apply["height"] <= 760
+
+    check_openings()
+    sign_in(page, "mobile-openings")
+    onboard(page, "Mobile user")
+    page.locator('[data-view="jobs"]').click()
+    check_openings()
+    assert not errors, errors
+
+
 @pytest.mark.parametrize("width", [390, 1366])
 def test_trust_pages_theme_guest_and_signed_in_workspace(live, width, monkeypatch):
     browser, origin = live

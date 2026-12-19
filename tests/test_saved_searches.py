@@ -837,34 +837,47 @@ def test_tracker_tabs_merge_fields_and_reject_stale_status_note_and_undo(browser
     expect(first.locator(".scout-proof")).to_have_count(2)
     one, two = first.locator(".job-card").evaluate_all("cards => cards.map(c => c.dataset.job)")
     open_app(second)
+    # Apply the filter before the pending keyword debounce can fire, even on a slow runner.
+    second.clock.install()
+    second.clock.pause_at(second.evaluate("Date.now() + 1000"))
     second.get_by_role("textbox", name="Search openings").fill("engineer hyderabad")
     second.locator("#filtersPanel > summary").click()
     second.get_by_role("button", name="All Ages").click()
     second.locator("#filtersPanel > summary").click()
+    expect(second.locator("#resultMeta")).to_have_text("2 matching roles")
     for tab in (first, second):
         tab.locator(f'[data-job="{one}"]').get_by_role("button", name="Date evidence").click()
     first.locator("#jobNotes").fill("First tab note")
     expect(first.locator("#jobNotesStatus")).to_have_text("Note saved.")
+    expect(second.locator("#cnt-tracker")).to_have_text("1")
     second.locator("#jobNotes").fill("Stale draft")
     expect(second.locator("#jobNotesStatus")).to_contain_text("draft was not saved")
     for tab in (first, second):
         tab.keyboard.press("Escape")
+    second.clock.fast_forward(1000)
+    second.clock.resume()
 
     def hide(tab, job_id):
         card = tab.locator(f'[data-job="{job_id}"]')
         card.locator("summary").click()
         card.get_by_text("Hide role").click()
 
-    # Synthetic and touch clicks need not move focus. The card still shows the old status.
+    # The first note implicitly saved the role. Storage synced, but this card still shows NEW.
+    second_save = second.locator(f'[data-job="{one}"] [data-action=save]')
+    expect(second_save).to_have_attribute("aria-pressed", "false")
     second.locator(f'[data-job="{one}"] [title="Hide role"]').evaluate("button => button.click()")
     expect(second.locator("#toast")).to_contain_text("status changed in another tab")
+    expect(second_save).to_have_attribute("aria-pressed", "true")
     hide(second, one)
     expect(second.locator(f'[data-job="{one}"]')).to_have_count(0)
+    second_save = second.locator(f'[data-job="{two}"] [data-action=save]')
+    expect(second_save).to_have_attribute("aria-pressed", "false")
     save = first.locator(f'[data-job="{two}"] [data-action=save]')
     save.click()
     expect(save).to_have_attribute("aria-pressed", "true")
     hide(second, two)
     expect(second.locator("#toast")).to_contain_text("status changed in another tab")
+    expect(second_save).to_have_attribute("aria-pressed", "true")
     hide(second, two)
     expect(second.locator(f'[data-job="{two}"]')).to_have_count(0)
     first.get_by_text("Undo last tracker change").click()
@@ -1400,6 +1413,7 @@ def test_tracker_storage_failure_preserves_previous_status_and_notes(browser_app
     page.locator("#main").get_by_role("button", name="Save", exact=True).click()
     page.get_by_role("button", name="Date evidence").click()
     page.locator(".notes-area").fill("Synthetic interview note")
+    playwright.expect(page.locator("#jobNotesStatus")).to_have_text("Note saved.")
     previous = page.evaluate(f"localStorage.getItem('{TRACKER_KEY}')")
     page.get_by_role("button", name="Close drawer").click()
     page.evaluate("""() => {
