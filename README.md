@@ -1,15 +1,20 @@
-# Ghostless v3 — Job dates. Less guesswork.
+# Ghostless v3 — Job search without a login, with an optional synced Workspace
 
 [![Live App](https://img.shields.io/badge/live%20index-200%2B%20ATS%20boards-0a84ff.svg)](https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io)
+[![Optional OIDC accounts](https://img.shields.io/badge/OIDC-optional%20accounts-215bd7.svg)](docs/accounts.md)
+[![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-336791.svg)](docs/accounts.md#configuration)
+[![HSTS and CSP](https://img.shields.io/badge/security-HSTS%20%2B%20CSP-23734b.svg)](docs/accounts.md#custom-domain-and-branded-entra-external-id)
 [![PyPI](https://img.shields.io/badge/PyPI-3.1.0-0a84ff.svg)](https://pypi.org/project/ghostless/)
 [![Watch 54s Launch Demo](https://img.shields.io/badge/YouTube-54s%20Launch%20Demo-ff0000.svg)](https://youtu.be/4lV5uaWrlj0)
 [![License: MIT](https://img.shields.io/badge/license-MIT-30d158.svg)](LICENSE)
 
-> **Search company listings and inspect the date evidence before applying.**
-> Ghostless indexes a catalog of **200+ Greenhouse, Ashby, Lever & SmartRecruiters career APIs**, shows **Ghost X-Ray** age and update heuristics, offers optional **browser-local resume keyword matching**, and serves filtered **RSS feeds** + an **MCP server**. Coverage and availability depend on successful crawls. Date signals cannot guarantee active hiring or prove a ghost job.
+**[Search live openings](https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io)** · [Pricing](https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/pricing) · [Privacy](https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/privacy) · [Terms](https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/terms)
 
-**Try Live Now (zero login, zero install, zero PII):**
-[ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io](https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io) · **[Watch 54s Launch Demo (YouTube) →](https://youtu.be/4lV5uaWrlj0)**
+**Search as a guest.** No sign-in, install or résumé required. Ghostless indexes 200+ employer boards across Greenhouse, Ashby, Lever and SmartRecruiters. Check listing dates with Ghost X-Ray, match résumé keywords locally and track roles in your browser. Coverage depends on successful refreshes. Date signals are heuristics, not proof of active hiring or a ghost job. **Direct Apply** opens the employer’s listing; Ghostless never submits applications.
+
+**Sync across devices.** When [OIDC customer accounts](docs/accounts.md) are enabled, save Scouts and track roles and notes in your Workspace. If two devices edit the same role, you choose which version to keep. Opt in to background checks for new matches in your inbox, and separately to transactional email digests via Azure Communication Services (ACS), Resend or SMTP.
+
+**Run Ghostless as a standalone service.** Hosted accounts use a dedicated PostgreSQL 16 database. Ghostless serves a Content Security Policy (CSP) and sends HSTS over HTTPS. [Free and Pro tiers](docs/accounts.md#plans-and-billing) support Stripe, Razorpay or Paddle. **Billing is off unless configured.** Filtered RSS feeds and the MCP server work without an account.
 
 ![Ghostless — Direct Company ATS Job Search](docs/assets/ghostless-ui.png)
 
