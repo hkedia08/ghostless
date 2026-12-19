@@ -73,12 +73,51 @@ def test_robots_and_sitemap(client, monkeypatch, base):
     assert root.tag == f"{{{NS['s']}}}urlset"
     urls = root.findall("s:url", NS)
     assert [url.findtext("s:loc", namespaces=NS) for url in urls] == [
-        canonical + "/", canonical + "/ghost-index",
+        canonical + "/", canonical + "/ghost-index", canonical + "/pricing", canonical + "/privacy", canonical + "/terms",
     ]
-    assert [url.findtext("s:priority", namespaces=NS) for url in urls] == ["1.0", "0.8"]
+    assert [url.findtext("s:priority", namespaces=NS) for url in urls] == ["1.0", "0.8", "0.7", "0.4", "0.4"]
     for url in urls:
         assert url.findtext("s:changefreq", namespaces=NS) == "daily"
         assert url.findtext("s:lastmod", namespaces=NS) in {before, after}
+
+
+@pytest.mark.parametrize("source", ["plain", "direct", "forwarded", "SAAS_PUBLIC_ORIGIN", "PUBLIC_BASE_URL"])
+def test_transport_and_content_policy(client, monkeypatch, source):
+    monkeypatch.delenv("SAAS_PUBLIC_ORIGIN", raising=False)
+    if source.isupper():
+        monkeypatch.setenv(source, "https://jobs.example.test")
+    headers = {"X-Forwarded-Proto": "https"} if source == "forwarded" else {}
+    response = client.get("https://testserver/" if source == "direct" else "/", headers=headers)
+    assert response.headers["x-frame-options"] == "DENY"
+    assert response.headers["content-security-policy"] == (
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    )
+    assert response.headers.get("strict-transport-security") == (
+        None if source == "plain" else "max-age=31536000; includeSubDomains"
+    )
+
+
+def test_trust_pages_are_public_and_use_safe_contact_and_canonical_urls(client, monkeypatch):
+    monkeypatch.setattr("jobos.saas.RUNTIME.db", None)
+    monkeypatch.setenv("SAAS_SUPPORT_EMAIL", "help@example.com")
+    home = client.get("/").text
+    for path, phrases in {
+        "/pricing": ["3 saved Scouts", "50 tracked roles", "25 saved Scouts", "500 tracked roles", "₹", "US$",
+                     "Priority JSON export", "14 days", "Pro billing coming soon"],
+        "/privacy": ["résumé", "OpenID Connect", "PostgreSQL", "metrics", "deletion"],
+        "/terms": ["guarantee employment", "automatic job applications", "Cancel renewal", "14 days"],
+    }.items():
+        assert f'href="{path}"' in home.split("<footer")[1]
+        res = client.get(path)
+        assert res.status_code == 200 and res.headers["content-type"].startswith("text/html")
+        assert f'href="{DEFAULT_BASE}{path}"' in res.text
+        assert "mailto:help@example.com" in res.text
+        assert all(phrase in res.text for phrase in phrases)
+        assert "{{" not in res.text
+        assert "Upgrade to Pro" not in res.text
+    monkeypatch.setenv("SAAS_SUPPORT_EMAIL", 'a"><script>bad()</script>@test.example')
+    assert "mailto:harshkedia600@gmail.com" in client.get("/privacy").text
 
 
 @pytest.mark.parametrize("base", [None, "https://jobs.example.test///"])

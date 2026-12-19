@@ -15,6 +15,7 @@ from datetime import timedelta
 from typing import Any
 
 from .. import scout
+from . import billing, email
 from .config import PRODUCT
 from .storage import Database, Tx, iso, iso_now, now
 
@@ -24,8 +25,8 @@ SESSION_TOUCH = timedelta(minutes=5)
 LOGIN_STATE_TTL = timedelta(minutes=10)
 MAX_PENDING_LOGINS = 5000
 
-MAX_SCOUTS = 10
-MAX_TRACKED = 500
+MAX_SCOUTS = billing.DEFAULT_LIMITS["scouts"]
+MAX_TRACKED = billing.DEFAULT_LIMITS["tracked"]
 MAX_INBOX = 500
 MAX_NOTE = 2000
 MAX_NAME = 60
@@ -236,13 +237,14 @@ def list_feedback(db: Database, limit: int = 50) -> list[dict[str, Any]]:
 
 def _profile(tx: Tx, account_id: str) -> dict[str, Any]:
     row = tx.one(
-        "SELECT display_name, onboarded, metrics_opt_in, inbox_enabled, version, updated_at FROM profiles"
+        "SELECT display_name, onboarded, metrics_opt_in, inbox_enabled, notification_email,"
+        " email_alerts_enabled, version, updated_at FROM profiles"
         " WHERE account_id = ?",
         (account_id,),
     )
     if not row:
         raise NotFound("profile")
-    for key in ("onboarded", "metrics_opt_in", "inbox_enabled"):
+    for key in ("onboarded", "metrics_opt_in", "inbox_enabled", "email_alerts_enabled"):
         row[key] = bool(row[key])
     return row
 
@@ -250,20 +252,28 @@ def _profile(tx: Tx, account_id: str) -> dict[str, Any]:
 def account_summary(db: Database, account_id: str) -> dict[str, Any]:
     with db.tx() as tx:
         profile = _profile(tx, account_id)
+        plan = billing.entitlements(db, tx, account_id)
         counts = tx.one(
             "SELECT (SELECT COUNT(*) FROM scouts WHERE account_id = ?) AS scouts,"
             " (SELECT COUNT(*) FROM tracked_roles WHERE account_id = ?) AS tracked,"
             " (SELECT COUNT(*) FROM inbox_items WHERE account_id = ? AND read_at IS NULL) AS unread",
             (account_id, account_id, account_id),
         )
-    return {"profile": profile, "counts": {k: int(v) for k, v in counts.items()}}
+    return {"profile": profile, "counts": {k: int(v) for k, v in counts.items()},
+            "billing": plan, "limits": plan["limits"], "email_available": db.email is not None,
+            "email_allowed": db.email is not None and (not db.billing.requested or plan["plan"] == "pro")}
 
 
 def update_profile(db: Database, account_id: str, base_version: int, changes: dict[str, Any]) -> dict[str, Any]:
     clean: dict[str, Any] = {}
     if "display_name" in changes:
         clean["display_name"] = _clean_text(changes["display_name"], MAX_NAME, field="Display name")
-    for key in ("onboarded", "metrics_opt_in", "inbox_enabled"):
+    if "notification_email" in changes:
+        address = _clean_text(changes["notification_email"], 254, field="Notification email")
+        if address and not email.valid_address(address):
+            raise Invalid("Enter a valid notification email address.")
+        clean["notification_email"] = address
+    for key in ("onboarded", "metrics_opt_in", "inbox_enabled", "email_alerts_enabled"):
         if key in changes:
             if not isinstance(changes[key], bool):
                 raise Invalid(f"{key} must be true or false")
@@ -274,6 +284,13 @@ def update_profile(db: Database, account_id: str, base_version: int, changes: di
         current = _profile(tx, account_id)
         if current["version"] != base_version:
             raise Conflict(current)
+        if "notification_email" in clean and clean["notification_email"] != current["notification_email"]:
+            clean.setdefault("email_alerts_enabled", 0)
+        if clean.get("email_alerts_enabled"):
+            if not clean.get("notification_email", current["notification_email"]):
+                raise Invalid("Enter a notification email to turn on Scout digests.")
+            if not email.allowed(db, tx, account_id):
+                raise Invalid("Email digests are not available on this plan or deployment.")
         if clean:
             assignments = ", ".join(f"{key} = ?" for key in clean)
             changed = tx.run(
@@ -343,7 +360,7 @@ def _duplicate_scout(tx: Tx, account_id: str, criteria: tuple[str, str, str, str
 
 def list_scouts(db: Database, account_id: str) -> list[dict[str, Any]]:
     with db.tx() as tx:
-        rows = tx.all(f"SELECT {SCOUT_COLUMNS} FROM scouts WHERE account_id = ? ORDER BY created_at", (account_id,))
+        rows = tx.all(f"SELECT {SCOUT_COLUMNS} FROM scouts WHERE account_id = ? ORDER BY created_at, id", (account_id,))
     return [_scout_out(r) for r in rows]
 
 
@@ -362,8 +379,9 @@ def create_scout(db: Database, account_id: str, body: dict[str, Any]) -> dict[st
         if not tx.lock_account(account_id):
             raise NotFound("account")
         count = tx.one("SELECT COUNT(*) AS n FROM scouts WHERE account_id = ?", (account_id,))
-        if int(count["n"]) >= MAX_SCOUTS:
-            raise Limited(f"You can save up to {MAX_SCOUTS} scouts. Delete one first.")
+        limit = billing.entitlements(db, tx, account_id)["limits"]["scouts"]
+        if int(count["n"]) >= limit:
+            raise Limited(f"You can save up to {limit} scouts. Delete one first.")
         if _duplicate_scout(tx, account_id, (required, preferred, excluded, freshness)):
             raise Invalid("You already saved a scout with these exact criteria.")
         tx.run(
@@ -457,8 +475,9 @@ def put_tracked(
             if listing is None:
                 raise NotFound("This role is not in the current index, so it cannot be tracked.")
             count = tx.one("SELECT COUNT(*) AS n FROM tracked_roles WHERE account_id = ?", (account_id,))
-            if int(count["n"]) >= MAX_TRACKED:
-                raise Limited(f"You can track up to {MAX_TRACKED} roles. Remove closed roles first.")
+            limit = billing.entitlements(db, tx, account_id)["limits"]["tracked"]
+            if int(count["n"]) >= limit:
+                raise Limited(f"You can track up to {limit} roles. Remove closed roles first.")
             tx.run(
                 "INSERT INTO tracked_roles (account_id, job_hash, company_name, title, location, url, status, note,"
                 " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -584,6 +603,13 @@ def export_account(db: Database, account_id: str) -> dict[str, Any]:
     with db.tx() as tx:
         account = tx.one("SELECT created_at, last_login_at FROM accounts WHERE id = ?", (account_id,))
         profile = _profile(tx, account_id)
+        plan = billing.entitlements(db, tx, account_id)
+        subscription = tx.one(
+            "SELECT provider, status, current_period_end, cancel_at_period_end FROM subscriptions WHERE account_id = ?",
+            (account_id,),
+        )
+        if subscription:
+            subscription["cancel_at_period_end"] = bool(subscription["cancel_at_period_end"])
         scouts = [_scout_out(r) for r in tx.all(
             f"SELECT {SCOUT_COLUMNS} FROM scouts WHERE account_id = ? ORDER BY created_at", (account_id,))]
         tracked = tx.all(
@@ -599,6 +625,8 @@ def export_account(db: Database, account_id: str) -> dict[str, Any]:
         "product": PRODUCT,
         "exported_at": iso_now(),
         "account": account,
+        "subscription": subscription,
+        "billing": plan,
         "profile": profile,
         "scouts": scouts,
         "tracked_roles": tracked,
@@ -612,7 +640,7 @@ def delete_account(db: Database, account_id: str) -> None:
     """Remove the account and all Ghostless data for it (sessions included) in one transaction."""
     with db.tx() as tx:
         tx.lock_account(account_id)
-        for table in ("sessions", "inbox_items", "tracked_roles", "activity_days", "feedback", "profiles"):
+        for table in ("sessions", "inbox_items", "tracked_roles", "activity_days", "feedback", "subscriptions", "profiles"):
             tx.run(f"DELETE FROM {table} WHERE account_id = ?", (account_id,))
         tx.run("DELETE FROM scout_seen WHERE scout_id IN (SELECT id FROM scouts WHERE account_id = ?)", (account_id,))
         tx.run("DELETE FROM scouts WHERE account_id = ?", (account_id,))

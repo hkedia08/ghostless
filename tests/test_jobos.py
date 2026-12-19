@@ -185,7 +185,7 @@ def test_demo_api_filters_status_csv_and_security_headers(demo_client: TestClien
     assert r_health.json()["ok"] is True
     assert r_health.json()["companies"] == 10
     assert r_health.headers["x-content-type-options"] == "nosniff"
-    assert r_health.headers["x-frame-options"] == "SAMEORIGIN"
+    assert r_health.headers["x-frame-options"] == "DENY"
 
     r_stats = demo_client.get("/api/stats")
     assert r_stats.status_code == 200

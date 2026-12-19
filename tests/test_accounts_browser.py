@@ -20,7 +20,7 @@ pytest.importorskip("authlib")
 
 import uvicorn  # noqa: E402
 
-from jobos.saas import inbox  # noqa: E402
+from jobos.saas import billing, email, inbox  # noqa: E402
 from jobos.saas.routes import RUNTIME  # noqa: E402
 from jobos.server import app  # noqa: E402
 from oidc_test_provider import RunningProvider, free_port  # noqa: E402
@@ -67,6 +67,11 @@ def new_page(browser, origin, *, width=1280, height=900):
     page = context.new_page()
     errors: list[str] = []
     page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("console", lambda msg: errors.append(msg.text) if re.search(
+        r"content.security.policy|violates.*directive|refused to (load|connect|execute|apply)", msg.text, re.I
+    ) else None)
+    page.add_init_script("""document.addEventListener('securitypolicyviolation', e =>
+        console.error('Content Security Policy: ' + e.violatedDirective))""")
     page.goto(origin + "/")
     expect(page.locator("#accountBtn")).to_be_visible()
     return page, errors
@@ -93,6 +98,67 @@ def onboard(page, name: str):
 
 def no_horizontal_overflow(page):
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+
+
+@pytest.mark.parametrize("width", [390, 1366])
+def test_trust_pages_theme_guest_and_signed_in_workspace(live, width, monkeypatch):
+    browser, origin = live
+    page, errors = new_page(browser, origin, width=width)
+    theme = page.locator("html").get_attribute("data-theme")
+    page.locator("#themeBtn").click()
+    changed = "dark" if theme == "light" else "light"
+    expect(page.locator("html")).to_have_attribute("data-theme", changed)
+    for path in ("pricing", "privacy", "terms"):
+        page.locator(f'footer a[href="/{path}"]').click()
+        expect(page.locator("h1")).to_be_visible()
+        expect(page.locator("html")).to_have_attribute("data-theme", changed)
+        no_horizontal_overflow(page)
+        if path == "pricing":
+            expect(page.locator("#notice")).to_contain_text("Pro billing coming soon")
+            expect(page.locator("#actions button")).to_have_count(0)
+        page.locator("#themeBtn").click()
+        expect(page.locator("html")).to_have_attribute("data-theme", theme)
+        no_horizontal_overflow(page)
+        page.locator("#themeBtn").click()
+    page.get_by_label("Ghostless home").click()
+    monkeypatch.setattr(RUNTIME.db, "email", email.Config("resend", "from@example.com", key="re_example"))
+    sent = []
+    monkeypatch.setattr(email, "send", lambda cfg, to, subject, body: sent.append(to))
+    sign_in(page, "plan-ui")
+    onboard(page, "Sam")
+    page.locator("#accountBtn").click()
+    expect(page.get_by_role("heading", name="Free plan")).to_be_visible()
+    page.get_by_label("Notification email").fill("sam@example.com")
+    expect(page.get_by_label("Email me a digest")).not_to_be_checked()
+    page.get_by_label("Email me a digest").check()
+    page.get_by_role("button", name="Save preferences").click()
+    expect(page.locator("[data-wsform=profile]")).to_contain_text("Preferences saved")
+    page.get_by_role("button", name="Send test email").click()
+    expect(page.locator("[data-wsform=profile]")).to_contain_text("accepted for delivery")
+    assert sent == ["sam@example.com"]
+    no_horizontal_overflow(page)
+    monkeypatch.setattr(RUNTIME.db, "billing", billing.Config(True, "stripe", "sk_test_demo", "whsec_demo", "price_demo"))
+    page.goto(origin + "/pricing")
+    expect(page.get_by_role("button", name="Upgrade to Pro")).to_be_visible()
+    no_horizontal_overflow(page)
+    page.route("https://checkout.example.test/**", lambda route: route.fulfill(body="Provider checkout"))
+    monkeypatch.setattr(billing, "_start", lambda *args: ("https://checkout.example.test/pay", None))
+    page.get_by_role("button", name="Upgrade to Pro").click()
+    expect(page).to_have_url("https://checkout.example.test/pay")
+    with RUNTIME.db.tx() as tx:
+        tx.run("UPDATE subscriptions SET status = 'active', subscription_id = 'sub_demo', customer_id = 'cus_demo',"
+               " checkout_expires_at = NULL, current_period_end = '2099-01-01T00:00:00Z', last_event_at = '2025-01-01T00:00:00Z'")
+    page.goto(origin + "/pricing")
+    expect(page.get_by_role("button", name="Manage billing")).to_be_visible()
+    page.goto(origin + "/?workspace=profile")
+    expect(page.get_by_role("heading", name="Pro plan")).to_be_visible()
+    expect(page.get_by_label("Notification email")).to_have_value("sam@example.com")
+    no_horizontal_overflow(page)
+    monkeypatch.setattr(billing, "_post", lambda *args: {"id": "sub_demo", "cancel_at_period_end": True})
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.get_by_role("button", name="Cancel renewal").click()
+    expect(page.locator("#main")).to_contain_text("Renewal canceled")
+    assert not errors, errors
 
 
 def test_account_journey_two_customers_sync_conflict_logout_and_delete(live):

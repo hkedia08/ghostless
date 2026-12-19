@@ -128,6 +128,34 @@ MIGRATIONS: list[list[str]] = [
             created_at TEXT NOT NULL
         )""",
     ],
+    [
+        "ALTER TABLE profiles ADD COLUMN notification_email TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE profiles ADD COLUMN email_alerts_enabled INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE profiles ADD COLUMN email_test_at TEXT",
+        """CREATE TABLE subscriptions (
+            account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+            provider TEXT NOT NULL,
+            price_id TEXT NOT NULL,
+            checkout_ref TEXT NOT NULL UNIQUE,
+            checkout_url TEXT,
+            checkout_expires_at TEXT,
+            subscription_id TEXT,
+            customer_id TEXT,
+            status TEXT NOT NULL DEFAULT 'pending',
+            current_period_end TEXT,
+            cancel_at_period_end INTEGER NOT NULL DEFAULT 0,
+            last_event_at TEXT,
+            UNIQUE (provider, subscription_id)
+        )""",
+        """CREATE TABLE billing_events (
+            provider TEXT NOT NULL,
+            event_id TEXT NOT NULL,
+            payload_hash TEXT NOT NULL,
+            received_at TEXT NOT NULL,
+            PRIMARY KEY (provider, event_id),
+            UNIQUE (provider, payload_hash)
+        )""",
+    ],
 ]
 
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -183,6 +211,10 @@ class Tx:
 
 class Database:
     def __init__(self, url: str):
+        from . import billing, email
+
+        self.billing = billing.load()
+        self.email = email.load()
         lowered = url.lower()
         self.postgres = lowered.startswith(("postgresql://", "postgres://"))
         self._url = url

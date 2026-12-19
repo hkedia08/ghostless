@@ -49,6 +49,7 @@ def browser_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request):
         requests = []
         page = context.new_page()
         page.on("pageerror", lambda error: errors.append(str(error)))
+        page.on("console", lambda msg: errors.append(msg.text) if "content security policy" in msg.text.lower() else None)
 
         def serve(route):
             url = urlsplit(route.request.url)
@@ -300,8 +301,9 @@ def test_planner_discards_late_output(browser_app, action):
         };
     }""")
     start.click()
-    page.wait_for_function("!!ai.finish")
     expect = playwright.expect
+    expect(page.locator("#cancelPlan")).to_be_visible()
+    assert page.evaluate("!!ai.finish")
     if action == "cancel":
         page.get_by_role("button", name="Cancel planning").click()
         expect(page.locator("#planStatus")).to_contain_text("cancelled")
@@ -331,7 +333,8 @@ def test_ai_setup_is_opt_in_and_never_prompts(browser_app):
     assert page.evaluate("ai.created") == 0
     page.evaluate("ai.setupWait = true")
     setup.click()
-    page.wait_for_function("!!ai.monitor")
+    expect(page.locator("#planStatus")).to_contain_text("Setting up on-device AI")
+    assert page.evaluate("!!ai.monitor")
     assert page.evaluate("ai.createOptions.expectedInputs[0].languages[0] === 'en'")
     assert page.evaluate("JSON.stringify(ai.availabilityOptions) === JSON.stringify({expectedInputs: ai.createOptions.expectedInputs, expectedOutputs: ai.createOptions.expectedOutputs})")
     page.evaluate("ai.monitor.dispatchEvent(Object.assign(new Event('downloadprogress'), {loaded: 0.42}))")
@@ -367,7 +370,8 @@ def test_ai_setup_interruptions_leave_manual_path(browser_app, outcome):
     expect(page.locator("#planStatus")).to_contain_text("already downloading")
     page.evaluate("ai.setupWait = true")
     page.get_by_role("button", name="Set up on-device AI").click()
-    page.wait_for_function("!!ai.monitor")
+    expect(page.locator("#planStatus")).to_contain_text("Setting up on-device AI")
+    assert page.evaluate("!!ai.monitor")
     if outcome == "cancel":
         page.get_by_role("button", name="Cancel setup").click()
         expect(page.locator("#planStatus")).to_contain_text("Setup cancelled")
@@ -470,10 +474,10 @@ def test_server_ai_not_configured_shows_manual_only(browser_app, status):
     if status == "failed":
         page.route("**/api/scout/plan/status", lambda route: route.fulfill(status=500, body="boom"))
     open_app(page)
-    page.get_by_role("button", name="Career scout").click()
+    with page.expect_response("**/api/scout/plan/status") as response:
+        page.get_by_role("button", name="Career scout").click()
+    response.value.finished()
     expect = playwright.expect
-    page.wait_for_function("performance.getEntriesByType('resource').some(e => e.name.endsWith('/api/scout/plan/status'))")
-    page.wait_for_timeout(100)
     expect(page.locator("#serverAi")).to_be_hidden()
     expect(page.locator("#serverAiNote")).to_have_text("")
     expect(page.get_by_role("button", name="Suggest with server AI")).to_be_hidden()
@@ -557,8 +561,8 @@ def test_server_ai_late_reply_is_discarded(browser_app, action):
     goal = page.get_by_label("What are you looking for?")
     goal.fill("engineer in Hyderabad")
     page.get_by_role("button", name="Suggest with server AI").click()
-    page.wait_for_function("document.getElementById('cancelPlan').hidden === false")
     expect = playwright.expect
+    expect(page.locator("#cancelPlan")).to_be_visible()
     if action == "cancel":
         page.get_by_role("button", name="Cancel planning").click()
         expect(page.locator("#planStatus")).to_contain_text("cancelled")
@@ -585,7 +589,7 @@ def test_scout_rss_link_uses_checked_criteria(browser_app):
     expect(page.locator(".scout-proof").first).to_be_visible()
     page.evaluate("() => { navigator.clipboard.writeText = async value => { window.copied = value; }; }")
     page.get_by_role("button", name="Copy RSS link for these criteria").click()
-    page.wait_for_function("!!window.copied")
+    expect(page.locator("#toast")).to_have_text("Scout RSS link copied")
     link = page.evaluate("window.copied")
     assert link.startswith(page.evaluate("location.origin") + "/api/scout/feed.xml?")
     assert "required=engineer%2Chyderabad" in link and "excluded=databricks" in link
@@ -614,7 +618,7 @@ def test_scout_rss_link_fits_server_limit_for_longest_accepted_goal(browser_app)
     expect(page.locator(".scout-proof").first).to_be_visible()
     page.evaluate("() => { navigator.clipboard.writeText = async value => { window.copied = value; }; }")
     page.get_by_role("button", name="Copy RSS link for these criteria").click()
-    page.wait_for_function("!!window.copied")
+    expect(page.locator("#toast")).to_have_text("Scout RSS link copied")
     link = page.evaluate("window.copied")
     params = dict(parse_qsl(urlsplit(link).query))
     assert params["preferred"] == compact and all(len(v) <= 160 for v in params.values())

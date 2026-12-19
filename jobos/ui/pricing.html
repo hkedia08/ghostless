@@ -1,0 +1,80 @@
+<p>Search job boards for free. Sign in to keep your shortlist in sync, or choose Pro to follow more roles.</p>
+<div class="plans">
+  <article>
+    <h2>Free</h2>
+    <strong class="price">₹0 / US$0</strong>
+    <span>per month</span>
+    <ul>
+      <li>3 saved Scouts</li>
+      <li>50 tracked roles with private notes</li>
+      <li>In-app inbox for new matches</li>
+      <li>JSON data export</li>
+    </ul>
+    <a class="action" href="/">Browse openings</a>
+  </article>
+  <article class="pro">
+    <h2>Pro</h2>
+    <strong class="price">₹{{INR}} / US${{USD}}</strong>
+    <span>per month, billed monthly</span>
+    <ul>
+      <li>25 saved Scouts</li>
+      <li>500 tracked roles with private notes</li>
+      <li>In-app inbox and opt-in Scout email digests where configured</li>
+      <li>Priority JSON export</li>
+    </ul>
+    <p id="notice" role="status">{{notice}}</p>
+    <div id="actions"></div>
+  </article>
+</div>
+<p>Prices are shown in INR and USD. Checkout confirms the available currency, taxes and total before you pay. Pro renews monthly until canceled or the displayed subscription term ends.</p>
+<h2>Frequently asked questions</h2>
+<details><summary>Can I search without signing in?</summary><p>Yes. Search and your local tracker work in this browser. Saved Scouts, synced roles and the inbox require an account on a deployment with sign-in enabled.</p></details>
+<details><summary>What happens when I cancel?</summary><p>Cancel renewal from Profile &amp; data. You keep Pro through your paid period. Your existing records stay accessible, but you cannot add more above Free limits. Email digests stop when Pro ends.</p></details>
+<details><summary>Can I get a refund?</summary><p>Contact support within 14 days of a charge for a refund. See the <a href="/terms">terms</a>.</p></details>
+<details><summary>Will Ghostless apply for me?</summary><p>No. You decide which employers to contact and submit each application yourself.</p></details>
+<!-- live billing -->
+<script>
+  const notice = document.getElementById('notice');
+  const actions = document.getElementById('actions');
+  async function showPlan() {
+    try {
+      const response = await fetch('/api/account', {cache:'no-store'});
+      if (!response.ok) throw new Error();
+      const me = await response.json();
+      const plan = me.billing;
+      if (!plan.enabled) { notice.textContent = 'Pro billing is currently unavailable.'; return; }
+      if (!me.authenticated) {
+        notice.textContent = 'Sign in to choose a plan.';
+        actions.innerHTML = '<a class="action primary" href="/auth/login">Sign in</a>';
+        return;
+      }
+      notice.textContent = plan.plan === 'pro' ? 'Your current plan is Pro.' :
+        plan.status === 'pending' ? 'Awaiting confirmation. Refresh after payment.' : 'Your current plan is Free.';
+      if (!me.email_available) notice.textContent += ' Email delivery is not configured on this server.';
+      if (plan.cancel_at_period_end && plan.plan === 'pro') notice.textContent += ' Renewal canceled.';
+      if (!plan.can_checkout && !plan.can_manage) {
+        actions.innerHTML = '<a class="action" href="/?workspace=profile">Manage billing in Profile</a>';
+        return;
+      }
+      const button = document.createElement('button');
+      const checkout = plan.can_checkout;
+      button.className = 'primary';
+      button.textContent = checkout ? (plan.status === 'pending' ? 'Resume checkout' : 'Upgrade to Pro') : 'Manage billing';
+      button.onclick = async () => {
+        button.disabled = true;
+        notice.textContent = 'Opening secure billing…';
+        try {
+          const res = await fetch('/api/me/billing/' + (checkout ? 'checkout' : 'portal'), {
+            method:'POST', headers:{'X-CSRF-Token':me.csrf_token}, cache:'no-store'
+          });
+          const result = await res.json();
+          if (!res.ok) { notice.textContent = result.detail || 'Refresh to see your latest plan.'; return; }
+          location.assign(result.url);
+        } catch { notice.textContent = 'Could not open billing. Please try again.'; }
+        finally { button.disabled = false; }
+      };
+      actions.append(button);
+    } catch { notice.textContent = 'Could not load your plan. Refresh to try again.'; }
+  }
+  showPlan();
+</script>

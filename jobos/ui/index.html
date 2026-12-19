@@ -487,6 +487,8 @@
   }
   html { scroll-padding-top: 132px; }
   body { line-height: 1.5; }
+  .trust-links { display:flex; flex-wrap:wrap; justify-content:center; gap:4px 24px; padding:16px; border-top:1px solid var(--hairline); }
+  .trust-links a { display:inline-flex; align-items:center; min-height:44px; color:var(--blue); font-size:14px; font-weight:600; }
   button, input, select, textarea, summary, a { -webkit-tap-highlight-color: transparent; }
   :where(button, a, input, select, textarea, summary):focus-visible {
     outline: 3px solid var(--blue); outline-offset: 3px;
@@ -786,6 +788,9 @@
       <section id="main" aria-label="Results" tabindex="-1"></section>
     </div>
   </main>
+  <footer class="trust-links" aria-label="About Ghostless">
+    <a href="/pricing">Pricing</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a>
+  </footer>
 
   <div class="backdrop" id="backdrop" onclick="closeSheet()"></div>
   <aside class="sheet" id="sheet" aria-modal="true" role="dialog" aria-labelledby="s-title" aria-describedby="s-sub" tabindex="-1" aria-hidden="true" inert>
@@ -2337,7 +2342,7 @@ function renderScoutResults(main) {
     ${results.length > run.limit ? '<button class="pill-btn" onclick="scoutRun.limit+=20; renderMain()">Show more matches</button>' : ''}
     <p class="saved-search-note">Monitor these criteria in any RSS reader. The feed URL contains your phrases, so the reader sends them to this server on each refresh. Ghostless does not store them. Matching uses the same text rules.</p>
     <button class="pill-btn" onclick="copyScoutFeed()">Copy RSS link for these criteria</button>
-    ${W.authed ? `<div class="panel" style="margin-top:12px"><p class="saved-search-note">Want new matches without re-checking? Save these criteria to your workspace. Ghostless checks the live index in the background and adds new verified matches to your in-app inbox. Nothing is emailed or applied for.</p>
+    ${W.authed ? `<div class="panel" style="margin-top:12px"><p class="saved-search-note">Want new matches without re-checking? Save these criteria to your workspace and turn on background checks for your in-app inbox. Email digests require a separate opt-in. Ghostless never applies for you.</p>
       <button class="pill-btn primary" data-ws="save-scout-run">Save to workspace inbox</button></div>`
       : W.enabled ? `<p class="saved-search-note">Optional: <button class="text-action" data-ws="signin">sign in</button> to save these criteria and get new verified matches in an in-app inbox on any device. Your browser data is not uploaded.</p>` : ''}`;
   if (run.undo) {
@@ -3086,6 +3091,7 @@ document.addEventListener('click', e => {
    only what the user explicitly saves while signed in goes to their account. */
 const W = {
   enabled: false, authed: false, csrf: '', profile: null, counts: {scouts: 0, tracked: 0, unread: 0}, limits: {},
+  billing: null, emailAvailable: false, emailAllowed: false,
   tab: 'inbox', inbox: null, scouts: null, tracked: null, statuses: [], trackFilter: 'ALL',
   matches: {}, editing: null, conflicts: {}, lastSync: 0, lastPoll: 0, busy: false,
 };
@@ -3141,6 +3147,9 @@ function applyAccount(res) {
     W.profile = res.profile;
     W.counts = res.counts;
     W.limits = res.limits || {};
+    W.billing = res.billing;
+    W.emailAvailable = res.email_available;
+    W.emailAllowed = res.email_allowed;
   } else if (W.authed) {
     clearPrivateState('You were signed out on this device.');
   }
@@ -3186,6 +3195,7 @@ function clearPrivateState(message) {
   const wasAuthed = W.authed;
   Object.assign(W, {
     authed: false, csrf: '', profile: null, counts: {scouts: 0, tracked: 0, unread: 0}, inbox: null, scouts: null,
+    billing: null, emailAvailable: false, emailAllowed: false, limits: {},
     tracked: null, matches: {}, editing: null, conflicts: {}, tab: 'inbox',
   });
   renderAccountChrome();
@@ -3220,7 +3230,7 @@ function openOnboarding() {
   openSheet('Welcome to your workspace', 'A few choices before you start. You can change them anytime in Profile & data.', `
     <div data-private>
       <ol class="ws-steps">
-        <li><strong>Save Scout criteria.</strong> If you turn on background checks below, Ghostless checks the live index for your saved scouts and adds new verified matches to an in-app inbox. Off until you choose it. No emails, no automatic applications.</li>
+        <li><strong>Save Scout criteria.</strong> If you turn on background checks below, Ghostless checks the live index for your saved scouts and adds new verified matches to an in-app inbox. Emails require a separate opt-in. No automatic applications.</li>
         <li><strong>Track roles on any device.</strong> Status and notes you add while signed in follow your account.</li>
         <li><strong>Your guest data stays on this browser.</strong> Resume text, the browser tracker, notes and referral drafts are not uploaded or copied.</li>
       </ol>
@@ -3299,15 +3309,21 @@ function inboxOffBanner() {
   return inboxChecksOff() ? `<div class="panel" role="note"><p class="saved-search-note"><strong>Background checks are off.</strong> Your scouts are saved but not checked, so no baselines are set and no new matches arrive.</p><button class="pill-btn" data-ws="inbox-toggle" data-on="1">Turn on background checks</button></div>` : '';
 }
 
+function scoutOverLimit(s) {
+  return W.scouts.items.filter(item => item.enabled).findIndex(item => item.id === s.id) >= W.limits.scouts;
+}
+
 function scoutNote(s) {
   if (!s.enabled) return 'Paused: this scout is not checked. Resume it to watch for new matches.';
   if (inboxChecksOff()) return 'Not checked: background checks are off for your account. Turn them on to set a baseline and receive new matches.';
+  if (scoutOverLimit(s)) return 'Over your plan limit. Pause an earlier Scout to check this one.';
   return s.last_detail || 'Not checked yet.';
 }
 
 function scoutStatus(s) {
   if (!s.enabled) return ['muted', 'Paused'];
   if (inboxChecksOff()) return ['muted', 'Checks off'];
+  if (scoutOverLimit(s)) return ['warn', 'Plan limit'];
   return {
     pending: ['muted', 'Waiting for first check'], ok: ['', 'Watching'], partial: ['warn', 'Watching · some sources skipped'],
     waiting: ['warn', 'Index refreshing · will retry'], error: ['warn', 'Last check failed · will retry'],
@@ -3347,6 +3363,7 @@ function wsInboxHtml() {
   return `<div class="ws-toolbar"><p role="status"><b>${unread} unread</b> · ${total} in inbox</p>
       ${unread ? '<button class="pill-btn" data-ws="read-all">Mark all read</button>' : ''}</div>
     ${inboxOffBanner()}
+    ${W.emailAvailable ? `<p class="saved-search-note">Scout email digests: ${W.emailAllowed && W.profile.email_alerts_enabled && !paused ? 'on' : 'off'}. <button class="text-action" data-ws="tab" data-tab="profile">Email preferences</button></p>` : ''}
     ${body}`;
 }
 
@@ -3442,13 +3459,34 @@ function wsTrackedHtml() {
     }).join('') || `<p class="saved-search-note">No roles with this status.</p>`}`;
 }
 
+function planHtml() {
+  const b = W.billing;
+  const pro = b.plan === 'pro';
+  return `<section class="card" aria-labelledby="plan-title">
+    <h2 class="ws-section-title" id="plan-title">${pro ? 'Pro' : 'Free'} plan</h2>
+    <p class="ws-meta">${W.counts.scouts} / ${b.limits.scouts} Scouts · ${W.counts.tracked} / ${b.limits.tracked} tracked roles${pro ? ' · Priority JSON export' : ''}</p>
+    <p class="saved-search-note">${b.enabled ? `${esc(b.provider)} · ${esc(b.status.replaceAll('_', ' '))}${b.current_period_end ? ` · Period ends ${esc(fmtWhen(b.current_period_end))}` : ''}${b.cancel_at_period_end && pro ? ' · Renewal canceled' : ''}` : 'Pro billing coming soon — Free tier is active'}</p>
+    <div class="card-actions">
+      <a class="pill-btn" href="/pricing">${b.enabled && b.can_checkout ? (b.status === 'pending' ? 'Resume checkout' : 'Upgrade to Pro') : 'Compare plans'}</a>
+      ${b.can_manage ? '<button class="pill-btn" data-ws="portal">Manage billing</button>' : ''}
+      ${b.can_cancel ? '<button class="pill-btn" data-ws="cancel-renewal">Cancel renewal</button>' : ''}
+    </div>
+  </section>`;
+}
+
 function wsProfileHtml() {
   const p = W.profile;
-  return `<section class="card" aria-labelledby="wsProfileTitle">
+  return `${planHtml()}<section class="card" aria-labelledby="wsProfileTitle">
       <h2 class="ws-section-title" id="wsProfileTitle">Profile &amp; preferences</h2>
       <form class="ws-form" data-wsform="profile">
         <label class="ws-field">Display name<input name="display_name" maxlength="60" autocomplete="nickname" value="${esc(p.display_name)}"></label>
         <label class="ws-check"><input type="checkbox" name="inbox_enabled" ${p.inbox_enabled ? 'checked' : ''}> Check my saved scouts in the background and fill my inbox</label>
+        ${W.emailAllowed || p.notification_email ? `
+          <label class="ws-field">Notification email<input type="email" name="notification_email" autocomplete="email" maxlength="254" placeholder="you@example.com" value="${esc(p.notification_email)}"></label>
+          <label class="ws-check"><input type="checkbox" name="email_alerts_enabled" ${p.email_alerts_enabled && W.emailAllowed ? 'checked' : ''} ${W.emailAllowed ? '' : 'disabled'}> Email me a digest when a Scout adds new matches</label>
+          <p class="saved-search-note">Use an address you control. Digests need background checks. Save before testing. Clear the address and uncheck alerts to remove it.</p>
+          ${W.emailAllowed ? '<button type="button" class="pill-btn" data-ws="test-email">Send test email</button>' : ''}` : ''}
+        ${!W.emailAllowed ? `<p class="saved-search-note">${W.emailAvailable ? 'Scout email digests are a Pro feature.' : 'Email delivery is unavailable on this server.'}</p>` : ''}
         <label class="ws-check"><input type="checkbox" name="metrics_opt_in" ${p.metrics_opt_in ? 'checked' : ''}> Count my account in anonymous usage totals (active days and action counts only; turning this off deletes my activity days)</label>
         <p class="saved-search-note" role="status" data-status></p>
         <button class="pill-btn primary">Save preferences</button>
@@ -3477,6 +3515,7 @@ function wsProfileHtml() {
         <summary style="cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600">Delete my Ghostless data</summary>
         <form class="ws-form" data-wsform="delete" style="margin-top:8px">
           <p class="saved-search-note">Permanently deletes your profile, scouts, inbox, tracked roles, notes, feedback and sessions. This cannot be undone. Guest data on this browser is not affected.</p>
+          <p class="saved-search-note">Cancel any paid renewal before deleting. Deletion removes your subscription record but does not stop charges at the payment provider.</p>
           <label class="ws-field">Type “${DELETE_PHRASE}” to confirm<input name="confirm" autocomplete="off" spellcheck="false"></label>
           <p class="saved-search-note" role="status" data-status></p>
           <button class="pill-btn danger">Delete permanently</button>
@@ -3579,6 +3618,10 @@ async function wsSubmit(form) {
     if (kind === 'onboard' || kind === 'profile') {
       const f = new FormData(form);
       const changes = {display_name: f.get('display_name').trim(), inbox_enabled: f.has('inbox_enabled'), metrics_opt_in: f.has('metrics_opt_in')};
+      if (f.has('notification_email')) {
+        changes.notification_email = f.get('notification_email').trim();
+        changes.email_alerts_enabled = f.has('email_alerts_enabled');
+      }
       if (kind === 'onboard') changes.onboarded = true;
       if (await updateProfile(changes, form)) {
         if (kind === 'onboard') {
@@ -3646,6 +3689,34 @@ async function wsAction(el, event) {
   try {
     if (action === 'signin') return signIn();
     if (action === 'signout') return signOut();
+    if (action === 'test-email') {
+      const form = el.form;
+      if (!W.profile.notification_email || form.elements.notification_email.value.trim() !== W.profile.notification_email) {
+        return formStatus(form, 'Save your notification address before testing.');
+      }
+      el.disabled = true;
+      formStatus(form, 'Sending test email…');
+      try { formStatus(form, (await wsApi('/api/me/email/test', {method:'POST'})).detail); }
+      catch (error) { formStatus(form, error.message); }
+      finally { el.disabled = false; }
+      return;
+    }
+    if (action === 'portal' || action === 'cancel-renewal') {
+      if (action === 'cancel-renewal' && !confirm('Cancel renewal at the end of this billing period?')) return;
+      el.disabled = true;
+      try {
+        if (action === 'portal') {
+          const result = await wsApi('/api/me/billing/portal', {method:'POST'});
+          location.assign(result.url);
+        } else {
+          await wsApi('/api/me/billing/cancel', {method:'POST'});
+          await loadAccount();
+          await wsRerender('[data-ws="tab"][data-tab="profile"]');
+          toast('Cancellation requested for the end of your billing period.');
+        }
+      } finally { el.disabled = false; }
+      return;
+    }
     if (action === 'tab') {
       W.tab = el.dataset.tab;
       W.editing = null;
@@ -3829,6 +3900,9 @@ async function initAccount() {
   if (outcome === 'welcome' || (outcome && !W.profile.onboarded)) {
     openOnboarding();
     document.querySelector('#s-body [name="display_name"]')?.focus({preventScroll: true});
+  } else if (params.get('workspace') === 'profile' || params.get('workspace') === 'inbox') {
+    W.tab = params.get('workspace');
+    switchView('workspace');
   } else if (outcome === 'ok') toast(SIGNIN_MESSAGES.ok);
 }
 

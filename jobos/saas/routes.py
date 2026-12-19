@@ -14,6 +14,7 @@ import secrets
 from dataclasses import dataclass, field
 from typing import Any
 
+import anyio
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
@@ -21,7 +22,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .. import scout
 from ..db import get_conn, visible_jobs_sql
-from . import data, inbox
+from . import billing, data, email, inbox
 from .config import PRODUCT, SaasConfig
 from .storage import Database
 
@@ -195,19 +196,65 @@ def auth_logout(request: Request):
 
 @router.get("/api/account")
 def api_account(request: Request):
-    payload: dict[str, Any] = {"enabled": RUNTIME.ready, "authenticated": False, "product": PRODUCT}
+    config = RUNTIME.db.billing if RUNTIME.ready else billing.Config()
+    payload: dict[str, Any] = {"enabled": RUNTIME.ready, "authenticated": False, "product": PRODUCT,
+                               "billing": billing.summary(config)}
     session = _current(request)
     if session:
         summary = data.account_summary(RUNTIME.db, session["account_id"])
         payload.update(
             authenticated=True, csrf_token=session["csrf_token"], account_created_at=session["account_created_at"],
-            limits={"scouts": data.MAX_SCOUTS, "tracked": data.MAX_TRACKED},
             **summary,
         )
     response = _json(payload)
     if RUNTIME.ready and not session and _session_token(request, RUNTIME.config):
         _clear_session_cookie(response, RUNTIME.config)
     return response
+
+
+# ---------------------------------------------------------------- subscriptions and delivery
+
+
+@router.post("/api/me/billing/checkout")
+@router.post("/api/me/billing/portal")
+@router.post("/api/me/billing/cancel")
+def api_billing(request: Request):
+    db, session = _require_write(request)
+    if not db.billing.provider:
+        raise HTTPException(404, "Billing is not available.")
+    action = request.url.path.rsplit("/", 1)[-1]
+    args = db, session["account_id"], RUNTIME.config.public_origin
+    try:
+        if action == "checkout":
+            return _json(billing.checkout(*args))
+        return _json(billing.manage(*args, cancel=action == "cancel"))
+    except billing.BillingError as exc:
+        return _json({"detail": str(exc)}, exc.status)
+
+
+@router.post("/api/billing/webhook/{provider}")
+async def api_webhook(provider: str, request: Request):
+    _, db, _ = _require_ready()
+    if provider != db.billing.provider:
+        raise HTTPException(404, "Not Found")
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > 1024 * 1024:
+            raise HTTPException(413, "Event too large.")
+        raw.extend(chunk)
+    try:
+        return _json(await run_in_threadpool(billing.webhook, db, request.headers, bytes(raw)))
+    except billing.BillingError as exc:
+        return _json({"detail": str(exc)}, exc.status)
+
+
+@router.post("/api/me/email/test")
+def api_email_test(request: Request):
+    db, session = _require_write(request)
+    if not db.email:
+        raise HTTPException(404, "Email is not available.")
+    status, message = email.send_test(db, session["account_id"])
+    return _json({"detail": message}, status)
 
 
 # ---------------------------------------------------------------- profile
@@ -219,6 +266,8 @@ class ProfileUpdate(BaseModel):
     onboarded: bool | None = None
     metrics_opt_in: bool | None = None
     inbox_enabled: bool | None = None
+    notification_email: str | None = Field(None, max_length=254)
+    email_alerts_enabled: bool | None = None
 
 
 @router.put("/api/me/profile")
@@ -257,7 +306,9 @@ def _check_now(db: Database, account_id: str, scout_id: str) -> dict[str, Any] |
 @router.get("/api/me/scouts")
 def api_scouts(request: Request):
     db, session = _require_account(request)
-    return _json({"items": data.list_scouts(db, session["account_id"]), "limit": data.MAX_SCOUTS})
+    with db.tx() as tx:
+        limit = billing.entitlements(db, tx, session["account_id"])["limits"]["scouts"]
+    return _json({"items": data.list_scouts(db, session["account_id"]), "limit": limit})
 
 
 @router.post("/api/me/scouts")
@@ -301,6 +352,7 @@ def api_check_scout(scout_id: str, request: Request):
     with db.tx() as tx:
         row = data.get_scout(tx, session["account_id"], scout_id)
         profile = tx.one("SELECT inbox_enabled FROM profiles WHERE account_id = ?", (session["account_id"],))
+        eligible = inbox.can_check(db, tx, session["account_id"], scout_id)
     if not row:
         return _json({"detail": "Not found."}, 404)
     if not row["enabled"]:
@@ -310,6 +362,8 @@ def api_check_scout(scout_id: str, request: Request):
         return _json({"detail": "Inbox checks are paused for your account. Turn on background checks in your"
                                 " inbox or Profile & data to check scouts.",
                       "scout": data._scout_out(row)}, 409)
+    if not eligible:
+        return _json({"detail": "This Scout exceeds your plan limit. Pause an earlier Scout to check it."}, 409)
     if not inbox.manual_check_allowed(row):
         return _json({"detail": "Checked moments ago. Try again in a few seconds.", "scout": data._scout_out(row)}, 429)
     try:
@@ -441,13 +495,25 @@ def api_feedback(body: FeedbackBody, request: Request):
     return result if isinstance(result, JSONResponse) else _json({"ok": True}, 201)
 
 
-@router.get("/api/me/export")
-def api_export(request: Request):
+def _export_lane(request: Request) -> tuple[Database, str, str]:
     db, session = _require_account(request)
-    payload = data.export_account(db, session["account_id"])
-    response = _json(payload)
+    with db.tx() as tx:
+        plan = billing.entitlements(db, tx, session["account_id"])["plan"]
+    return db, session["account_id"], plan
+
+
+def _export_response(db: Database, account_id: str) -> JSONResponse:
+    response = _json(data.export_account(db, account_id))
     response.headers["Content-Disposition"] = 'attachment; filename="ghostless-account-export.json"'
     return response
+
+
+@router.get("/api/me/export")
+async def api_export(request: Request):
+    db, account_id, plan = await run_in_threadpool(_export_lane, request)
+    # Separate capacity so a backlog of free exports cannot queue ahead of Pro requests.
+    lanes = request.app.state.export_lanes
+    return await anyio.to_thread.run_sync(_export_response, db, account_id, limiter=lanes[plan])
 
 
 @router.post("/api/me/delete")

@@ -16,7 +16,7 @@ from .routes import NO_STORE, RUNTIME, router
 
 logger = logging.getLogger(__name__)
 
-_PRIVATE_PREFIXES = ("/auth/", "/api/account", "/api/me/")
+_PRIVATE_PREFIXES = ("/auth/", "/api/account", "/api/me/", "/api/billing/")
 
 
 def init_runtime() -> None:

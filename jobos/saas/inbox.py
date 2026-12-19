@@ -4,7 +4,7 @@ Each run reads one consistent snapshot of the existing live index and evaluates 
 of due, enabled scouts with the same literal rules as Career Scout. Only listings whose source
 check passed are considered, so jobs from failed or partial refreshes are neither reported nor
 marked seen; they are picked up by a later run once their source verifies again. A scout's first
-check records a baseline without notifications. Nothing is emailed and nothing is applied for.
+check records a baseline without notifications. Optional digests follow a successful inbox commit.
 """
 
 from __future__ import annotations
@@ -20,8 +20,8 @@ from typing import Any
 
 from .. import scout
 from ..db import get_conn, visible_jobs_sql
-from . import data
-from .storage import Database, iso_now
+from . import billing, data, email
+from .storage import Database, Tx, iso_now
 
 logger = logging.getLogger(__name__)
 
@@ -50,15 +50,34 @@ def _evidence(match: dict[str, Any]) -> str:
     return json.dumps(match["evidence"][:6])
 
 
-def _still_checkable(tx, account_id: str, scout_id: str, version: int) -> tuple[dict[str, Any] | None, bool]:
+def _eligible(db: Database) -> tuple[str, tuple]:
+    # Apply the limit before batching: surplus Scouts after a downgrade must not starve other accounts.
+    base = billing.summary(db.billing)["limits"]["scouts"]
+    return (
+        "SELECT s.id, s.account_id, s.version FROM scouts s JOIN profiles p ON p.account_id = s.account_id"
+        " LEFT JOIN subscriptions b ON b.account_id = s.account_id"
+        " WHERE s.enabled = 1 AND p.inbox_enabled = 1"
+        " AND (SELECT COUNT(*) FROM scouts earlier WHERE earlier.account_id = s.account_id AND earlier.enabled = 1"
+        " AND (earlier.created_at, earlier.id) < (s.created_at, s.id)) <"
+        " CASE WHEN b.provider = ? AND b.price_id = ? AND b.status IN (?, ?) AND b.current_period_end > ?"
+        " THEN ? ELSE ? END",
+        (db.billing.provider, db.billing.price, *sorted(billing.ACTIVE), iso_now(), billing.PRO_LIMITS["scouts"], base),
+    )
+
+
+def can_check(db: Database, tx: Tx, account_id: str, scout_id: str) -> bool:
+    sql, params = _eligible(db)
+    return tx.one(sql + " AND s.account_id = ? AND s.id = ?", (*params, account_id, scout_id)) is not None
+
+
+def _still_checkable(db: Database, tx: Tx, account_id: str, scout_id: str, version: int) -> tuple[dict[str, Any] | None, bool]:
     """Re-read under the account lock: (current scout row, whether results may still be written)."""
     if not tx.lock_account(account_id):
         return None, False
     current = data.get_scout(tx, account_id, scout_id)
     if not current:
         return None, False
-    profile = tx.one("SELECT inbox_enabled FROM profiles WHERE account_id = ?", (account_id,))
-    ok = current["version"] == version and bool(current["enabled"]) and bool(profile and profile["inbox_enabled"])
+    ok = current["version"] == version and can_check(db, tx, account_id, scout_id)
     return current, ok
 
 
@@ -101,7 +120,7 @@ def check_scout(db: Database, account_id: str, scout_id: str, snapshot: dict[str
     stamp = iso_now()
     if not snapshot_usable(snapshot):
         with db.tx() as tx:
-            current, ok = _still_checkable(tx, account_id, scout_id, row["version"])
+            current, ok = _still_checkable(db, tx, account_id, scout_id, row["version"])
             if current and ok:
                 tx.run(
                     "UPDATE scouts SET last_status = 'waiting', last_detail = ? WHERE id = ? AND account_id = ?"
@@ -121,7 +140,7 @@ def check_scout(db: Database, account_id: str, scout_id: str, snapshot: dict[str
         snapshot.get("index_hashes") or ()
     )
     with db.tx() as tx:
-        current, ok = _still_checkable(tx, account_id, scout_id, row["version"])
+        current, ok = _still_checkable(db, tx, account_id, scout_id, row["version"])
         if not current or not ok:
             # Edited, paused or deleted while we were matching; the next run uses the new state.
             return data._scout_out(current) if current else None
@@ -138,17 +157,19 @@ def check_scout(db: Database, account_id: str, scout_id: str, snapshot: dict[str
                 "INSERT INTO scout_seen (scout_id, job_hash, seen_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
                 (scout_id, match["job"]["job_hash"], stamp),
             )
-        added = 0
+        inserted = []
         for match in notify:
             job = match["job"]
-            added += tx.run(
+            if tx.run(
                 "INSERT INTO inbox_items (id, account_id, scout_id, scout_name, job_hash, company_name, title,"
                 " location, url, evidence, index_first_seen_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                 " ON CONFLICT DO NOTHING",
                 (uuid.uuid4().hex, account_id, scout_id, current["name"], job["job_hash"], job["company_name"],
                  job["title"], job.get("location") or "", job["url"], _evidence(match),
                  job.get("scout_first_seen_at"), stamp),
-            )
+            ):
+                inserted.append(job)
+        added = len(inserted)
         pending = len(fresh) - len(notify) if current["baseline_done"] else 0
         if not current["baseline_done"]:
             detail = f"Baseline set with {len(matches)} current matches. New matches will appear in your inbox."
@@ -170,7 +191,10 @@ def check_scout(db: Database, account_id: str, scout_id: str, snapshot: dict[str
             " (SELECT id FROM inbox_items WHERE account_id = ? ORDER BY created_at DESC LIMIT ?)",
             (account_id, account_id, data.MAX_INBOX),
         )
-        return data._scout_out(data.get_scout(tx, account_id, scout_id))
+        updated = data._scout_out(data.get_scout(tx, account_id, scout_id))
+    if inserted:
+        email.digest(db, account_id, inserted)
+    return updated
 
 
 def manual_check_allowed(scout_row: dict[str, Any]) -> bool:
@@ -186,12 +210,12 @@ def run_due_checks(db: Database, *, interval: timedelta, batch: int = DEFAULT_BA
         summary["skipped_index"] = 1
         return summary
     cutoff = iso_now(-interval / 2)
+    sql, params = _eligible(db)
     with db.tx() as tx:
         due = tx.all(
-            "SELECT s.id, s.account_id, s.version FROM scouts s JOIN profiles p ON p.account_id = s.account_id"
-            " WHERE s.enabled = 1 AND p.inbox_enabled = 1 AND (s.last_checked_at IS NULL OR s.last_checked_at < ?)"
+            sql + " AND (s.last_checked_at IS NULL OR s.last_checked_at < ?)"
             " ORDER BY CASE WHEN s.last_checked_at IS NULL THEN 0 ELSE 1 END, s.last_checked_at LIMIT ?",
-            (cutoff, batch),
+            (*params, cutoff, batch),
         )
     for row in due:
         try:
@@ -208,7 +232,7 @@ def _record_failure(db: Database, account_id: str, scout_id: str, version: int) 
     """Mark the failed check, unless the scout was edited, paused or deleted (or the inbox paused) since."""
     try:
         with db.tx() as tx:
-            _, ok = _still_checkable(tx, account_id, scout_id, version)
+            _, ok = _still_checkable(db, tx, account_id, scout_id, version)
             if ok:
                 tx.run(
                     "UPDATE scouts SET last_status = 'error', last_detail = ? WHERE id = ? AND account_id = ?"

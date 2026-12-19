@@ -14,9 +14,10 @@ from datetime import datetime, UTC
 from email.utils import format_datetime
 from html import escape as html_escape
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from xml.sax.saxutils import escape as xml_escape
 
+import anyio
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
@@ -52,6 +53,7 @@ from .live_index import (
 )
 from .scanner import fetch_feed, make_job_hash, run_full_scan, score_job
 from . import saas, scout, scout_ai
+from .saas.email import valid_address
 
 UI_PATH = ROOT_DIR / "jobos" / "ui" / "index.html"
 SCAN_STATE = {"running": False, "last_result": None, "error": None}
@@ -167,6 +169,7 @@ async def _lifespan(_app: FastAPI):
     _public_base_url()
     init_db()
     saas.init_runtime()
+    _app.state.export_lanes = {"free": anyio.CapacityLimiter(2), "pro": anyio.CapacityLimiter(4)}
     scheduler_task = None
     inbox_task = None
     if os.environ.get("JOBOS_DISABLE_SCHEDULER") != "1":
@@ -230,7 +233,16 @@ async def _security_headers(request: Request, call_next):
         )
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "no-referrer")
-    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    )
+    forwarded = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    secure_origin = any(os.getenv(name, "").strip().lower().startswith("https://")
+                        for name in ("SAAS_PUBLIC_ORIGIN", "PUBLIC_BASE_URL"))
+    if request.url.scheme == "https" or forwarded == "https" or secure_origin:
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     return response
 
 
@@ -513,7 +525,8 @@ def serve_sitemap():
     entries = "".join(
         f"<url><loc>{xml_escape(base + path)}</loc><lastmod>{lastmod}</lastmod>"
         f"<changefreq>daily</changefreq><priority>{priority}</priority></url>"
-        for path, priority in (("/", "1.0"), ("/ghost-index", "0.8"))
+        for path, priority in (("/", "1.0"), ("/ghost-index", "0.8"), ("/pricing", "0.7"),
+                               ("/privacy", "0.4"), ("/terms", "0.4"))
     )
     return Response(
         content='<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -528,6 +541,36 @@ def serve_ui(request: Request):
     if not UI_PATH.exists():
         raise HTTPException(status_code=404, detail="UI not found")
     return UI_PATH.read_text(encoding="utf-8").replace("<!-- SEO_METADATA -->", _seo_metadata(request.url.path), 1)
+
+
+@app.get("/pricing", response_class=HTMLResponse)
+@app.get("/privacy", response_class=HTMLResponse)
+@app.get("/terms", response_class=HTMLResponse)
+def serve_public_page(request: Request):
+    path = request.scope["route"].path
+    title = {"/pricing": "Pricing", "/privacy": "Privacy policy", "/terms": "Terms of use"}[path]
+    layout = UI_PATH.with_name("public.html").read_text(encoding="utf-8")
+    content = UI_PATH.with_name(path[1:] + ".html").read_text(encoding="utf-8")
+    support = os.getenv("SAAS_SUPPORT_EMAIL", "").strip()
+    if not valid_address(support):
+        support = "harshkedia600@gmail.com"
+    if path == "/pricing":
+        db = saas.RUNTIME.db if saas.RUNTIME.ready else None
+        active = bool(db and db.billing.provider)
+        notice = "Checking your plan…" if active else "Pro billing coming soon — Free tier is active"
+        if not db or not db.billing.requested:
+            notice += ". While billing is off, signed-in accounts keep 10 Scouts and 500 tracked roles."
+        if not active:
+            content = content.partition("<!-- live billing -->")[0]
+        content = content.replace("{{notice}}", notice)
+        for currency, default in (("INR", "499"), ("USD", "6")):
+            value = os.getenv(f"BILLING_MONTHLY_{currency}", default)
+            if not re.fullmatch(r"[1-9][0-9]{0,5}(?:\.[0-9]{1,2})?", value):
+                value = default
+            content = content.replace("{{" + currency + "}}", value)
+    return (layout.replace("{{title}}", title).replace("{{content}}", content)
+            .replace("{{canonical}}", html_escape(_public_base_url() + path))
+            .replace("{{mailto}}", quote(support, safe="@.-_+")).replace("{{support}}", html_escape(support)))
 
 
 @app.get("/og-image.svg")

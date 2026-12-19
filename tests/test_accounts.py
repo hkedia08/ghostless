@@ -48,6 +48,8 @@ def provider():
 
 
 def _seed_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("BILLING_ENABLED", raising=False)
+    monkeypatch.delenv("EMAIL_PROVIDER", raising=False)
     monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "index.db"))
     monkeypatch.setenv("JOBOS_DISABLE_SCHEDULER", "1")
     monkeypatch.setenv("JOBOS_LIVE_INDEX", "1")
@@ -177,7 +179,9 @@ def test_disabled_by_default_keeps_guest_app_working(tmp_path, monkeypatch):
         if key.startswith("SAAS_"):
             monkeypatch.delenv(key)
     with TestClient(app, base_url=ORIGIN) as client:
-        assert account(client) == {"enabled": False, "authenticated": False, "product": "ghostless"}
+        me = account(client)
+        assert not me["enabled"] and not me["authenticated"] and me["product"] == "ghostless"
+        assert not me["billing"]["enabled"] and me["billing"]["limits"] == {"scouts": 10, "tracked": 500}
         assert client.get("/auth/login", follow_redirects=False).status_code == 404
         assert client.get("/auth/callback?code=x&state=y", follow_redirects=False).status_code == 404
         assert client.post("/auth/logout").status_code == 404
@@ -784,8 +788,10 @@ def test_expired_and_idle_sessions_are_rejected(server, provider):
 
 
 @pytest.fixture(params=["sqlite", "postgres"])
-def db(request, tmp_path: Path) -> Database:
-    """A migrated, empty account database per backend. Postgres runs only with SAAS_TEST_POSTGRES_URL."""
+def empty_db(request, tmp_path: Path, monkeypatch) -> Database:
+    """An empty account database per backend. Postgres runs only with SAAS_TEST_POSTGRES_URL."""
+    monkeypatch.delenv("BILLING_ENABLED", raising=False)
+    monkeypatch.delenv("EMAIL_PROVIDER", raising=False)
     if request.param == "postgres":
         url = os.environ.get("SAAS_TEST_POSTGRES_URL")
         if not url:
@@ -795,16 +801,39 @@ def db(request, tmp_path: Path) -> Database:
     database = Database(url)
     if database.postgres:
         with database.tx() as tx:  # Disposable database only: start from an empty schema.
-            for table in ("feedback", "action_counts", "activity_days", "tracked_roles", "inbox_items",
+            for table in ("billing_events", "subscriptions", "feedback", "action_counts", "activity_days", "tracked_roles", "inbox_items",
                           "scout_seen", "scouts", "profiles", "login_states", "sessions", "accounts",
                           "schema_migrations"):
                 tx.run(f"DROP TABLE IF EXISTS {table} CASCADE")
-    database.migrate()
     return database
 
 
+@pytest.fixture()
+def db(empty_db):
+    empty_db.migrate()
+    return empty_db
+
+
+def test_upgrade_real_v1_database_preserves_existing_preferences(empty_db, monkeypatch):
+    from jobos.saas import storage
+
+    with monkeypatch.context() as legacy:
+        legacy.setattr(storage, "SCHEMA_VERSION", 1)
+        assert empty_db.migrate() == 1
+        aid = data.sign_in(empty_db, "https://idp", "legacy")["account_id"]
+        with empty_db.tx() as tx:
+            tx.run("UPDATE profiles SET display_name = 'Legacy', inbox_enabled = 1 WHERE account_id = ?", (aid,))
+    assert empty_db.migrate() == empty_db.migrate() == 2
+    summary = data.account_summary(empty_db, aid)
+    assert summary["profile"]["display_name"] == "Legacy" and summary["profile"]["inbox_enabled"]
+    assert not summary["profile"]["email_alerts_enabled"] and summary["profile"]["notification_email"] == ""
+    assert summary["limits"] == {"scouts": 10, "tracked": 500}
+    with empty_db.tx() as tx:
+        assert tx.all("SELECT * FROM subscriptions") == tx.all("SELECT * FROM billing_events") == []
+
+
 def test_storage_migrations_are_idempotent_and_scope_by_product(db):
-    assert db.migrate() == db.migrate() == 1
+    assert db.migrate() == db.migrate() == 2
     a = data.sign_in(db, "https://idp", "same-subject")
     b = data.sign_in(db, "https://other-idp", "same-subject")
     assert a["account_id"] != b["account_id"] and a["created"] and b["created"]

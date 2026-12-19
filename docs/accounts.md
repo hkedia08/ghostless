@@ -5,7 +5,7 @@ default**. When an operator enables them, a job seeker can sign in with the oper
 OpenID Connect (OIDC) provider and get:
 
 - **Saved scouts**: the same literal Career Scout rules (required, preferred and excluded phrases plus age filter), stored on the server.
-- **In-app inbox** (opt-in): once the user turns on background checks, a bounded check of the live index adds *new*, source-verified matches for each enabled scout. No email, no external notification service and no automatic applications.
+- **In-app inbox** (opt-in): once the user turns on background checks, a bounded check of the live index adds *new*, source-verified matches for each enabled scout. Email digests are a separate opt-in. Ghostless never submits applications.
 - **Tracked roles**: status and a private note per indexed listing, synced across browsers and devices with conflict detection.
 - **Profile and preferences**: display name, turn background checks on or off, and opt-in usage metrics.
 - **Feedback, export and confirmed deletion** of all Ghostless account data.
@@ -48,13 +48,65 @@ Register a confidential web client for Ghostless with your provider:
 Ghostless keeps its own server-side sessions with a **host-only** cookie and stores account data in its
 own database. Deleting Ghostless data does not change the user's identity provider account.
 
+### Custom domain and branded Entra External ID
+
+1. Point your Ghostless hostname (for example `jobs.example.com`) at its HTTPS ingress. Validate domain ownership, bind a certificate, redirect HTTP to HTTPS and have the trusted reverse proxy **overwrite** `X-Forwarded-Proto`. Set both `PUBLIC_BASE_URL` and `SAAS_PUBLIC_ORIGIN` to `https://jobs.example.com`. The former is used for canonical links and the sitemap. The latter is the exact sign-in and write origin.
+2. In a dedicated [Entra external tenant](https://learn.microsoft.com/entra/external-id/customers/how-to-create-external-tenant-portal), register Ghostless as a confidential **Web** application with `https://jobs.example.com/auth/callback`. Use authorization code + PKCE, not implicit flow. Add the app to a [sign-up/sign-in user flow](https://learn.microsoft.com/entra/external-id/customers/how-to-user-flow-sign-up-sign-in-customers). No Graph or email permissions are needed.
+3. Configure the tenant's **Company branding** (Ghostless name, logo, colors, help, `/privacy` and `/terms` links). For an optional branded login hostname such as `login.example.com`, follow [External ID custom URL domain setup](https://learn.microsoft.com/entra/external-id/customers/how-to-custom-url-domain): verify DNS, configure the Front Door origin and certificate, enable the domain and check its discovery metadata.
+4. Set `SAAS_OIDC_CLIENT_ID` and the secret **value** in a secret store. Set `SAAS_OIDC_ISSUER` to the exact tenant-specific v2 issuer, not `common`, the app origin or a guessed vanity URL. Verify `<issuer>/.well-known/openid-configuration` advertises that same issuer, that the authorization endpoint uses the intended branding, and that ID tokens agree. Do not override issuer checks. Changing issuer changes account identity. Test sign-in, sign-out and renewal before switching traffic.
+
+HTTPS requests and deployments configured with an HTTPS origin send one year of HSTS **including subdomains**; ensure those hosts support HTTPS first. The site rejects framing and limits scripts, styles and connections to the app (inline scripts/styles remain necessary for the built-in UI). Provider checkout and sign-in use top-level navigation, not embedded forms or third-party scripts. Redact authorization callbacks, cookies, billing URLs, provider payloads and secrets from proxy logs.
+
+### Plans and billing
+
+`/pricing`, `/privacy` and `/terms` are public, appear in the footer and sitemap, and use `SAAS_SUPPORT_EMAIL` (default `harshkedia600@gmail.com`). Review the policies, support address, monthly prices and 14-day refund commitment before launch. Refunds are handled by support at the provider, not automatically. `BILLING_MONTHLY_INR` and `BILLING_MONTHLY_USD` set the **display** amounts (defaults ₹499 and US$6). They do not create prices or convert currencies. Match them to the vendor's monthly plan and supported currencies; checkout shows the final charge and taxes.
+
+| Configuration | Saved Scouts | Tracked roles | Email when configured |
+|---|---:|---:|---|
+| Billing off (default) | 10 | 500 | Opt-in |
+| Free with billing requested | 3 | 50 | No |
+| Pro | 25 | 500 | Opt-in |
+
+Every plan has an in-app inbox and JSON export. Pro exports use a separate four-slot worker limit, so they do not wait behind the two Free export slots. Existing records remain readable, editable, exportable and removable after a downgrade; new records are blocked at the limit. Limits are enforced inside the account write transaction, not by the browser.
+If a downgrade leaves excess Scouts, only the oldest enabled Scouts up to the limit can run. Pause an older Scout to free a slot without deleting it.
+
+Back up the dedicated account DB first. Startup applies schema v2 transactionally on SQLite or PostgreSQL: existing preferences are preserved, notification addresses start empty, alerts are off, and `subscriptions` and `billing_events` start empty. Do not run an older build against the upgraded database. Keep settings consistent across replicas and restart after changes.
+
+To sell Pro, configure accounts, set `BILLING_ENABLED=1` and choose **one** `BILLING_PROVIDER`:
+
+| Provider | Server settings | Setup |
+|---|---|---|
+| `stripe` | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_ID` | Recurring `price_…`, Checkout and Billing Portal. Subscribe to `customer.subscription.created`, `.updated` and `.deleted` including price items and period dates. |
+| `razorpay` | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `RAZORPAY_PLAN_ID` | Monthly `plan_…`, Subscriptions and `subscription.*` lifecycle events including activated, charged, pending, halted, cancelled and completed. Checkout uses the provider short URL (120 cycles maximum). Manage renewal directly in Profile; there is no customer portal. |
+| `paddle` | `PADDLE_API_KEY`, `PADDLE_WEBHOOK_SECRET`, `PADDLE_PRICE_ID`, `PADDLE_ENV=live` (default) or `sandbox` | Recurring `pri_…`, transaction, portal-session and subscription write permissions, and `subscription.*` notifications. Configure an [approved default payment link](https://developer.paddle.com/build/transactions/default-payment-link) for this environment on a dedicated checkout page running Paddle.js. Ghostless navigates to the returned `checkout.url`; `/pricing` is **not** that payment page. |
+
+Use Ghostless-only vendor registrations and separate sandbox and production credentials. Configure `https://jobs.example.com/api/billing/webhook/<provider>` at that provider. Keep machine clocks synchronized and pass raw request bytes and signature headers unmodified. Missing or malformed settings disable billing actions and log setting names only. If billing was requested but is misconfigured, Free caps still apply and Pro email delivery stays off. Configuration checks validate format, not vendor access.
+
+Ghostless creates a random checkout reference under the account lock. Checkout links and browser redirects never grant access. Only a matching, signed subscription event for the configured price can grant Pro (`active` or `trialing` with an unexpired paid/trial period). Stripe and Paddle signatures have a ±300-second delivery window. Razorpay signs only the body; Ghostless checks its event creation time against the 24-hour retry window, uses `X-Razorpay-Event-Id`, and also deduplicates the signed payload hash. Receipts and state changes commit together under the account lock. Older events cannot roll back the current state. Keep webhook retries enabled and monitor delivery failures.
+
+Cancel renewal in Profile & data before deleting an account. Cancellation is scheduled at the provider for the end of the billing cycle. **Deleting local data does not cancel a provider charge.** Deletion removes the local subscription, email settings and profile; receipts with only provider, event ID, payload hash and receipt time remain for replay prevention. Resolve outstanding subscriptions before changing provider or price.
+
+### Transactional email
+
+Set a verified plain address in `EMAIL_FROM`, then configure **one** `EMAIL_PROVIDER`. No delivery is attempted without a complete configuration.
+
+| Provider | Settings |
+|---|---|
+| `acs` | `ACS_EMAIL_CONNECTION_STRING` in the form `endpoint=https://<resource>.communication.azure.com;accesskey=<base64>`; connect a verified sending domain. Requests use the 2023-03-31 Email API and HMAC-SHA256. |
+| `resend` | `RESEND_API_KEY` with sending access to the verified domain. |
+| `smtp` | `SMTP_HOST`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_PORT` (587 by default), `SMTP_TLS=1` (default, STARTTLS; implicit TLS on port 465). `SMTP_TLS=0` is permitted only on loopback for testing. |
+
+In **Workspace → Profile & data**, save an address you control, send a test if desired, and separately enable digests and background checks. The email is entered explicitly, not obtained from OIDC or the résumé. A test uses the saved address only and is limited to one attempt per account every five minutes, even on failure. Addresses are syntax-checked, not independently verified; use provider anti-abuse limits. Opting out stops future digests; clear the address to remove it.
+
+One plain-text digest per Scout check lists only newly inserted, source-verified job titles and employers, with a link to the inbox. The first baseline, failed sources, duplicates and paused checks send nothing. Delivery runs outside the write transaction, after checking consent and entitlement. A provider error never rolls back the inbox or causes repeat notifications. Delivery is best effort, with no retry queue; provider acceptance does not imply delivery.
+
 ## Security model
 
 - Authorization code + PKCE via Authlib; ID tokens verified with PyJWT against the discovered JWKS (issuer, audience, expiry, issued-at, nonce, authorized party; asymmetric algorithms only).
 - One-use, 10-minute login state bound to the initiating browser by a short-lived cookie.
 - Server-side sessions: random token stored only as a SHA-256 hash, 30-day absolute and 7-day idle expiry, revoked on sign-out and deletion, rotated at sign-in.
 - Cookies: `HttpOnly`, `Secure`, `SameSite=Lax`, host-only (`Path=/`, no domain). On HTTPS origins they are `__Host-` prefixed; on the loopback development origins above the prefix is omitted but they stay `Secure` (browsers treat `localhost` and `*.localhost` as secure contexts).
-- Every write requires `Origin == SAAS_PUBLIC_ORIGIN` and a per-session `X-CSRF-Token`.
+- Every signed-in write requires `Origin == SAAS_PUBLIC_ORIGIN` and a per-session `X-CSRF-Token`. Provider webhook requests use raw-body signature verification instead.
 - All account data is keyed by verified issuer + subject + product (`ghostless`) and every query is scoped to the signed-in account on the server.
 - Concurrent devices: every write for an account first takes a lock on that account's row (`SELECT … FOR NO KEY UPDATE` on Postgres; SQLite allows one writer at a time), and versioned updates are additionally conditional on `version = base_version`. Lost updates, duplicate scouts and exceeding per-account limits are therefore impossible even across processes. Simultaneous first sign-ins of one identity converge on one account through an upsert.
 - Private responses (`/auth/*`, `/api/account`, `/api/me/*`) are `Cache-Control: no-store`. Logs never include tokens, codes, subjects or cookies.
@@ -66,8 +118,11 @@ own database. Deleting Ghostless data does not change the user's identity provid
 | `GET /auth/login` | Start sign-in (redirects to the provider). |
 | `GET /auth/callback` | Finish sign-in, then redirects to `/?signin=welcome\|ok\|cancelled\|failed\|expired`. |
 | `POST /auth/logout` | Revoke the session (origin + CSRF). |
-| `GET /api/account` | Public status `{enabled, authenticated, product}`; when signed in also profile, counts, limits and the CSRF token. |
-| `PUT /api/me/profile` | Update display name and preferences (`base_version` for conflicts). |
+| `GET /api/account` | Public status including `billing` (enabled, provider, plan, status, period end and limits); when signed in also profile, email availability, counts, limits and the CSRF token. |
+| `PUT /api/me/profile` | Update display name, `notification_email`, `email_alerts_enabled` and preferences (`base_version` for conflicts). |
+| `POST /api/me/email/test` | Request a rate-limited test to the saved address. |
+| `POST /api/me/billing/checkout`, `/api/me/billing/portal`, `/api/me/billing/cancel` | Start or resume checkout, open an authenticated portal or cancel at period end. |
+| `POST /api/billing/webhook/{provider}` | Signed subscription events, up to 1 MiB. |
 | `GET/POST /api/me/scouts`, `PUT/DELETE /api/me/scouts/{id}` | Manage scouts. |
 | `POST /api/me/scouts/{id}/check`, `GET /api/me/scouts/{id}/matches` | Check now (30 s cooldown) and view current matches. |
 | `GET /api/me/inbox`, `POST /api/me/inbox/read`, `DELETE /api/me/inbox/{id}` | Inbox, read state and dismiss. |
@@ -91,7 +146,7 @@ the user keep their edit or use the latest one; nothing is silently overwritten.
 - Metric actions (including marking inbox items read and manual checks) take the same account lock before reading the metrics opt-in, so a concurrent opt-out cannot leave an activity day behind.
 - "Seen" markers for listings still in the live index are refreshed and never expire, so long-running listings are not announced again as new. Markers for listings absent from the index expire after 120 days.
 - Criteria are stored in the compact `a,b` form, the same 160-character limit that RSS links use.
-- Limits: 10 scouts, 500 tracked roles, 2,000-character notes, 500 kept read inbox items, 10 feedback messages per day (1,000 characters).
+- In addition to the plan limits above: 2,000-character notes, 500 kept read inbox items, 10 feedback messages per day (1,000 characters).
 - The check runs inside the web process every `SAAS_INBOX_CHECK_MINUTES`. With several replicas each runs the loop; per-account inserts are idempotent, but a single replica (or one dedicated worker) is recommended.
 
 ## Metrics and feedback
@@ -118,12 +173,12 @@ OIDC provider (`tests/oidc_test_provider.py`). No real identities or external se
 pip install -e ".[dev,saas]" playwright && python -m playwright install chromium
 
 # Automated: protocol, isolation, persistence, concurrency, inbox, export/deletion (50+ tests)
-pytest tests/test_accounts.py
+pytest tests/test_accounts.py tests/test_commerce.py tests/test_seo.py
 # Automated browser journey: two customers, cross-device sync, conflict, logout, deletion
 pytest tests/test_accounts_browser.py
 # Storage and concurrent-device contract against a disposable Postgres database (cases are
 # reported as skipped unless this is set; CI runs them against a throwaway postgres:16 service)
-SAAS_TEST_POSTGRES_URL=postgresql://postgres@localhost:5432/ghostless_test pytest tests/test_accounts.py -k postgres -rs
+SAAS_TEST_POSTGRES_URL=postgresql://postgres@localhost:5432/ghostless_test pytest tests/test_accounts.py tests/test_commerce.py -k postgres -rs
 ```
 
 Manual run (two terminals):
@@ -156,4 +211,4 @@ fetches it.
 - Postgres support uses `psycopg` 3 and the same migrations. The storage and concurrent-device contract was run against a disposable local Postgres 16 and is part of CI. No hosted deployment has been tested.
 - No provider-initiated (back-channel) logout: signing out of the identity provider does not end an existing Ghostless session until it expires or the user signs out here.
 - Inbox items reflect what Ghostless indexed, not the employer's publication date. Users should confirm availability with the employer.
-- No email or push notifications; the inbox is in-app only.
+- Billing and mail tests use mocked providers. Test checkout, webhooks, cancellation and mail in your provider test environment before accepting payments.
