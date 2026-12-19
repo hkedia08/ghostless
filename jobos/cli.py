@@ -2,9 +2,11 @@ import argparse
 import asyncio
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import time
+from contextlib import closing
 from .db import init_db, get_stats
 from .bootstrap import sync_master_and_existing_feeds, run_ats_discovery
 from .scanner import run_full_scan
@@ -14,22 +16,26 @@ from .doctor import init_profile, run_doctor
 
 
 def _accounts_report(days: int, feedback: int) -> None:
+    from .saas.config import _valid_database_url
+
     url = os.environ.get("SAAS_DATABASE_URL", "").strip()
-    if not url.lower().startswith(("sqlite:///", "postgresql://", "postgres://")):
-        print("ERROR: set SAAS_DATABASE_URL to the Ghostless account database.", file=sys.stderr)
+    if not _valid_database_url(url):
+        print("ERROR: set SAAS_DATABASE_URL to the Ghostless account database. Remote PostgreSQL requires "
+              "sslmode=require or stronger.", file=sys.stderr)
         raise SystemExit(1)
     try:
         from .saas import data
         from .saas.storage import Database
 
-        from contextlib import closing
-
         with closing(Database(url)) as db:
-            db.migrate()
             report = data.metrics_report(db, days)
             report["recent_feedback"] = data.list_feedback(db, feedback) if feedback else []
     except ImportError as exc:
         print("ERROR: account dependencies are missing (pip install 'ghostless[saas]').", file=sys.stderr)
+        raise SystemExit(1) from exc
+    except sqlite3.DatabaseError as exc:
+        print("ERROR: cannot read the account database. Check the path and run migrations at server startup.",
+              file=sys.stderr)
         raise SystemExit(1) from exc
     print(json.dumps(report, indent=2, default=str))
 

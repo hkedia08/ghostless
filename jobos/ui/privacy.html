@@ -1,14 +1,49 @@
-<article>
-  <p><strong>Ghostless is a job search tool.</strong> You can search without signing in. The following choices determine what leaves your browser.</p>
-  <h2>On this device</h2>
-  <p>Your résumé keywords, guest tracker, notes, saved searches and referral drafts stay in this browser. Signing in does not import them. Clear browser storage to remove them. Search requests reach our server. If you choose server AI, your goal is sent to the configured AI provider for a suggestion.</p>
-  <h2>When you sign in</h2>
-  <p>Ghostless uses OpenID Connect (OIDC). We store your identity provider’s issuer and subject identifier, not your password. A secure, host-only cookie identifies your session. Hosted account data lives in a dedicated PostgreSQL database, including preferences, Scouts, matches, tracked roles, notes and feedback.</p>
-  <h2>Your choices</h2>
-  <p>Background checks, email alerts and account usage metrics are off by default. With metrics on, we count active days and actions, not search terms or personal details. Turning metrics off removes your activity days. Anonymous totals remain.</p>
-  <p>Separate from account metrics, Ghostless counts public feature use such as searches, résumé matches and outbound clicks without linking those counts to your account.</p>
-  <p>If you request verification, our email provider receives your saved address and a one-use confirmation link. A matching verified email claim from the sign-in provider can also confirm an address you entered. Tests and Scout digests require verification. Tests are sent only on request. If you opt in to digests, the provider also receives new listing summaries. Turn alerts off or clear your address in Profile &amp; data. Email already delivered cannot be recalled.</p>
-  <h2>Payments and retention</h2>
-  <p>When billing is available, a payment provider handles checkout and card details. We keep subscription identifiers, status, paid period and event receipts to manage access and avoid processing duplicates. The provider may retain records required by law.</p>
-  <p>Use Workspace → Profile &amp; data to export your account as JSON or confirm permanent deletion. Deletion removes your Ghostless workspace, notification settings, subscription record and sessions. Anonymous event receipts remain. Active renewals block deletion; cancel renewal first. Deletion does not close your identity provider account.</p>
+<article class="policy">
+  <p><strong>Effective date: December 2026 · 18+ only</strong></p>
+  <p>Search as a guest without a login or résumé. A Workspace is optional. This notice covers the hosted Ghostless service, not independent installations or employers’ application sites.</p>
+
+  <h2 id="contact">Operator and Grievance Officer</h2>
+  <p><strong>Harsh Kedia</strong>, Individual Developer, Hyderabad, Telangana, India, operates Ghostless and is its Grievance Officer, data fiduciary and controller. For privacy questions, rights requests or complaints, email {{contact}}. We may need to verify your identity. Never send a password, sign-in code or card number.</p>
+  <p><strong>Eligibility:</strong> You must be at least 18 to use Ghostless. If you are under 18, do not use the service or submit personal information. If a minor’s information has been submitted, the minor or a parent or guardian can contact {{contact}} with the subject <strong>Minor Erasure Request</strong> for prompt removal.</p>
+
+  <h2>Data minimization: what stays on your device</h2>
+  <p>Résumé matching runs in your browser. Ghostless does not upload your résumé to the server. Your browser’s <code>localStorage</code> holds extracted résumé text, the guest tracker and notes, saved searches, local Scout criteria and theme. Signing in does not import them. Clear this site’s browser storage to remove them, including on a shared device.</p>
+  <p>Search terms and filters reach the server to retrieve listings. RSS links contain the filters you choose to share with your reader. If you explicitly choose server AI, your typed goal goes to the provider shown before you submit it. Do not paste personal information into these fields.</p>
+  <p>Cookieless aggregate counters record feature totals such as searches, saves and outbound clicks, not your query text, résumé or account identifier. These are separate from optional account metrics.</p>
+
+  <h2>Why we process data and our lawful bases</h2>
+  <p>We apply India’s Digital Personal Data Protection Act, 2023 (DPDP Act) and the EU or UK General Data Protection Regulation (GDPR) where applicable. The GDPR bases below do not replace consent where Indian law requires it.</p>
+  <ul>
+    <li><strong>Contract:</strong> We process requests to provide search, sign-in, Workspace sync and any paid plan you choose. OpenID Connect (OIDC) supplies an issuer and account identifier, not your password. A secure, host-only cookie identifies your session. We store the profile, preferences, Scouts, inbox items, tracked roles, notes and feedback you submit.</li>
+    <li><strong>Explicit opt-in consent:</strong> Background inbox checks, email digests and account metrics are separate choices, off by default. Withdraw any of them at any time in <strong>Workspace → Profile &amp; data</strong>. Withdrawal does not affect earlier lawful processing. Turning off metrics deletes your active-day history; anonymous totals remain.</li>
+    <li><strong>Legitimate interests under GDPR:</strong> We use request information, including IP addresses for short-lived rate limits, to protect accounts, prevent abuse and keep the service available. You may object to this processing.</li>
+  </ul>
+  <p>We use a notification address only after you enter it. Verification links and test messages are sent on request. A matching verified claim from your identity provider can also confirm the address. Digests require verification and opt-in. Clear the address to remove it. We cannot recall messages already delivered.</p>
+
+  <h2>Sub-processors and international transfers</h2>
+  <p>Your data may be processed outside India or your country of residence, including in the UAE. Where required, transfers must use applicable safeguards such as contractual clauses. Contact the Grievance Officer for details or a copy of applicable safeguards.</p>
+  <table>
+    <caption>Hosted service providers, locations and purposes</caption>
+    <thead><tr><th scope="col">Provider and region</th><th scope="col">What it handles</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Azure Container Apps<br>Central India</th><td>Runs Ghostless and processes web requests, searches and session traffic.</td></tr>
+      <tr><th scope="row">Azure Database for PostgreSQL 16 Flexible Server<br>UAE North</th><td>Stores Workspace data with TLS (<code>sslmode=require</code> or stronger), encryption at rest and 7-day automated backups.</td></tr>
+      <tr><th scope="row">Microsoft Entra External ID<br>Asia Pacific</th><td>Manages login credentials in tenant <code>ghostlesshk08</code>. Ghostless requests only the <code>openid</code> scope.</td></tr>
+      <tr><th scope="row">Azure Communication Services Email<br>India</th><td>Delivers requested verification and test messages and opt-in Scout digests only. Digests include listing summaries. No marketing emails.</td></tr>
+      <tr><th scope="row">Razorpay, Paddle or Stripe<br>Provider-dependent regions</th><td>Only when billing is active: the selected provider processes checkout, renewals and refunds under its own terms. Ghostless never stores raw card numbers.</td></tr>
+    </tbody>
+  </table>
+
+  <h2 id="deletion">Export and deletion</h2>
+  <p>We keep Workspace data while your account is open or until you remove it. Sign-in sessions expire after seven idle days or 30 days in total. Signing out revokes the current session.</p>
+  <ol>
+    <li><strong>Export:</strong> Sign in and choose <strong>Workspace → Profile &amp; data → Export my data (JSON)</strong> (<code>GET /api/me/export</code>).</li>
+    <li><strong>Delete your Workspace:</strong> Cancel any active renewal first. Choose <strong>Delete my Ghostless data</strong> and type the confirmation phrase (<code>POST /api/me/delete</code>). This immediately deletes your live Workspace, notification settings, subscription record and sessions. Backup copies expire within seven days. Browser data and your Entra login are separate.</li>
+    <li><strong>Delete your identity:</strong> Email {{contact}} with the subject <strong>Identity Deletion Request</strong>. After verifying ownership, we remove the login from the Ghostless Entra tenant within 30 days. This does not delete an external account you used to sign in.</li>
+  </ol>
+  <p>We retain billing event identifiers, receipt times and payload hashes without a Workspace reference to prevent duplicate processing. Payment providers may retain financial records as required by law.</p>
+
+  <h2>Your rights and complaints</h2>
+  <p>Contact {{contact}} to request access, a summary of processing and disclosures, correction, completion, erasure, restriction or portability, or to object or raise a grievance. Under DPDP §14, you may nominate another individual to exercise your rights in the event of your death or incapacity. Contact us to record or update a nomination.</p>
+  <p>In India, first use our grievance process. If it does not resolve your complaint, you may escalate to the Data Protection Board of India as provided by law. Where GDPR applies, you may complain directly to your EU supervisory authority or the UK Information Commissioner’s Office. These options do not limit other legal remedies.</p>
 </article>

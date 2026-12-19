@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import ipaddress
 import os
-from dataclasses import dataclass
-from urllib.parse import urlsplit
+from dataclasses import dataclass, field
+from urllib.parse import parse_qs, urlsplit
 
 PRODUCT = "ghostless"
 
@@ -31,9 +31,9 @@ LOCAL_DEV_ORIGIN_HOSTS = ("ghostless.localhost",)
 class SaasConfig:
     issuer: str
     client_id: str
-    client_secret: str
+    client_secret: str = field(repr=False)
     public_origin: str
-    database_url: str
+    database_url: str = field(repr=False)
 
     @property
     def redirect_uri(self) -> str:
@@ -90,7 +90,23 @@ def clean_url(value: str, *, allow_path: bool, dev_hosts: tuple[str, ...] = ()) 
 def _valid_database_url(value: str) -> bool:
     lowered = value.lower()
     if lowered.startswith(("postgresql://", "postgres://")):
-        return bool(urlsplit(value).hostname)
+        try:
+            parts = urlsplit(value)
+            _ = parts.port
+            options = parse_qs(parts.query, keep_blank_values=True)
+        except ValueError:
+            return False
+        if not parts.hostname or parts.fragment:
+            return False
+        # libpq also accepts host overrides in the query. They must not turn a
+        # loopback development URL into a plaintext connection to a remote host.
+        hosts = [parts.hostname, *options.get("host", []), *options.get("hostaddr", [])]
+        if "service" not in options and all(
+            is_loopback_host(host) or (host.startswith("/") and "," not in host) for host in hosts
+        ):
+            return True
+        modes = options.get("sslmode", [])
+        return len(modes) == 1 and modes[0] in {"require", "verify-ca", "verify-full"}
     if lowered.startswith("sqlite:///"):
         path = value[len("sqlite:///"):]
         # A real file only: never an in-memory database that would silently lose accounts.
@@ -115,7 +131,8 @@ def load() -> tuple[SaasConfig | None, list[str]]:
     if values["SAAS_PUBLIC_ORIGIN"] and not origin:
         problems.append("SAAS_PUBLIC_ORIGIN must be an HTTPS origin (HTTP only for loopback) without a path")
     if values["SAAS_DATABASE_URL"] and not _valid_database_url(values["SAAS_DATABASE_URL"]):
-        problems.append("SAAS_DATABASE_URL must be postgresql://… or a sqlite:///file path (no in-memory database)")
+        problems.append("SAAS_DATABASE_URL must be postgresql://… or a sqlite:///file path (no in-memory database); "
+                        "remote PostgreSQL requires sslmode=require, verify-ca or verify-full")
     if len(values["SAAS_OIDC_CLIENT_ID"]) > 256:
         problems.append("SAAS_OIDC_CLIENT_ID is too long")
     if problems:

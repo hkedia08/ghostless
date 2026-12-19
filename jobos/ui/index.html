@@ -803,6 +803,7 @@
   <footer class="trust-links" aria-label="About Ghostless">
     <a href="/companies">Company directory</a><a href="/jobs">Jobs by region</a>
     <a href="/pricing">Pricing</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a>
+    <a href="/terms#employer-policy">Support &amp; Corrections</a>
   </footer>
 
   <div class="backdrop" id="backdrop" onclick="closeSheet()"></div>
@@ -2482,8 +2483,14 @@ async function renderMain() {
   updateFilterSummary();
 
   if (S.view === 'jobs') {
-    m.innerHTML = '<div class="empty" role="status">Loading current matching jobs...</div>';
     const loadingMeta = document.getElementById('resultMeta');
+    if (Array.from(S.q).length > 160 || S.q.trim().split(/\s+/).length > 10) {
+      S.loadedJobs = [];
+      if (loadingMeta) loadingMeta.textContent = 'Shorten your search';
+      m.innerHTML = '<div class="empty" role="alert">Use at most 160 characters and 10 search terms.</div>';
+      return;
+    }
+    m.innerHTML = '<div class="empty" role="status">Loading current matching jobs...</div>';
     if (loadingMeta) loadingMeta.textContent = 'Loading openings...';
     const apiSort = S.sort === 'match' ? 'freshest' : S.sort;
     const qs = new URLSearchParams({

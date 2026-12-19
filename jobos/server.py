@@ -2,6 +2,7 @@ import asyncio
 import csv
 import io
 import json
+import logging
 import os
 import re
 import shutil
@@ -59,6 +60,7 @@ from .saas.billing import monthly_prices
 from .seo import _public_base_url
 
 UI_PATH = ROOT_DIR / "jobos" / "ui" / "index.html"
+logger = logging.getLogger(__name__)
 SCAN_STATE = {"running": False, "last_result": None, "error": None}
 
 _DEMO_COOKIE = "ghostless_demo_sid"
@@ -326,6 +328,8 @@ def _build_jobs_where(
     only_new: bool = False,
     company: str = "",
 ) -> tuple[str, list]:
+    if len(q) > 160 or len(q.split(maxsplit=10)) > 10:
+        raise HTTPException(422, "Search must contain at most 160 characters and 10 terms.")
     where = [visible_jobs_sql("j")]
     params: list = []
 
@@ -423,6 +427,10 @@ def _cached_metrics(path: Path, mode: str, generation: int) -> dict:
     return _query_metrics()
 
 
+def _public_index_state() -> dict:
+    return {**LIVE_INDEX_STATE, "last_error": "refresh_failed" if LIVE_INDEX_STATE.get("last_error") else None}
+
+
 def _collect_live_metrics() -> dict:
     with closing(get_conn()) as conn:
         generation, dirty = conn.execute("SELECT generation, dirty FROM index_cache WHERE id=1").fetchone()
@@ -435,7 +443,7 @@ def _collect_live_metrics() -> dict:
         "index_state": _inventory_state(active_jobs),
         "live_jobs": active_jobs,
         "scan_running": SCAN_STATE["running"] or bool(LIVE_INDEX_STATE.get("running")),
-        "indexing": dict(LIVE_INDEX_STATE),
+        "indexing": _public_index_state(),
         "events": get_event_counters(),
     }
 
@@ -525,8 +533,8 @@ def serve_public_page(request: Request):
     content = UI_PATH.with_name(path[1:] + ".html").read_text(encoding="utf-8")
     description = {
         "/pricing": "Compare Ghostless Free and Pro plans for saved Scouts, tracked roles, your in-app inbox, email digests and data export.",
-        "/privacy": "Learn what stays in your browser, how Ghostless handles account data, and how to manage preferences, export or delete your workspace.",
-        "/terms": "Read Ghostless terms for using employer listings, checking dates, managing a subscription and requesting a refund.",
+        "/privacy": "See where Ghostless stores data, how to withdraw consent, export or delete your Workspace and contact the Grievance Officer.",
+        "/terms": "Read Ghostless eligibility and usage terms, digital delivery, cancellation, 14-day refunds and the employer correction policy.",
     }[path]
     if path == "/pricing":
         db = saas.RUNTIME.db if saas.RUNTIME.ready else None
@@ -767,6 +775,7 @@ def api_rss_feed(
 
 @app.get("/api/export/csv", response_class=PlainTextResponse)
 def api_export_csv(
+    request: Request,
     status: str = "NEW",
     min_score: int = 60,
     limit: int = Query(500, ge=1, le=5000),
@@ -781,6 +790,9 @@ def api_export_csv(
     one_per_company: bool = False,
     sort: str = "score",
 ):
+    saas.RUNTIME.throttle("csv", request.client.host if request.client else "unknown", 10)
+    if _is_live_index():
+        limit = min(limit, 1000)
     where_sql, params = _build_jobs_where(
         q=q, tier=tier, loc=loc, lane=lane, status=status, freshness=freshness,
         hide_applied=hide_applied, min_score=min_score, only_new=only_new, company=company,
@@ -894,7 +906,7 @@ def api_stats():
     stats["auto_form_jobs"] = cur.execute(
         f"SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND apply_lane = 'AUTO_FORM' AND {visible}"
     ).fetchone()[0]
-    stats["contacts_total"] = cur.execute("SELECT COUNT(*) FROM contacts").fetchone()[0]
+    stats["contacts_total"] = 0 if _is_live_index() else cur.execute("SELECT COUNT(*) FROM contacts").fetchone()[0]
     for key in ("fresh_jobs", "fresh_72h_jobs", "active_tier_jobs", "aging_jobs", "ghost_jobs",
                 "reposted_jobs", "companies_indexed", "index_state"):
         stats[key] = metrics[key]
@@ -922,7 +934,7 @@ def api_stats():
         for key in ("total_jobs", "new_jobs", "hot_jobs"):
             stats["last_run"].pop(key, None)
     stats["scan_running"] = SCAN_STATE["running"] or bool(LIVE_INDEX_STATE.get("running"))
-    stats["indexing"] = dict(LIVE_INDEX_STATE)
+    stats["indexing"] = _public_index_state()
     stats["events"] = get_event_counters()
     conn.close()
     return stats
@@ -1128,12 +1140,6 @@ def api_jobs(
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=10, le=200),
 ):
-    if q.strip() and not _is_bot_request(request):
-        increment_event("searches")
-
-    conn = get_conn()
-    cur = conn.cursor()
-
     where_sql, params = _build_jobs_where(
         q=q,
         tier=tier,
@@ -1147,13 +1153,15 @@ def api_jobs(
         company=company,
     )
 
+    if q.strip() and not _is_bot_request(request):
+        increment_event("searches")
     offset = (page - 1) * page_size
-    rows, total = _query_job_rows(
-        conn, cols=_JOB_COLUMNS, where_sql=where_sql, params=params, sort=sort,
-        one_per_company=one_per_company, limit=page_size, offset=offset,
-    )
-    active_jobs = cur.execute(f"SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND {visible_jobs_sql()}").fetchone()[0]
-    conn.close()
+    with closing(get_conn()) as conn:
+        rows, total = _query_job_rows(
+            conn, cols=_JOB_COLUMNS, where_sql=where_sql, params=params, sort=sort,
+            one_per_company=one_per_company, limit=page_size, offset=offset,
+        )
+        active_jobs = conn.execute(f"SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND {visible_jobs_sql()}").fetchone()[0]
     return {
         "mode": _runtime_mode(),
         "index_state": _inventory_state(active_jobs),
@@ -1265,6 +1273,8 @@ def api_companies(
 
 @app.get("/api/companies/{company_name}/contacts")
 def api_company_contacts(company_name: str):
+    if _is_live_index():
+        raise HTTPException(404, "Not Found")
     conn = get_conn()
     cur = conn.cursor()
     nc = norm_name(company_name)
@@ -1404,8 +1414,9 @@ async def _bg_scan():
         sync_master_and_existing_feeds()
         res = await run_full_scan(max_concurrency=60)
         SCAN_STATE["last_result"] = res
-    except Exception as e:
-        SCAN_STATE["error"] = str(e)
+    except Exception as exc:
+        logger.error("Background scan failed (%s)", type(exc).__name__)
+        SCAN_STATE["error"] = "scan_failed"
     finally:
         SCAN_STATE["running"] = False
 
@@ -1416,7 +1427,7 @@ async def api_trigger_scan():
         return {
             "started": False,
             "live_index": True,
-            "indexing": dict(LIVE_INDEX_STATE),
+            "indexing": _public_index_state(),
             "message": "Live Public Index automatically refreshes 200+ verified ATS boards every 6 hours in the background.",
         }
     if _is_demo():
@@ -1433,7 +1444,8 @@ async def api_trigger_scan():
 
 @app.get("/api/scan/status")
 def api_scan_status():
-    return {**SCAN_STATE, "mode": _runtime_mode(), "indexing": dict(LIVE_INDEX_STATE)}
+    return {**SCAN_STATE, "error": "scan_failed" if SCAN_STATE.get("error") else None,
+            "mode": _runtime_mode(), "indexing": _public_index_state()}
 
 
 @app.post("/api/apply/{job_hash}")

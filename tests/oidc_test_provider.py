@@ -145,6 +145,8 @@ def build_app(state: ProviderState) -> FastAPI:
             "iat": now,
             "exp": now - 600 if "expired" in state.tamper else now + 300,
         }
+        if "azp" in state.tamper:
+            claims["azp"] = "different-client"
         if "signature" in state.tamper:
             other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
             id_token = jwt.encode(claims, other, algorithm="RS256", headers={"kid": state.kid})

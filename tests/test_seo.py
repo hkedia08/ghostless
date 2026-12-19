@@ -119,8 +119,13 @@ def test_trust_pages_are_public_and_use_safe_contact_and_canonical_urls(client, 
     for path, phrases in {
         "/pricing": ["3 saved Scouts", "50 tracked roles", "25 saved Scouts", "500 tracked roles", "₹", "US$",
                      "Priority JSON export", "14 days", "Pro billing coming soon"],
-        "/privacy": ["résumé", "OpenID Connect", "PostgreSQL", "metrics", "deletion"],
-        "/terms": ["guarantee employment", "automatic job applications", "Cancel renewal", "14 days"],
+        "/privacy": ["résumé", "OpenID Connect", "PostgreSQL", "metrics", "deletion", "Grievance Officer",
+                     "localStorage", "UAE North", "sslmode=require", "7-day automated backups", "Asia Pacific",
+                     "Central India", "Identity Deletion Request", "30 days", "DPDP §14", "Data Protection Board of India",
+                     "GDPR", "Minor Erasure Request", "/api/me/export", "/api/me/delete"],
+        "/terms": ["guarantee employment", "automatic job applications", "Cancel renewal", "14 days",
+                   'id="refunds"', 'id="employer-policy"', "48-hour good-faith review", "5–7 business days",
+                   "full refund", "official company domain", "e-mandate", "No physical shipping", "12 months", "₹500"],
     }.items():
         assert f'href="{path}"' in home.split("<footer")[1]
         res = client.get(path)
@@ -130,8 +135,68 @@ def test_trust_pages_are_public_and_use_safe_contact_and_canonical_urls(client, 
         assert all(phrase in res.text for phrase in phrases)
         assert "{{" not in res.text
         assert "Upgrade to Pro" not in res.text
+        if path != "/pricing":
+            assert all(token in res.text for token in ("18+", "December 2026", "Harsh Kedia", "Hyderabad, Telangana"))
+            assert 'href="mailto:help@example.com"' in res.text.split("</article>")[0]
+        footer = res.text.split("<footer>")[1]
+        for href in ("/terms#refunds", "/terms#employer-policy", "mailto:help@example.com"):
+            assert f'href="{href}"' in footer
+    assert 'href="/terms#employer-policy">Support &amp; Corrections' in home
     monkeypatch.setenv("SAAS_SUPPORT_EMAIL", 'a"><script>bad()</script>@test.example')
-    assert "mailto:harshkedia600@gmail.com" in client.get("/privacy").text
+    for path in ("/privacy", "/terms"):
+        text = client.get(path).text
+        assert "mailto:harshkedia600@gmail.com" in text and "bad()" not in text
+
+
+@pytest.mark.parametrize("path", ["/api/jobs", "/api/feed.xml", "/api/export/csv"])
+def test_query_limits_reject_instead_of_truncating(live_index, path):
+    for query in ("x" * 161, " ".join(["a"] * 11), " ".join(["engineer"] * 200)):
+        result = live_index.get(path, params={"q": query})
+        assert result.status_code == 422 and "10 terms" in result.json()["detail"]
+    assert live_index.get(path, params={"q": "x " * 9 + "y" * 142}).status_code == 200
+
+
+def test_live_csv_caps_rows_and_limits_each_client(live_index):
+    import csv
+    import io
+
+    with closing(get_conn()) as conn, conn:
+        conn.executemany(
+            "INSERT INTO jobs (job_hash, company_name, tier, title, url, first_seen_at, last_seen_at)"
+            " VALUES (?, 'Stripe', 'A', '=Test', 'https://example.test/job', '2026-01-01', '2026-01-02')",
+            [(str(i),) for i in range(1001)],
+        )
+    result = live_index.get("/api/export/csv?min_score=0&limit=5000")
+    assert result.headers["x-export-limit"] == "1000" and result.headers["x-export-truncated"] == "true"
+    rows = list(csv.DictReader(io.StringIO(result.text)))
+    assert len(rows) == 1000 and all(row["title"] == "'=Test" for row in rows)
+    for _ in range(9):
+        assert live_index.get("/api/export/csv?limit=1").status_code == 200
+    limited = live_index.get("/api/export/csv", headers={"X-Forwarded-For": "203.0.113.1"})
+    assert limited.status_code == 429 and limited.headers["retry-after"] == "60"
+    other = TestClient(app, client=("203.0.113.2", 9000))
+    try:
+        assert other.get("/api/export/csv").status_code == 200
+    finally:
+        other.close()
+
+
+def test_live_contacts_and_raw_status_errors_are_private(live_index, monkeypatch):
+    from jobos import server
+
+    with closing(get_conn()) as conn, conn:
+        conn.execute("INSERT INTO contacts (company_name,norm_company,full_name) VALUES ('Stripe','stripe','Local Only')")
+    assert live_index.get("/api/companies/Stripe/contacts").status_code == 404
+    assert live_index.get("/api/stats").json()["contacts_total"] == 0
+    monkeypatch.setitem(server.SCAN_STATE, "error", "sensitive failure detail")
+    monkeypatch.setitem(LIVE_INDEX_STATE, "last_error", "sensitive failure detail")
+    for path in ("/healthz", "/api/stats/live", "/api/stats", "/api/scan/status"):
+        result = live_index.get(path)
+        assert result.status_code == 200 and "sensitive failure detail" not in result.text
+        assert result.json()["indexing"]["last_error"] == "refresh_failed"
+    assert live_index.get("/api/scan/status").json()["error"] == "scan_failed"
+    monkeypatch.setenv("JOBOS_LIVE_INDEX", "0")
+    assert live_index.get("/api/companies/Stripe/contacts").json()["contacts"][0]["full_name"] == "Local Only"
 
 
 @pytest.mark.parametrize("base", [None, "https://jobs.example.test///"])

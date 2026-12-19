@@ -334,6 +334,37 @@ def test_lever_board_retries_transient_failures_without_fabrication(failure, cap
         assert len(jobs) == 1 and jobs[0]["url"] == listing["hostedUrl"]
 
 
+@pytest.mark.parametrize("size_header", [True, False])
+def test_live_board_response_cap_stops_stream_without_parsing(monkeypatch, size_header):
+    import asyncio
+
+    import httpx
+
+    from jobos import live_index
+
+    reads = []
+    board = {"name": "Fixture", "ats_type": "lever", "url": "https://api.lever.co/v0/postings/fixture"}
+
+    class Stream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for i in range(3):
+                reads.append(i)
+                yield b" " * 65536
+
+    def handler(request):
+        assert request.headers["accept-encoding"] == "identity"
+        return httpx.Response(200, headers={"Content-Length": "196608"} if size_header else {}, stream=Stream())
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await live_index._fetch_single_board(client, asyncio.Semaphore(1), board)
+
+    assert live_index.MAX_BOARD_BYTES == 15 * 1024 * 1024
+    monkeypatch.setattr(live_index, "MAX_BOARD_BYTES", 65536)
+    assert asyncio.run(run()) == (board, [], False)
+    assert reads == ([] if size_header else [0, 1])
+
+
 @pytest.mark.parametrize("mode", ["live", "local", "both"])
 def test_legacy_synthetic_rows_are_excluded_everywhere_without_deleting_data(tmp_path, monkeypatch, mode):
     import csv

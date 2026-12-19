@@ -74,6 +74,18 @@
     main a:not(.action) { display:inline-flex; align-items:center; min-height:44px; max-width:100% }
     table { width:100%; border-collapse:collapse; text-align:left }
     th,td { padding:10px 6px; border-bottom:1px solid var(--line) }
+    .policy { max-width:78ch }
+    .policy h2[id] { scroll-margin-top:20px }
+    .policy h2:target { color:var(--blue) }
+    .policy a:not(.action) { display:inline; text-decoration:underline }
+    .policy .policy-links a { display:inline-flex }
+    .policy table { table-layout:fixed; font-size:.94rem }
+    .policy caption { text-align:left; font-weight:600; padding-top:8px }
+    .policy th,.policy td { vertical-align:top; padding:12px 8px; overflow-wrap:anywhere }
+    .policy th:first-child { width:39% }
+    .policy td { color:var(--muted) }
+    .policy code { font-size:.92em }
+    footer nav { gap:4px 18px; font-size:.9rem }
     .disclaimer { font-size:.9rem }
     @media(max-width:600px) {
       header nav { gap:0 12px; padding-block:6px; font-size:.86rem }
@@ -99,7 +111,13 @@
     {{content}}
     <p>Questions? <a href="mailto:{{mailto}}">{{support}}</a></p>
   </main>
-  <footer><nav aria-label="About Ghostless"><a href="/pricing">Pricing</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a></nav></footer>
+  <footer>
+    <nav aria-label="About Ghostless">
+      <a href="/pricing">Pricing</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a>
+      <a href="/terms#refunds">Refunds</a><a href="/terms#employer-policy">Employer Corrections</a>
+      <a href="mailto:{{mailto}}">Contact</a>
+    </nav>
+  </footer>
   <script>
     document.querySelector('footer a[href="' + location.pathname + '"]')?.setAttribute('aria-current','page');
     document.getElementById('themeBtn').onclick = () => {

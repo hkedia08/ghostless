@@ -26,7 +26,7 @@ Problems are logged by name only, without values.
 | `SAAS_OIDC_ISSUER` | Exact issuer URL of your OIDC provider/tenant (HTTPS; plain HTTP only for loopback testing). Discovery must return the same issuer. |
 | `SAAS_OIDC_CLIENT_ID` / `SAAS_OIDC_CLIENT_SECRET` | The **Ghostless-specific** confidential client registration. |
 | `SAAS_PUBLIC_ORIGIN` | Public origin of this deployment, for example `https://ghostless.example.com` (no path). The redirect URI is exactly `<origin>/auth/callback`. Writes must come from this origin. Plain HTTP is accepted only for loopback development: `http://localhost[:port]`, a loopback IP, or exactly `http://ghostless.localhost[:port]` (an optional local host name; see Local testing). |
-| `SAAS_DATABASE_URL` | Account database. Use a **separate Postgres database** for hosted use (`postgresql://…`). `sqlite:///absolute/path.db` is supported for single-instance or local use. In-memory databases are rejected. |
+| `SAAS_DATABASE_URL` | Use a **separate Postgres database** for hosted use. Non-loopback PostgreSQL URLs must explicitly specify `sslmode=require`, `verify-ca` or `verify-full` (preferred). Local `sqlite:///absolute/path.db` files are supported. In-memory databases are rejected. |
 
 Optional tuning: `SAAS_INBOX_CHECK_MINUTES` (default 30, minimum 5) and
 `SAAS_INBOX_FIRST_DELAY_SECONDS` (default 60). Accounts are always disabled in synthetic demo mode.
@@ -159,11 +159,17 @@ notes, identity claims or IP addresses are recorded. Turning metrics off deletes
 activity days. Anonymous action totals have no account reference and remain after deletion.
 
 Operators can read aggregates (distinct active and returning accounts, action totals) and recent
-feedback with:
+feedback using an existing, migrated database. `accounts-report` only reads data; it never creates
+or upgrades the schema. Use a read-only database role and supply the URL through a secret store.
 
 ```bash
-SAAS_DATABASE_URL=postgresql://… ghostless accounts-report --days 28 --feedback 20
+ghostless accounts-report --days 28 --feedback 20
 ```
+
+The hosted `/privacy` and `/terms` pages describe the operator, regions, backup retention, support
+commitments and payment policies of the official Ghostless service. Self-hosters must review these
+details for their own deployment and set `SAAS_SUPPORT_EMAIL` to a monitored mailbox. Requests for
+identity deletion, employer corrections and refunds go to that mailbox; they are not automated.
 
 ## Local testing
 

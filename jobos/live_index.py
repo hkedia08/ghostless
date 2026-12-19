@@ -36,6 +36,7 @@ if not PUBLIC_INDEX_PATH.exists():
     PUBLIC_INDEX_PATH = Path(__file__).resolve().parent / "_catalog" / "public_index.json"
 DEFAULT_REFRESH_INTERVAL_HOURS = 6.0
 DEFAULT_CONCURRENCY = 10
+MAX_BOARD_BYTES = 15 * 1024 * 1024
 logger = logging.getLogger(__name__)
 
 LIVE_INDEX_STATE: dict[str, Any] = {
@@ -147,14 +148,25 @@ async def _fetch_single_board(
     async with sem:
         for attempt in range(2):
             try:
-                resp = await client.get(url, timeout=10.0 if attempt == 0 else 30.0, follow_redirects=False)
-                if (resp.status_code == 429 or resp.status_code >= 500) and attempt == 0:
-                    await asyncio.sleep(1.0)
-                    continue
-                if resp.status_code != 200:
-                    logger.warning("ATS board %s failed: HTTP %s", board["name"], resp.status_code)
-                    return (board, [], False)
-                payload = resp.json()
+                async with client.stream("GET", url, timeout=10.0 if attempt == 0 else 30.0,
+                                         follow_redirects=False, headers={"Accept-Encoding": "identity"}) as resp:
+                    if resp.status_code != 200:
+                        if (resp.status_code == 429 or resp.status_code >= 500) and attempt == 0:
+                            await asyncio.sleep(1.0)
+                            continue
+                        logger.warning("ATS board %s failed: HTTP %s", board["name"], resp.status_code)
+                        return (board, [], False)
+                    if int(resp.headers.get("content-length", "0")) > MAX_BOARD_BYTES:
+                        logger.warning("ATS board %s failed: response too large", board["name"])
+                        return (board, [], False)
+                    body = bytearray()
+                    async for chunk in resp.aiter_bytes(chunk_size=64 * 1024):
+                        if len(body) + len(chunk) > MAX_BOARD_BYTES or resp.num_bytes_downloaded > MAX_BOARD_BYTES:
+                            logger.warning("ATS board %s failed: response too large", board["name"])
+                            return (board, [], False)
+                        body.extend(chunk)
+                text = body.decode("utf-8-sig")
+                payload = json.loads(text)
                 key = {"greenhouse": "jobs", "ashby": "jobs", "smartrecruiters": "content"}.get(ats_type)
                 if ats_type == "lever":
                     rows = payload
@@ -162,7 +174,7 @@ async def _fetch_single_board(
                     rows = payload.get(key) if isinstance(payload, dict) else None
                 if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
                     raise ValueError("ATS response does not contain a valid listing collection")
-                jobs = parse_jobs_from_response(ats_type, cfg, resp.text, resp.status_code)
+                jobs = parse_jobs_from_response(ats_type, cfg, text, resp.status_code)
                 if len(jobs) != len(rows) or any(not job.get("title") or not job.get("url") for job in jobs):
                     raise ValueError("ATS response contains incomplete or invalid listings")
                 return (board, jobs, True)
@@ -170,7 +182,7 @@ async def _fetch_single_board(
                 if attempt == 0:
                     await asyncio.sleep(0.35)
                 else:
-                    logger.warning("ATS board %s failed: %s: %s", board["name"], type(exc).__name__, exc)
+                    logger.warning("ATS board %s failed (%s)", board["name"], type(exc).__name__)
         return (board, [], False)
 
 
@@ -388,6 +400,7 @@ async def refresh_live_index(
     if own_client:
         client = httpx.AsyncClient(
             headers=headers,
+            trust_env=False,
             http2=False,
             follow_redirects=False,
             limits=httpx.Limits(max_connections=bounded * 2, max_keepalive_connections=bounded),
@@ -417,7 +430,8 @@ async def refresh_live_index(
         await asyncio.to_thread(_finish_crawl, started, t0, len(boards), total_ok, total_err, total_new)
         await asyncio.to_thread(rebuild_seo_snapshot)
     except Exception as exc:
-        LIVE_INDEX_STATE["last_error"] = str(exc)
+        LIVE_INDEX_STATE["last_error"] = "refresh_failed"
+        logger.error("Live index refresh failed (%s)", type(exc).__name__)
         raise
     finally:
         if own_client and client is not None:
@@ -478,7 +492,8 @@ async def live_index_background_loop(interval_hours: float = DEFAULT_REFRESH_INT
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                LIVE_INDEX_STATE["last_error"] = str(exc)
+                LIVE_INDEX_STATE["last_error"] = "refresh_failed"
+                logger.warning("Background index refresh failed (%s); retrying next cycle", type(exc).__name__)
             await asyncio.sleep(sleep_sec)
     except asyncio.CancelledError:
         return

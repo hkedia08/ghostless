@@ -13,6 +13,36 @@ expect = accounts.expect
 
 
 @pytest.mark.parametrize("width,height", [(390, 844), (1366, 900)])
+def test_policy_navigation_and_contacts(live, width, height, monkeypatch):
+    browser, origin = live
+    monkeypatch.setenv("SAAS_SUPPORT_EMAIL", "support+privacy@example.test")
+    page, errors = accounts.new_page(browser, origin, width=width, height=height)
+    page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+    expect(page.locator(".apply-link").first).to_be_visible()
+    if width == 390:
+        box = page.locator(".apply-link").first.bounding_box()
+        print("Guest Apply bottom", box["y"] + box["height"])
+        assert box["y"] + box["height"] <= 760
+    page.locator("footer").get_by_role("link", name="Support & Corrections").click()
+    expect(page).to_have_url(origin + "/terms#employer-policy")
+    expect(page.locator("#employer-policy")).to_be_in_viewport()
+    for label, path in (("Privacy", "/privacy"), ("Refunds", "/terms#refunds"),
+                        ("Employer Corrections", "/terms#employer-policy")):
+        page.locator("footer").get_by_role("link", name=label, exact=True).click()
+        expect(page).to_have_url(origin + path)
+        if "#" in path:
+            expect(page.locator("#" + path.split("#")[1])).to_be_in_viewport()
+        else:
+            expect(page.locator("table")).to_contain_text("UAE North")
+        expect(page.locator("footer").get_by_role("link", name="Contact")).to_have_attribute(
+            "href", "mailto:support+privacy@example.test")
+        accounts.no_horizontal_overflow(page)
+        page.locator("#themeBtn").click()
+        accounts.no_horizontal_overflow(page)
+    assert not errors, errors
+
+
+@pytest.mark.parametrize("width,height", [(390, 844), (1366, 900)])
 @pytest.mark.parametrize("theme", ["dark", "light"])
 def test_company_to_workspace_handoff(live, width, height, theme):
     browser, origin = live

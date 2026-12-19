@@ -201,6 +201,12 @@ def test_disabled_by_default_keeps_guest_app_working(tmp_path, monkeypatch):
     ({"SAAS_OIDC_ISSUER": "http://ghostless.localhost"}, "SAAS_OIDC_ISSUER must be"),
     ({"SAAS_DATABASE_URL": "sqlite:///:memory:"}, "no in-memory database"),
     ({"SAAS_DATABASE_URL": "mysql://db/x"}, "SAAS_DATABASE_URL must be"),
+    ({"SAAS_DATABASE_URL": "postgresql://db.example.test/accounts"}, "sslmode=require"),
+    ({"SAAS_DATABASE_URL": "postgresql://db.example.test/accounts?sslmode=prefer"}, "sslmode=require"),
+    ({"SAAS_DATABASE_URL": "postgresql://db.example.test/accounts?sslmode=require&sslmode=disable"}, "sslmode=require"),
+    ({"SAAS_DATABASE_URL": "postgresql://localhost/accounts?host=db.example.test"}, "sslmode=require"),
+    ({"SAAS_DATABASE_URL": "postgresql://localhost/accounts?hostaddr=192.0.2.1"}, "sslmode=require"),
+    ({"SAAS_DATABASE_URL": "postgresql://[bad/accounts"}, "SAAS_DATABASE_URL must be"),
 ])
 def test_partial_or_invalid_config_never_enables_sign_in(env, monkeypatch, caplog, override, problem):
     for key, value in override.items():
@@ -299,7 +305,7 @@ def test_state_must_be_bound_to_browser_and_single_use(server, provider):
     assert account(attacker)["authenticated"] is False
 
 
-@pytest.mark.parametrize("fault", ["nonce", "aud", "iss", "expired", "signature", "hs256", "discovery_issuer"])
+@pytest.mark.parametrize("fault", ["nonce", "aud", "azp", "iss", "expired", "signature", "hs256", "discovery_issuer"])
 def test_bad_id_tokens_are_rejected(server, provider, fault, caplog):
     provider.state.tamper.add(fault)
     RUNTIME.provider._metadata = None
@@ -318,6 +324,32 @@ def test_bad_id_tokens_are_rejected(server, provider, fault, caplog):
 def test_cancelled_sign_in(server, provider):
     assert sign_in(server, provider, "x", decision="deny").headers["location"] == "/?signin=cancelled"
     assert account(server)["authenticated"] is False
+
+
+@pytest.mark.parametrize("destination", [
+    "localhost/db", "127.0.0.1:5432/db", "[::1]/db", "db.example.test/db?sslmode=require",
+    "db.example.test/db?sslmode=verify-ca", "db.example.test/db?sslmode=verify-full",
+])
+def test_account_config_secure_connections_and_redacted_repr(env, monkeypatch, destination):
+    from jobos.saas import billing, config, email
+
+    monkeypatch.setenv("SAAS_DATABASE_URL", f"postgresql://test:db-placeholder@{destination}")
+    settings, problems = config.load()
+    assert settings and not problems
+    assert CLIENT_SECRET not in repr(settings) and "db-placeholder" not in repr(settings)
+    assert settings.database_url not in repr(settings)
+    payment = billing.Config(key="key-placeholder", webhook_secret="webhook-placeholder")
+    delivery = email.Config("smtp", "service@example.test", key="smtp-placeholder")
+    assert "placeholder" not in repr((payment, delivery))
+
+
+def test_oidc_ignores_environment_proxies(server, provider, monkeypatch):
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.setenv(key, "http://127.0.0.1:1")
+    for key in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(key, raising=False)
+    assert sign_in(server, provider, "no-proxy").headers["location"] == "/?signin=welcome"
+    assert account(server)["authenticated"] is True
 
 
 # ---------------------------------------------------------------- authorization and isolation
@@ -762,6 +794,7 @@ def test_accounts_report_cli_prints_aggregates_and_feedback(server, provider, mo
 
     sign_in(server, provider, "alice")
     write(server, "POST", "/api/me/feedback", json={"kind": "idea", "message": "Weekly digest please"})
+    monkeypatch.setattr(Database, "migrate", lambda self: pytest.fail("report must not migrate the database"))
     monkeypatch.setattr("sys.argv", ["ghostless", "accounts-report", "--days", "7", "--feedback", "5"])
     cli.main()
     report = json.loads(capsys.readouterr().out)
@@ -771,6 +804,17 @@ def test_accounts_report_cli_prints_aggregates_and_feedback(server, provider, mo
     monkeypatch.setenv("SAAS_DATABASE_URL", "")
     with pytest.raises(SystemExit):
         cli.main()
+
+
+def test_accounts_report_never_creates_missing_database(tmp_path, monkeypatch, capsys):
+    from jobos import cli
+
+    path = tmp_path / "uninitialized" / "accounts.db"
+    monkeypatch.setenv("SAAS_DATABASE_URL", "sqlite:///" + str(path))
+    with pytest.raises(SystemExit, match="1"):
+        cli._accounts_report(7, 0)
+    assert "cannot read the account database" in capsys.readouterr().err
+    assert not path.parent.exists()
 
 
 def test_expired_and_idle_sessions_are_rejected(server, provider):

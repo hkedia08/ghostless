@@ -111,9 +111,16 @@ ghostless serve --host 127.0.0.1 --port 8765
 
 ### Run with Docker
 
+The [image workflow](.github/workflows/docker-publish.yml) builds `Dockerfile` on pushes to `main`
+or a manual run on `main`. It publishes `ghcr.io/hkedia08/ghostless:latest` and
+`ghcr.io/hkedia08/ghostless:sha-<full-commit-sha>` with the built-in GitHub Actions token.
+After the first publish, check **Package settings → Change visibility → Public**. A public
+repository alone does not make its image public. [Public packages are free to host](https://docs.github.com/en/billing/concepts/product-billing/github-packages)
+and support anonymous pulls. Publishing an image does not deploy it.
+
 ```bash
 # Live Public Index container (JOBOS_LIVE_INDEX=1, port 8765)
-docker build -f Dockerfile.demo -t ghostless:v3 .
+docker build -f Dockerfile -t ghostless:v3 .
 docker run -p 8765:8765 ghostless:v3
 
 # Or personal local stack via Docker Compose
@@ -148,14 +155,14 @@ Available MCP tools:
 
 | Endpoint | Description |
 |---|---|
-| `GET /api/jobs` | Search & filter live openings (`q`, `loc`, `company`, `freshness`, `one_per_company`, `sort`) |
+| `GET /api/jobs` | Search & filter live openings (`q`, `loc`, `company`, `freshness`, `one_per_company`, `sort`). Search, RSS and CSV accept at most 160 characters and 10 terms in `q`. |
 | `GET /api/ghost-index` | Public company ghost & freshness leaderboard (`sort`, `min_jobs`, `q`) |
 | `GET /api/feed.xml` | Valid RSS 2.0 XML feed honoring active query/location/company/freshness filters |
 | `GET /api/scout/snapshot` | One consistent snapshot of up to 1,000 recently indexed listings with source health for browser Scout |
 | `GET /api/scout/feed.xml` | Stateless Scout RSS 2.0 feed (`required`, `preferred`, `excluded`, `freshness`, `limit`) |
 | `GET /api/scout/plan/status` & `POST /api/scout/plan` | Optional server AI criteria proposal; disabled unless `GHOSTLESS_AI_*` env vars are set |
 | `GET /api/stats/live` & `GET /healthz` | Indexed companies, live/fresh/ghost counts, crawl status & cookieless counters |
-| `GET /api/export/csv` | Export filtered roles to CSV |
+| `GET /api/export/csv` | Export filtered roles to CSV. Up to 1,000 rows in live mode and 10 requests per minute per client IP per process. |
 | `GET /companies/{slug}`, `GET /jobs/{region}` | Public employer and regional pages. Regions: `india`, `us`, `europe`, `remote`. |
 | `GET /api/companies/{slug}`, `GET /api/jobs/hubs/{region}` | Read-only JSON from the same crawl snapshot. |
 | `GET /sitemap.xml` | Canonical public pages, healthy active employers and hubs with at least five eligible roles. |

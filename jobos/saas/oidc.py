@@ -50,6 +50,7 @@ class Provider:
             code_challenge_method="S256",
             timeout=HTTP_TIMEOUT,
             follow_redirects=False,
+            trust_env=False,
             **kwargs,
         )
 
@@ -187,7 +188,8 @@ class Provider:
         if not isinstance(token_nonce, str) or not hmac.compare_digest(token_nonce.encode(), nonce.encode()):
             raise OidcError("ID token nonce mismatch")
         audience = claims.get("aud")
-        if isinstance(audience, list) and len(audience) > 1 and claims.get("azp") != self.config.client_id:
+        multiple_audiences = isinstance(audience, list) and len(audience) > 1
+        if ("azp" in claims or multiple_audiences) and claims.get("azp") != self.config.client_id:
             raise OidcError("ID token authorized party mismatch")
         subject = claims.get("sub")
         if not isinstance(subject, str) or not subject or len(subject) > 255:

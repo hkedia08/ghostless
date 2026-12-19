@@ -224,13 +224,16 @@ def public_page(path: str, title: str, description: str, content: str, *, extra:
     support = os.getenv("SAAS_SUPPORT_EMAIL", "").strip()
     if not valid_address(support):
         support = "harshkedia600@gmail.com"
+    mailto = quote(support, safe="@.-_+")
+    if path in {"/privacy", "/terms"}:
+        content = content.replace("{{contact}}", f'<a href="mailto:{mailto}">{escape(support)}</a>')
     base = _public_base_url()
     url = base + path
     schema = {"@type": "CollectionPage" if path.startswith(("/companies", "/jobs")) else "WebPage",
               "url": url, "name": title, "description": description}
     fields = {
         "canonical": escape(url), "image": escape(base + "/og-image.png"), "description": escape(description),
-        "title": escape(title), "content": content, "support": escape(support), "mailto": quote(support, safe="@.-_+"),
+        "title": escape(title), "content": content, "support": escape(support), "mailto": mailto,
         "metadata": jsonld(schema) + extra + ('<meta name="robots" content="noindex, follow">' if noindex else ""),
     }
     return re.sub(r"{{(\w+)}}", lambda m: fields[m[1]], _layout())

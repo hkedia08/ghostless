@@ -259,7 +259,6 @@ class Database:
             )
         else:
             self._path = Path(url[len("sqlite:///"):])
-            self._path.parent.mkdir(parents=True, exist_ok=True)
 
     @property
     def kind(self) -> str:
@@ -269,9 +268,10 @@ class Database:
         if self.pool:
             self.pool.close()
 
-    def _connect(self):
+    def _connect(self, *, read_only: bool = False):
         assert self._path is not None
-        conn = sqlite3.connect(str(self._path), timeout=15.0, isolation_level=None, check_same_thread=False)
+        path = self._path.resolve().as_uri() + "?mode=ro" if read_only else str(self._path)
+        conn = sqlite3.connect(path, uri=read_only, timeout=15.0, isolation_level=None, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA busy_timeout=15000")
@@ -289,7 +289,7 @@ class Database:
                     conn.execute("SET TRANSACTION READ ONLY")
                 yield Tx(conn, True)
             return
-        conn = self._connect()
+        conn = self._connect(read_only=read_only)
         try:
             if read_only:
                 conn.execute("PRAGMA query_only=ON")
@@ -301,6 +301,8 @@ class Database:
 
     def migrate(self) -> int:
         if not self.postgres:
+            assert self._path is not None
+            self._path.parent.mkdir(parents=True, exist_ok=True)
             conn = self._connect()
             try:
                 conn.execute("PRAGMA journal_mode=WAL")
