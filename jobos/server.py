@@ -521,7 +521,10 @@ def serve_sitemap(request: Request):
 def serve_ui(request: Request):
     if not UI_PATH.exists():
         raise HTTPException(status_code=404, detail="UI not found")
-    return UI_PATH.read_text(encoding="utf-8").replace("<!-- SEO_METADATA -->", _seo_metadata(request.url.path), 1)
+    return (UI_PATH.read_text(encoding="utf-8")
+            .replace("<!-- THEME_HEAD -->", seo.theme_head(), 1)
+            .replace("<!-- THEME_BUTTON -->", seo.THEME_BUTTON, 1)
+            .replace("<!-- SEO_METADATA -->", _seo_metadata(request.url.path), 1))
 
 
 @app.get("/pricing", response_class=HTMLResponse)
@@ -540,11 +543,15 @@ def serve_public_page(request: Request):
         db = saas.RUNTIME.db if saas.RUNTIME.ready else None
         active = bool(db and db.billing.provider)
         notice = "Checking your plan…" if active else "Pro billing coming soon — Free tier is active"
-        if not db or not db.billing.requested:
-            notice += ". While billing is off, signed-in accounts keep 10 Scouts and 500 tracked roles."
         preview = not db or not db.billing.requested
-        content = content.replace("{{preview}}", "Free preview: 10 Scouts and 500 tracked roles until billing launches."
-                                  if preview else "")
+        content = content.replace("{{preview}}", (
+            '<aside class="preview"><strong>Free Preview</strong><span>Enjoy 10 Scouts and 500 tracked roles '
+            'with a free account until Pro launches. Standard limits are shown below.</span></aside>'
+        ) if preview else "")
+        content = content.replace("{{pro_status}}", "Available" if active else "Coming soon")
+        content = content.replace("{{limits_label}}", "After launch" if preview else "Plan limits")
+        content = content.replace("{{pro_note}}", "Manage or cancel renewal in your Workspace." if active
+                                  else "No payment needed. We’ll never upgrade you automatically.")
         content = content.replace("{{signup}}", '<a class="action primary" href="/auth/login?next=/?workspace=scouts">'
                                   'Sign in free (10 preview Scouts)</a>' if preview and db else "")
         if not active:
@@ -645,7 +652,10 @@ def api_ghost_index(
     min_jobs: int = Query(1, ge=1, le=500),
     limit: int = Query(100, ge=1, le=500),
 ):
-    return query_ghost_index(q=q, sort=sort, min_jobs=min_jobs, limit=limit)
+    result = query_ghost_index(q=q, sort=sort, min_jobs=min_jobs, limit=limit)
+    for company in result["items"]:
+        company["slug"] = seo.canonical_slug(company["company_name"])
+    return result
 
 
 def _feed_base_url(request: Request) -> str:
@@ -805,7 +815,7 @@ def api_export_csv(
     try:
         rows, total = _query_job_rows(
             conn, cols=", ".join(f"j.{column}" for column in columns), where_sql=where_sql, params=params,
-            sort=sort, one_per_company=one_per_company, limit=limit,
+            sort=sort, one_per_company=one_per_company and not company, limit=limit,
         )
     finally:
         conn.close()
@@ -947,9 +957,9 @@ def _query_job_rows(
     """Keep opening pages and filtered exports on identical ordering and grouping."""
     if one_per_company:
         rank_order = (
-            "j.days_open ASC NULLS LAST, j.fit_score DESC"
+            "j.days_open ASC NULLS LAST, j.repost_count ASC, j.fit_score DESC, j.job_hash"
             if sort in ("freshest", "newest")
-            else "j.fit_score DESC, j.days_open ASC"
+            else "j.fit_score DESC, j.days_open ASC NULLS LAST, j.job_hash"
         )
         outer_order = (
             "days_open ASC NULLS LAST, fit_score DESC, company_name ASC"
@@ -965,7 +975,10 @@ def _query_job_rows(
                 WHERE {where_sql}
             )
         """
-        total = conn.execute(cte + "SELECT COUNT(*) FROM ranked WHERE rn = 1", params).fetchone()[0]
+        total = conn.execute(
+            f"SELECT COUNT(DISTINCT j.company_name) FROM jobs j JOIN companies c ON c.name = j.company_name WHERE {where_sql}",
+            params,
+        ).fetchone()[0]
         rows = conn.execute(
             cte + f"SELECT * FROM ranked WHERE rn = 1 ORDER BY {outer_order} LIMIT ? OFFSET ?",
             params + [limit, offset],
@@ -1159,7 +1172,7 @@ def api_jobs(
     with closing(get_conn()) as conn:
         rows, total = _query_job_rows(
             conn, cols=_JOB_COLUMNS, where_sql=where_sql, params=params, sort=sort,
-            one_per_company=one_per_company, limit=page_size, offset=offset,
+            one_per_company=one_per_company and not company, limit=page_size, offset=offset,
         )
         active_jobs = conn.execute(f"SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND {visible_jobs_sql()}").fetchone()[0]
     return {

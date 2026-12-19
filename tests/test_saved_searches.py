@@ -83,7 +83,7 @@ def select_hyderabad(page):
     page.locator("#filtersPanel > summary").click()
     page.get_by_role("group", name="Location filter").get_by_role("button", name="India", exact=True).click()
     page.get_by_role("group", name="Freshness filter").get_by_role("button", name="Recent (0-3d)", exact=True).click()
-    page.get_by_role("button", name="1 / Company", exact=True).click()
+    page.get_by_role("button", name="1 per company", exact=True).click()
     page.get_by_label("Company filter").select_option("Databricks")
     page.get_by_label("Sort openings").select_option("score")
     playwright.expect(page.locator("#resultMeta")).to_contain_text("1 matching roles")
@@ -92,6 +92,35 @@ def select_hyderabad(page):
 def open_resume(page):
     page.locator("#toolbox > summary").click()
     page.locator("#resumeBtn").click()
+
+
+def test_quick_filters_keep_full_company_results_and_follow_the_query(browser_app):
+    page, _ = browser_app
+    page.set_viewport_size({"width": 390, "height": 844})
+    open_app(page)
+    quick = page.get_by_role("group", name="Quick filters")
+    grouped = quick.get_by_role("button", name="1 per company")
+    search = page.get_by_role("textbox", name="Search openings")
+    stripe = page.locator(".job-card .comp-btn").filter(has_text="Stripe")
+    expect = playwright.expect
+    expect(stripe).to_have_count(1)
+    search.fill("Stripe")
+    expect(grouped).to_have_attribute("aria-pressed", "false")
+    expect(stripe).to_have_count(2)
+    search.clear()
+    expect(grouped).to_have_attribute("aria-pressed", "true")
+    expect(stripe).to_have_count(1)
+    for name in ("India", "US", "Europe", "Remote", "Fresh ≤3d"):
+        chip = quick.get_by_role("button", name=name, exact=True)
+        chip.click()
+        expect(chip).to_have_attribute("aria-pressed", "true")
+        expect(chip).to_be_focused()
+        chip.click()
+        expect(chip).to_have_attribute("aria-pressed", "false")
+    stripe.click()
+    expect(grouped).to_be_disabled()
+    expect(stripe).to_have_count(2)
+    assert page.evaluate("document.documentElement.scrollWidth") == 390
 
 
 @pytest.mark.parametrize("width", [390, 1280])
@@ -902,7 +931,8 @@ def test_scout_refreshes_external_hide_without_losing_note_draft(browser_app):
     expect(scout.locator(".job-card")).to_have_count(1)
     job_id = scout.locator(".job-card").get_attribute("data-job")
     scout.get_by_role("button", name="Date evidence").click()
-    open_app(other)
+    # The Ledger role is not Stripe's first listing in the grouped browse view.
+    other.goto("https://ghostless.test/?company=Stripe")
     card = other.locator(f'[data-job="{job_id}"]')
     card.get_by_role("button", name="Date evidence").click()
     other.locator("#jobNotes").fill("Saved in other tab")
@@ -1059,7 +1089,7 @@ def test_save_reload_restore_current_results_and_remove(browser_app, width):
     assert len(saved["items"]) == 1
     assert saved["items"][0]["filters"] == {
         "q": "Hyderabad", "loc": "india", "company": "Databricks",
-        "freshness": "fresh_72h", "one_per_company": True, "sort": "score",
+        "freshness": "fresh_72h", "one_per_company": False, "sort": "score",
     }
 
     conn = get_conn()
@@ -1082,8 +1112,8 @@ def test_save_reload_restore_current_results_and_remove(browser_app, width):
     playwright.expect(page.locator("#savedSearchStatus")).to_have_text("Search restored.")
     assert page.evaluate("S.loc") == "india"
     assert page.evaluate("S.freshness") == "fresh_72h"
-    assert page.evaluate("S.one_per_company") is True
-    assert any("q=Hyderabad" in url and "one_per_company=true" in url and "page=1" in url for url in requests)
+    playwright.expect(page.get_by_role("button", name="1 per company")).to_be_disabled()
+    assert any("q=Hyderabad" in url and "one_per_company=false" in url and "page=1" in url for url in requests)
     for selector in (".restore-search", ".saved-search-row button:last-child"):
         bounds = page.locator(selector).bounding_box()
         assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= width
@@ -1224,7 +1254,8 @@ def test_clean_visitor_role_city_evidence_apply_and_save(browser_app, width):
     playwright.expect(page.locator("#main .score-badge")).to_have_count(0)
     playwright.expect(page.locator("#main")).not_to_contain_text("UNVERIFIED COMPANY ESTIMATE")
     playwright.expect(page.locator("#main")).to_contain_text("Posted salary: INR 2,000,000 - 3,000,000")
-    playwright.expect(page.locator("#main")).to_contain_text("Confirm availability with employer")
+    playwright.expect(page.locator("#main .results-note")).to_contain_text("Confirm availability with employers")
+    playwright.expect(page.locator(".job-card .availability-note")).to_have_count(0)
     card = page.locator("#main .card").filter(has_text="AI Inference Platform")
     card.get_by_role("button", name="Date evidence").click()
     playwright.expect(page.locator("#s-body")).to_contain_text("Age signal: 2 day(s) from an ATS date.")
@@ -1393,10 +1424,18 @@ def test_ghost_index_deep_link_reload_and_return_to_openings(browser_app):
     page.goto("https://ghostless.test/ghost-index")
     playwright.expect(page.locator("#heroStrip")).to_contain_text("Public Ghost Index")
     playwright.expect(page.locator("[data-view=ghost-index]")).to_have_class("seg-tab active")
-    playwright.expect(page.locator("#main .ghost-tbl")).to_be_visible()
+    minimum = page.get_by_label("Minimum open roles")
+    playwright.expect(minimum).to_have_value("10")
+    playwright.expect(page.locator("#main")).to_contain_text("No companies match")
     page.reload()
     playwright.expect(page.locator("#heroStrip")).to_contain_text("Public Ghost Index")
-    page.locator(".ghost-tbl .comp-btn").first.click()
+    minimum.select_option("1")
+    company = page.locator(".ghost-tbl .comp-btn").first
+    path = company.get_attribute("href")
+    assert path.startswith("/companies/")
+    company.click()
+    playwright.expect(page).to_have_url("https://ghostless.test" + path)
+    page.get_by_role("navigation", name="Main").get_by_role("link", name="Openings").click()
     playwright.expect(page.locator("#resultMeta")).to_contain_text("matching roles")
     assert page.url == "https://ghostless.test/"
     page.get_by_role("button", name="Ghost Index", exact=False).click()
@@ -1455,6 +1494,8 @@ def test_ghost_index_failure_is_retryable_without_false_zeroes(browser_app, widt
     playwright.expect(page.locator("#resultMeta")).to_contain_text("unavailable")
     page.unroute("**/api/ghost-index?**")
     page.get_by_role("button", name="Retry Ghost Index").click()
+    playwright.expect(page.locator("#main")).to_contain_text("No companies match")
+    page.get_by_label("Minimum open roles").select_option("1")
     playwright.expect(page.locator("#main .ghost-tbl")).to_be_visible()
     assert page.evaluate("S.ghostData.total_companies") > 0
 
@@ -1568,6 +1609,13 @@ def test_pagination_previous_next_and_resume_rerank_starts_at_page_one(browser_a
     conn.close()
     page.set_viewport_size({"width": width, "height": 900})
     open_app(page)
+    grouping = page.get_by_role("button", name="1 per company")
+    playwright.expect(grouping).to_have_attribute("aria-pressed", "true")
+    companies = page.locator(".job-card .comp-btn").all_text_contents()
+    assert len(companies) == len(set(companies)) > 1
+    grouping.click()
+    playwright.expect(grouping).to_have_attribute("aria-pressed", "false")
+    playwright.expect(grouping).to_be_focused()
     playwright.expect(page.locator("#main .card")).to_have_count(40)
     page_one_titles = page.locator("#main .role-btn").all_text_contents()
     assert len(page_one_titles) == 40
@@ -1699,10 +1747,11 @@ def test_search_first_layout_navigation_and_secondary_views_fit(browser_app, wid
         assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= width
     page.keyboard.press("Escape")
     page.locator("#filtersPanel > summary").click()
-    page.get_by_role("group", name="Location filter").get_by_role("button", name="India", exact=True).click()
+    india = page.get_by_role("group", name="Location filter").get_by_role("button", name="India", exact=True)
+    india.click()
     playwright.expect(page.locator("#filtersPanel")).to_have_attribute("open", "")
     playwright.expect(page.locator("#activeCriteria")).to_contain_text("India")
-    playwright.expect(page.get_by_role("button", name="India", exact=True)).to_be_focused()
+    playwright.expect(india).to_be_focused()
     page.locator("#filtersPanel > summary").click()
     playwright.expect(page.locator("#activeCriteria")).to_contain_text("India")
 
@@ -1713,8 +1762,9 @@ def test_search_first_layout_navigation_and_secondary_views_fit(browser_app, wid
         if view != "tracker":
             assert page.locator("#searchInput").bounding_box()["width"] >= 180
         assert page.evaluate("document.documentElement.scrollWidth") == width
-    page.locator("#themeBtn").click()
     playwright.expect(page.locator("html")).to_have_attribute("data-theme", "dark")
+    page.locator("#themeBtn").click()
+    playwright.expect(page.locator("html")).to_have_attribute("data-theme", "light")
     assert page.evaluate("document.documentElement.scrollWidth") == width
 
 

@@ -274,6 +274,18 @@ def test_grouped_csv_export_matches_opening_selection_and_discloses_cap(demo_cli
     assert list(rows[0])[-1] == "url"
 
 
+def test_explicit_company_always_returns_all_matches_in_openings_and_export(demo_client):
+    import csv
+    import io
+
+    filters = {"company": "Stripe", "one_per_company": True, "min_score": 0}
+    jobs = demo_client.get("/api/jobs", params=filters).json()
+    exported = demo_client.get("/api/export/csv", params=filters)
+    rows = list(csv.DictReader(io.StringIO(exported.text)))
+    assert jobs["total"] == len(rows) == 2
+    assert {row["url"] for row in rows} == {job["url"] for job in jobs["items"]}
+
+
 def test_rss_uses_forwarded_https_and_keeps_all_dates_in_self_link(demo_client):
     import xml.etree.ElementTree as ET
     from urllib.parse import parse_qs, urlsplit

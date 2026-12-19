@@ -1,10 +1,12 @@
 """Check server-rendered discovery, filtered search, and explicit account handoff in Chromium."""
 
+from contextlib import closing
 from urllib.parse import urlsplit
 
 import pytest
 
 import test_accounts_browser as accounts
+from jobos.db import get_conn
 from jobos.saas import billing
 from jobos.saas.routes import RUNTIME
 
@@ -50,7 +52,27 @@ def test_company_to_workspace_handoff(live, width, height, theme):
     page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
     page.on("response", lambda response: errors.append(response.status) if response.status >= 400 else None)
     page.on("request", lambda req: errors.append(req.url) if urlsplit(req.url).hostname not in {"localhost", "127.0.0.1"} else None)
-    page.emulate_media(color_scheme=theme, reduced_motion="reduce")
+    page.emulate_media(color_scheme="light", reduced_motion="reduce")
+    expect(page.locator("html")).to_have_attribute("data-theme", "dark")
+    if theme == "light":
+        page.locator("#themeBtn").click()
+    for path in ("/", "/ghost-index", "/companies", "/jobs", "/privacy", "/terms"):
+        page.goto(origin + path)
+        expect(page.locator("html")).to_have_attribute("data-theme", theme)
+        if path == "/":
+            expect(page.locator("#heroStrip h1")).to_have_text("See how old a job really is before you apply.")
+            expect(page.locator(".index-context")).to_contain_text("ATS feeds")
+            expect(page.locator("#main .apply-link").first).to_be_visible()
+            if width == 390:
+                box = page.locator("#main .apply-link").first.bounding_box()
+                print("Guest Apply bottom", theme, box["y"] + box["height"])
+                assert box["y"] + box["height"] <= 760
+        elif path == "/ghost-index":
+            expect(page.get_by_label("Minimum open roles")).to_have_value("10")
+        elif path in ("/companies", "/jobs"):
+            expect(page.locator(".directory .monogram").first).to_be_visible()
+            expect(page.locator(".directory .stack").first).to_be_visible()
+        accounts.no_horizontal_overflow(page)
     for path, selector in (("/pricing", "#actions a"), ("/jobs/india", ".cta a"), ("/companies/stripe", ".cta a")):
         page.goto(origin + path)
         expect(page.locator("html")).to_have_attribute("data-theme", theme)
@@ -61,8 +83,18 @@ def test_company_to_workspace_handoff(live, width, height, theme):
         assert box["height"] >= 44 and box["y"] + box["height"] <= height
         if path == "/pricing":
             expect(page.locator("#notice")).to_contain_text("Pro billing coming soon")
+            expect(page.locator(".preview")).to_contain_text("10 Scouts and 500 tracked roles")
+            expect(page.locator(".pro .badge")).to_have_text("Coming soon")
             expect(page.locator("#actions button")).to_have_count(0)
             expect(action).to_have_attribute("href", "/auth/login?next=/?workspace=scouts")
+        else:
+            expect(page.locator(".stats .stat")).to_have_count(4)
+            expect(page.locator(".stack")).to_be_visible()
+            expect(page.locator(".source-meta")).to_contain_text("Date grade")
+            apply = page.locator(".job-listing .apply-link").first
+            expect(apply).to_have_attribute("target", "_blank")
+            expect(apply).to_have_attribute("rel", "noopener noreferrer nofollow")
+            assert apply.bounding_box()["height"] >= 44
     page.locator(".cta a").first.click()
     expect(page.locator("#resultMeta")).to_contain_text("at Stripe")
     page.go_back()
@@ -98,8 +130,35 @@ def test_company_to_workspace_handoff(live, width, height, theme):
         print("Apply bottom", theme, box["y"] + box["height"])
         assert box["y"] + box["height"] <= 760
     page.goto(origin + "/ghost-index")
-    page.get_by_role("button", name="Fresh roles").first.click()
+    page.get_by_label("Minimum open roles").select_option("1")
+    page.locator(".ghost-tbl tr").filter(has_text="Stripe").get_by_role("button", name="Fresh roles").click()
     expect(page.locator("#activeCriteria")).to_contain_text("Recent (0-3d)")
+    assert not errors, errors
+
+
+@pytest.mark.parametrize("width", [390, 1366])
+def test_ghost_index_spotlights_and_fresh_actions(live, width):
+    browser, origin = live
+    for company in ("Stripe", "Databricks", "Confluent"):
+        for i in range(10):
+            accounts.add_listing(f"{company}-{i}", f"Engineer {i}", company=company)
+    with closing(get_conn()) as conn, conn:
+        conn.execute("UPDATE jobs SET days_open=65, freshness_tier='GHOST' WHERE company_name='Databricks'")
+        conn.execute("UPDATE jobs SET days_open=6, freshness_tier='ACTIVE' WHERE company_name='Confluent'")
+        conn.execute("UPDATE jobs SET days_open=2, repost_count=1 WHERE job_hash='Confluent-0'")
+    page, errors = accounts.new_page(browser, origin, width=width)
+    page.goto(origin + "/ghost-index")
+    expect(page.locator(".spotlight.fresh a").first).to_have_attribute("href", "/companies/stripe")
+    expect(page.locator(".spotlight.older a").first).to_have_attribute("href", "/companies/databricks")
+    rows = page.locator(".ghost-tbl tbody tr")
+    expect(rows).to_have_count(3)
+    expect(rows.filter(has_text="Databricks").get_by_role("button", name="Fresh roles")).to_have_count(0)
+    accounts.no_horizontal_overflow(page)
+    page.locator("#themeBtn").click()
+    accounts.no_horizontal_overflow(page)
+    rows.filter(has_text="Confluent").get_by_role("button", name="Fresh roles").click()
+    expect(page.locator("#activeCriteria")).to_contain_text("Fresh ≤7d")
+    expect(page.locator(".job-card").nth(9)).to_be_visible()
     assert not errors, errors
 
 

@@ -1,12 +1,14 @@
-<p>Search job boards for free. Sign in to keep your shortlist in sync, or choose Pro to follow more roles.</p>
-<p id="notice" role="status">{{notice}}</p>
-<div id="actions">{{signup}}</div>
+<p>Search for free without signing in. Create a Workspace to sync your shortlist and follow new matches.</p>
+{{preview}}
+<div class="plan-status">
+  <p id="notice" role="status">{{notice}}</p>
+  <div id="actions">{{signup}}</div>
+</div>
 <div class="plans">
   <article>
-    <h2>Free</h2>
+    <h2>Free <span class="badge signal fx-fresh">Active now</span></h2>
     <strong class="price">₹0 / US$0</strong>
     <span>per month</span>
-    <p>{{preview}}</p>
     <ul>
       <li>3 saved Scouts</li>
       <li>50 tracked roles with private notes</li>
@@ -16,20 +18,21 @@
     <a class="action" href="/">Browse openings</a>
   </article>
   <article class="pro">
-    <h2>Pro</h2>
+    <h2>Pro <span class="badge signal fx-active">{{pro_status}}</span></h2>
     <strong class="price">₹{{INR}} / US${{USD}}</strong>
     <span>per month, billed monthly</span>
     <ul>
       <li>25 saved Scouts</li>
       <li>500 tracked roles with private notes</li>
-      <li id="digestFeature">In-app inbox and optional Scout email digests where configured</li>
+      <li id="digestFeature">In-app inbox and optional Scout email digests when new roles match</li>
       <li>Priority JSON export</li>
     </ul>
+    <p class="plan-note">{{pro_note}}</p>
   </article>
 </div>
 <script>countEvent('pricing_view');</script>
 <table aria-label="Monthly plan comparison">
-  <thead><tr><th>After launch</th><th>Free</th><th>Pro</th></tr></thead>
+  <thead><tr><th>{{limits_label}}</th><th>Free</th><th>Pro</th></tr></thead>
   <tbody>
     <tr><th>Saved Scouts</th><td>3</td><td>25</td></tr>
     <tr><th>Tracked roles</th><td>50</td><td>500</td></tr>
@@ -38,7 +41,7 @@
 </table>
 <p>Prices are shown in INR and USD. Checkout confirms the available currency, taxes and total before you pay. Pro renews monthly until canceled or the displayed subscription term ends.</p>
 <h2>Frequently asked questions</h2>
-<details><summary>Can I search without signing in?</summary><p>Yes. Search and your local tracker work in this browser. Saved Scouts, synced roles and the inbox require an account on a deployment with sign-in enabled.</p></details>
+<details><summary>Can I search without signing in?</summary><p>Yes. Search and your local tracker work in this browser. Sign in to save Scouts, sync roles and use the inbox.</p></details>
 <details><summary>What happens when I cancel?</summary><p>Cancel renewal from Profile &amp; data. You keep Pro through your paid period. Your existing records stay accessible, but you cannot add more above Free limits. Email digests stop when Pro ends.</p></details>
 <details><summary>Can I get a refund?</summary><p>Contact support within 14 days of a charge for a refund. See the <a href="/terms">terms</a>.</p></details>
 <details><summary>Will Ghostless apply for me?</summary><p>No. You decide which employers to contact and submit each application yourself.</p></details>
@@ -59,10 +62,10 @@
         return;
       }
       document.getElementById('digestFeature').textContent = me.email_available ?
-        'In-app inbox and opt-in Scout email digests' : 'In-app inbox · email delivery unavailable';
+        'In-app inbox and optional Scout email digests when new roles match' : 'In-app inbox · email delivery unavailable';
       notice.textContent = plan.plan === 'pro' ? 'Your current plan is Pro.' :
         plan.status === 'pending' ? 'Awaiting confirmation. Refresh after payment.' : 'Your current plan is Free.';
-      if (!me.email_available) notice.textContent += ' Email delivery is not configured on this server.';
+      if (!me.email_available) notice.textContent += ' Email digests are currently unavailable.';
       if (plan.cancel_at_period_end && plan.plan === 'pro') notice.textContent += ' Renewal canceled.';
       if (!plan.can_checkout && !plan.can_manage) {
         actions.innerHTML = '<a class="action" href="/?workspace=profile">Manage billing in Profile</a>';

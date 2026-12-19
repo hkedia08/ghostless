@@ -525,6 +525,7 @@ def company_summaries(conn, *, public: bool = False) -> list[dict[str, Any]]:
                 "comp_band": r["comp_band"] or "",
                 "days_list": [],
                 "total_open": 0,
+                "fresh_tier_count": 0,
                 "active_count": 0,
                 "aging_count": 0,
                 "fresh_7d": 0,
@@ -538,6 +539,8 @@ def company_summaries(conn, *, public: bool = False) -> list[dict[str, Any]]:
         if days is None:
             continue
         entry["days_list"].append(days)
+        # A recently updated listing may be ACTIVE despite being at most three days old.
+        entry["fresh_tier_count"] += int(tier_val == "FRESH")
         entry["active_count"] += int(tier_val == "ACTIVE")
         entry["aging_count"] += int(tier_val == "AGING")
         if tier_val == "GHOST":
@@ -567,6 +570,7 @@ def company_summaries(conn, *, public: bool = False) -> list[dict[str, Any]]:
                 "career_url": entry["career_url"],
                 "comp_band": entry["comp_band"],
                 "total_open": total_open,
+                "fresh_tier_count": entry["fresh_tier_count"],
                 "active_count": entry["active_count"],
                 "aging_count": entry["aging_count"],
                 "fresh_count": entry["fresh_7d"],

@@ -409,6 +409,12 @@ def test_age_median_includes_old_dates_not_unknowns_and_csv_is_safe(live_index):
     seo.rebuild_seo_snapshot()
     row = live_index.get("/api/companies/canonical").json()
     assert row["median_days_open"] == 1075 and row["fresh_72h_count"] == 0
+    for path in ("/companies/canonical", "/jobs/remote"):
+        html = live_index.get(path).text
+        assert 'aria-label="Fresh: 0, Active: 0, Aging: 0, Older / flagged: 2, Undated: 4"' in html
+        assert "<dd>33.3%</dd>" in html and "<dd>1075d</dd>" in html
+        assert html.count("AGE UNKNOWN") == 4
+        assert html.count('class="job-listing"') == (6 if path.startswith("/companies") else 4)
     jobs = live_index.get("/api/jobs?freshness=no_ghost").json()["items"]
     assert len(jobs) == 4 and all(j["days_open"] is None and not j["date_known"] for j in jobs)
     records = csv.DictReader(io.StringIO(live_index.get("/api/export/csv?min_score=0&freshness=no_ghost").text))

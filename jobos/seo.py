@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import statistics
 import struct
 import zlib
 from collections import Counter, defaultdict
@@ -23,7 +24,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from .db import active_db_path, get_conn, utc_now
-from .ghost_xray import _safe_http_url, parse_iso_datetime
+from .ghost_xray import _safe_http_url, compute_company_grade, parse_iso_datetime
 from .live_index import LIVE_INDEX_STATE, company_summaries
 from .scanner import EUROPE_LOC_RE, INDIA_LOC_RE, REMOTE_LOC_RE, US_ONLY_RE
 
@@ -59,6 +60,31 @@ def canonical_slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.lower().replace("&", "and")).strip("-")
 
 
+@lru_cache(maxsize=1)
+def theme_head() -> str:
+    return _PUBLIC.with_name("theme.html").read_text(encoding="utf-8")
+
+
+THEME_BUTTON = """<button id="themeBtn" type="button" aria-label="Toggle Light or Dark theme" onclick="toggleTheme()">
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+    <g class="theme-sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/></g>
+    <path class="theme-moon" d="M21 13a9 9 0 0 1-10-10 9 9 0 1 0 10 10Z"/>
+  </svg></button>"""
+
+
+def _monogram(name: str) -> str:
+    value = 0
+    for char in name.lower():
+        value = (value * 31 + ord(char)) & 0xFFFFFFFF
+    initials = "".join(word[0] for word in re.findall(r"[A-Za-z0-9]+", name))[:2].upper()
+    return f'<span aria-hidden="true" class="monogram hue-{value % 6}">{initials or "•"}</span>'
+
+
+def _source(ats: str) -> str:
+    names = {"greenhouse": "Greenhouse", "ashby": "Ashby", "lever": "Lever", "smartrecruiters": "SmartRecruiters"}
+    return names.get(ats.lower(), "Company ATS")
+
+
 @dataclass(frozen=True, slots=True)
 class JobCard:
     title: str
@@ -68,6 +94,9 @@ class JobCard:
     freshness_tier: str
     days_open: int | None
     updated_after: int | None
+    work_mode: str
+    salary_text: str
+    ats_type: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +118,7 @@ class CompanySeoRecord:
     reposted_jobs: int
     health_grade: str
     jobs: tuple[JobCard, ...]
+    fresh_tier_count: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,6 +130,11 @@ class RegionSeoRecord:
     company_count: int
     companies: tuple[str, ...]
     jobs: tuple[JobCard, ...]
+    active_count: int
+    aging_count: int
+    ghost_count: int
+    median_days_open: float | None
+    health_grade: str
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -126,7 +161,8 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
     by_region = defaultdict(list)
     counts = defaultdict(Counter)
     recent = defaultdict(Counter)
-    flagged = Counter()
+    tiers = defaultdict(Counter)
+    ages = defaultdict(list)
     with closing(get_conn()) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
         rows = conn.execute("SELECT name, slug, tier, domain, ats_type, career_url, health_ok, last_checked_at"
@@ -135,7 +171,7 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
         slugs = {r["name"]: r["slug"] or canonical_slug(r["name"]) for r in rows}
         summaries = {r["company_name"]: r for r in company_summaries(conn, public=True)}
         for job in conn.execute("""
-            SELECT company_name, title, location, region, work_mode, url, freshness_tier, days_open, date_known,
+            SELECT company_name, title, location, region, work_mode, salary_text, ats_type, url, freshness_tier, days_open, date_known,
                    first_published_at, updated_at FROM jobs WHERE status='NEW' AND is_synthetic=0
             ORDER BY CASE freshness_tier WHEN 'FRESH' THEN 0 WHEN 'ACTIVE' THEN 1 WHEN 'AGING' THEN 2
                      WHEN 'GHOST' THEN 3 ELSE 4 END, days_open ASC NULLS LAST, fit_score DESC, job_hash"""):
@@ -148,15 +184,20 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
             pub, upd = (parse_iso_datetime(job[key]) for key in ("first_published_at", "updated_at"))
             gap = (upd - pub).days if pub and upd and upd > pub else None
             card = JobCard(job["title"], job["company_name"], loc, url, tier,
-                           job["days_open"] if job["date_known"] else None, gap)
+                           job["days_open"] if job["date_known"] else None, gap, job["work_mode"] or "",
+                           job["salary_text"] or "", job["ats_type"] or "")
             if len(by_company[slug]) < 50:
                 by_company[slug].append(card)
             for (region, label), rule in zip(REGIONS.items(), _RULES, strict=True):
                 if not (job["region"] == label or rule.search(loc)
                         or (region == "remote" and (job["work_mode"] or "").lower() == "remote")):
                     continue
+                tiers[region][tier] += 1
+                if card.days_open is not None:
+                    ages[region].append(card.days_open)
+                    if tier in ("FRESH", "ACTIVE") and card.days_open <= 7:
+                        tiers[region]["seven_days"] += 1
                 if tier == "GHOST":
-                    flagged[region] += 1
                     continue
                 counts[region][slug] += 1
                 if tier == "FRESH":
@@ -179,16 +220,21 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
             row["health_ok"] == 1, row["last_checked_at"] or "", stats.get("total_open", 0),
             stats.get("fresh_72h_count", 0), stats.get("active_count", 0), stats.get("aging_count", 0),
             stats.get("ghost_count", 0), stats.get("median_days_open"), stats.get("reposted_jobs", 0),
-            stats.get("health_grade", "N/A"), tuple(by_company[slug]),
+            stats.get("health_grade", "N/A"), tuple(by_company[slug]), stats.get("fresh_tier_count", 0),
         )
     regions = {}
     for region, label in REGIONS.items():
         total = counts[region].total()
+        bucket = tiers[region]
+        denominator = max(1, total + bucket["GHOST"])
+        flagged_pct = round(100 * bucket["GHOST"] / denominator, 1)
+        median = statistics.median(ages[region]) if ages[region] else None
+        grade = compute_company_grade(round(100 * bucket["seven_days"] / denominator, 1), flagged_pct, median)
         top = sorted((s for s in counts[region] if s in companies),
                      key=lambda s: (-recent[region][s], -counts[region][s], s))
         regions[region] = RegionSeoRecord(
-            label, total, recent[region].total(), round(100 * flagged[region] / max(1, total + flagged[region]), 1),
-            len(top), tuple(top[:20]), tuple(by_region[region]),
+            label, total, recent[region].total(), flagged_pct, len(top), tuple(top[:20]), tuple(by_region[region]),
+            bucket["ACTIVE"], bucket["AGING"], bucket["GHOST"], median, grade,
         )
     snap = SeoSnapshot(active_db_path(), utc_now(), sum(c.total_open for c in companies.values()),
                        MappingProxyType(companies), MappingProxyType(aliases), MappingProxyType(regions))
@@ -232,6 +278,7 @@ def public_page(path: str, title: str, description: str, content: str, *, extra:
     schema = {"@type": "CollectionPage" if path.startswith(("/companies", "/jobs")) else "WebPage",
               "url": url, "name": title, "description": description}
     fields = {
+        "theme_head": theme_head(), "theme_button": THEME_BUTTON,
         "canonical": escape(url), "image": escape(base + "/og-image.png"), "description": escape(description),
         "title": escape(title), "content": content, "support": escape(support), "mailto": mailto,
         "metadata": jsonld(schema) + extra + ('<meta name="robots" content="noindex, follow">' if noindex else ""),
@@ -289,6 +336,71 @@ def _company_link(c: CompanySeoRecord) -> str:
     return f'<a href="/companies/{c.slug}">{escape(c.name)}</a>'
 
 
+def _signal_counts(record: CompanySeoRecord | RegionSeoRecord) -> tuple[int, int]:
+    """Regional lists omit flagged roles; charts cover the whole index with disjoint tiers."""
+    if isinstance(record, RegionSeoRecord):
+        return record.total_open + record.ghost_count, record.fresh_72h_count
+    return record.total_open, record.fresh_tier_count
+
+
+def _distribution(record: CompanySeoRecord | RegionSeoRecord, *, legend: bool = False) -> str:
+    total, fresh = _signal_counts(record)
+    unknown = total - fresh - record.active_count - record.aging_count - record.ghost_count
+    buckets = [("fresh", "Fresh", fresh), ("active", "Active", record.active_count),
+               ("aging", "Aging", record.aging_count), ("ghost", "Older / flagged", record.ghost_count)]
+    if unknown > 0:
+        buckets.append(("unknown", "Undated", unknown))
+    label = ", ".join(f"{name}: {count:,}" for _, name, count in buckets)
+    segments = "".join(f'<span class="fx-{key}" style="flex:{count}"></span>' for key, _, count in buckets)
+    html = f'<div class="stack" role="img" aria-label="{label}">{segments}</div>'
+    if legend:
+        keys = "".join(f'<li class="signal fx-{key}">{name} {count:,}</li>' for key, name, count in buckets)
+        html += f'<ul class="legend">{keys}</ul>'
+    return html
+
+
+def _stats(record: CompanySeoRecord | RegionSeoRecord, source: str, updated: str) -> str:
+    total, fresh = _signal_counts(record)
+    median = f"{record.median_days_open:g}d" if record.median_days_open is not None else "Unknown"
+    flagged = f"{100 * record.ghost_count / total:.1f}%" if total else "—"
+    grade = record.health_grade
+    color = {"A+": "g-a", "A": "g-a", "B": "g-b", "C": "g-c", "N/A": "fx-unknown"}.get(grade, "g-f")
+    checked = parse_iso_datetime(updated)
+    stamp = f"Updated {checked:%b} {checked.day}, {checked.year}" if checked else "Update pending"
+    metrics = [
+        ("Active Open Roles", f"{total:,}"),
+        ("Fresh ≤3d / Active", f"{fresh:,} / {record.active_count:,}"),
+        ("Older / Flagged (%)", flagged),
+        ("Median Listing Age", median),
+    ]
+    cards = "".join(f'<div class="stat"><dt>{label}</dt><dd>{value}</dd></div>' for label, value in metrics)
+    return (f'<div class="source-meta">{_monogram(record.name)}<span class="badge">{escape(source)}</span>'
+            f'<span class="grade-pill {color}">Date grade {escape(grade)}</span><span>{stamp}</span></div>'
+            f'<dl class="stats">{cards}</dl>{_distribution(record, legend=True)}')
+
+
+def _job_listing(job: JobCard) -> str:
+    tier = job.freshness_tier
+    if job.days_open is None or tier not in {"FRESH", "ACTIVE", "AGING", "GHOST"}:
+        tier, age = "UNKNOWN", "AGE UNKNOWN"
+    else:
+        age = f"{'OLDER' if tier == 'GHOST' else tier} · {job.days_open}d"
+    mode = (f'<span class="badge work-mode" title="Inferred from listing text; confirm with the employer">'
+            f'{escape(job.work_mode)}</span>') if job.work_mode else ""
+    place = job.location.removesuffix(f" ({job.work_mode})") if mode else job.location
+    salary = f'<span class="badge">Posted salary: {escape(job.salary_text)}</span>' if job.salary_text else ""
+    update = f'<span>Updated +{job.updated_after}d after publish</span>' if job.updated_after else ""
+    return (
+        f'<article class="job-listing"><div><h3>{escape(job.title)}</h3>'
+        f'<p>{escape(job.company_name)} · {escape(place or "Location not listed")}</p>'
+        f'<div class="listing-tags"><span class="badge signal fx-{tier.lower()}">{age}</span>{mode}'
+        f'<span class="badge">{escape(_source(job.ats_type))}</span>{salary}{update}</div></div>'
+        f'<a class="action primary apply-link" href="{escape(job.url)}" rel="noopener noreferrer nofollow" target="_blank" '
+        f'aria-label="Direct Apply for {escape(job.title)} at {escape(job.company_name)} (opens in a new tab)">'
+        'Direct Apply ↗</a></article>'
+    )
+
+
 def _list_schema(items: list[tuple[str, str]], kind: str = "ItemList") -> str:
     return jsonld({"@type": kind, "itemListElement": [
         {"@type": "ListItem", "position": i, "name": name, "item" if kind == "BreadcrumbList" else "url": url}
@@ -324,11 +436,14 @@ def companies(request: Request):
             groups[c.tier].append(c)
     body = '<p>Browse employer feeds by category, or compare dates in the <a href="/ghost-index">Ghost Index</a>.</p>'
     for tier, group in groups.items():
-        body += f"<h2>{escape(tier)}</h2><ul>"
+        body += f'<h2>{escape(tier)}</h2><div class="directory">'
         for c in sorted(group, key=lambda c: (-c.fresh_72h_count, c.name)):
-            body += f"<li>{_company_link(c)} · {c.total_open} indexed · {c.fresh_72h_count} recent</li>"
+            body += (f'<article><a class="directory-link" href="/companies/{c.slug}">{_monogram(c.name)}'
+                     f'{escape(c.name)}</a><p>{escape(c.domain)} · {escape(_source(c.ats_type))}</p>'
+                     f'<p><strong>{c.total_open:,}</strong> indexed · {c.fresh_tier_count:,} fresh ≤3d</p>'
+                     f'{_distribution(c)}</article>')
             items.append((c.name, base + "/companies/" + c.slug))
-        body += "</ul>"
+        body += "</div>"
     if not items:
         body += "<p>No indexed openings yet. Please check back after the next refresh.</p>"
     return _page(request, "Companies hiring in tech", "Explore technology companies by category, see recent listings "
@@ -339,15 +454,17 @@ def companies(request: Request):
 def jobs(request: Request):
     snap = get_seo_snapshot()
     base = _public_base_url()
-    body = '<div class="plans">'
+    body = ('<p>Compare listing ages across employer feeds. Remote roles also appear in their geographic region.</p>'
+            '<div class="directory hubs">')
     items = []
     for slug, label in REGIONS.items():
         region = snap.regions[slug] if snap else None
         items.append((label, base + "/jobs/" + slug))
-        body += f'<article><h2><a href="/jobs/{slug}">{label} jobs</a></h2>'
+        body += f'<article><a class="directory-link" href="/jobs/{slug}">{_monogram(label)}{label} jobs</a>'
         if region:
-            body += f'<p>{region.total_open} listings excluding older / flagged roles · {region.company_count} companies</p>'
-            body += " · ".join(_company_link(snap.companies[s]) for s in region.companies[:3])
+            body += (f'<p><strong>{region.total_open:,}</strong> unflagged roles · {region.company_count:,} companies'
+                     f' · {region.fresh_72h_count:,} fresh ≤3d</p>{_distribution(region)}')
+            body += '<div class="peers">' + "".join(_company_link(snap.companies[s]) for s in region.companies[:3]) + "</div>"
         body += "</article>"
     return _page(request, "Tech jobs by region", "Explore India, US, Europe and remote tech jobs, compare company "
                  "feeds and follow employer listings with Career Scout.", body + "</div>", items)
@@ -392,14 +509,12 @@ def listing_page(request: Request, slug: str):
         description = f"Explore {record.name} jobs, compare listing ages and recent updates, and follow openings directly from the employer’s career feed."
         params = {"company": record.name}
         thin = not record.health_ok or not record.total_open
-        median = f"{record.median_days_open:g}d" if record.median_days_open is not None else "unknown"
         org = {"@type": "Organization", "name": record.name}
         if record.career_url:
             org["sameAs"] = record.career_url
         extra = jsonld(org)
-        details = (f"{escape(record.ats_type)} · Last check: {escape(record.last_checked_at) or 'pending'}"
-                   f" · {record.active_count} active · {record.aging_count} aging · {record.ghost_count} older / flagged"
-                   f" · Median age {median} · {record.reposted_jobs} with updates · Date grade {record.health_grade}")
+        stats = _stats(record, _source(record.ats_type), record.last_checked_at)
+        details = f"{record.reposted_jobs:,} listings with observed updates. An edit does not prove a repost."
         if not record.health_ok:
             details = "Last source check failed. Listings may be out of date. " + details
         peers = [c for c in snap.companies.values() if c.slug != key and c.total_open
@@ -409,27 +524,25 @@ def listing_page(request: Request, slug: str):
         description = f"Browse {record.name} tech jobs from company career sites. Compare recent listings and date signals, then apply directly with the employer."
         params = {"loc": key}
         thin = record.total_open < 5
-        details = (f"{record.company_count} companies · Older / Flagged (%): {record.ghost_pct:g}% of all listings"
-                   f" · Snapshot: {snap.generated_at}. Older / flagged roles excluded below.")
+        stats = _stats(record, "Multiple ATS feeds", snap.generated_at)
+        details = (f"Age signals cover all indexed listings. Excluding older / flagged listings leaves "
+                   f"{record.total_open:,} roles at {record.company_count:,} companies.")
         peers = [snap.companies[s] for s in record.companies]
     query = urlencode(params, quote_via=quote)
     rss = escape(f"{_public_base_url()}/api/feed.xml?{query}&freshness=no_ghost")
     extra += f'<link rel="alternate" type="application/rss+xml" href="{rss}">'
-    body = f"""<p><strong>{record.total_open} {'' if company else 'filtered '}listings · {record.fresh_72h_count} recent (≤3d)</strong></p>
+    body = f"""{stats}
         <div class="cta"><a class="action primary" data-event="seo_landing_cta" href="/?{escape(query)}&amp;freshness=no_ghost">Search &amp; filter {name} in Openings →</a>
         <a class="action" data-event="seo_landing_cta" href="/?{escape(query)}&amp;scout=1">Watch {name} in Career Scout</a>
-        <a href="{rss}">RSS feed</a></div><p>{details}</p><h2>Indexed roles</h2>"""
+        <a href="{rss}">RSS feed</a></div><p class="signal-summary">{details}</p><h2>Indexed roles</h2>"""
     items = []
     for job in record.jobs:
-        age = f"{job.days_open}d" if job.days_open is not None else "Date unknown"
-        update = f" · Updated +{job.updated_after}d after publish" if job.updated_after else ""
         items.append((job.title, job.url))
-        body += (f'<article><a href="{escape(job.url)}" rel="noopener noreferrer nofollow" target="_blank">'
-                 f'{escape(job.title)}</a><p>{escape(job.company_name)} · {escape(job.location)} · {age}{update}</p></article>')
+        body += _job_listing(job)
     if not items:
         body += "<p>No current listings to show. Check the employer’s site for availability.</p>"
     if peers:
-        body += "<h2>Explore employers</h2>" + " · ".join(_company_link(c) for c in peers)
+        body += '<h2>Explore employers</h2><div class="peers">' + "".join(_company_link(c) for c in peers) + "</div>"
     return _page(request, title, description, body, items, extra=extra, thin=thin)
 
 

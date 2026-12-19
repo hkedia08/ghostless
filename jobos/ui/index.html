@@ -3,80 +3,18 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
+<!-- THEME_HEAD -->
 <!-- SEO_METADATA -->
 <link rel="alternate" type="application/rss+xml" title="Ghostless Fresh Jobs RSS" href="/api/feed.xml?freshness=no_ghost" />
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%230a84ff'/%3E%3Ccircle cx='16' cy='16' r='9' fill='none' stroke='%23ffffff' stroke-width='2.2'/%3E%3Ccircle cx='16' cy='16' r='3' fill='%2330d158'/%3E%3Cpath d='M8 24L24 8' stroke='%23ff453a' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E" />
 <style>
   :root {
-    --font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif;
     --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
     --spring: cubic-bezier(0.28, 0.84, 0.42, 1);
     --radius-sm: 8px;
     --radius-md: 12px;
-    --radius-lg: 18px;
+    --radius-lg: 16px;
     --radius-pill: 999px;
-  }
-
-  [data-theme="dark"] {
-    --bg: #07080b;
-    --bg-glow: radial-gradient(1100px 540px at 50% -180px, rgba(10,132,255,0.14), transparent 64%);
-    --nav-glass: rgba(11, 12, 16, 0.80);
-    --surface: #111318;
-    --surface-hover: #171a21;
-    --surface-2: #1c1f27;
-    --surface-3: #252934;
-    --seg-bg: rgba(142, 142, 147, 0.16);
-    --seg-active: #2c2f3a;
-    --hairline: rgba(255, 255, 255, 0.08);
-    --hairline-strong: rgba(255, 255, 255, 0.16);
-    --specular: inset 0 1px 0 rgba(255, 255, 255, 0.055);
-    --text: #f5f5f7;
-    --text-2: #a1a1aa;
-    --text-3: #71717a;
-    --blue: #0a84ff;
-    --blue-h: #389bff;
-    --blue-soft: rgba(10, 132, 255, 0.14);
-    --green: #30d158;
-    --green-soft: rgba(48, 209, 88, 0.14);
-    --amber: #ff9f0a;
-    --amber-soft: rgba(255, 159, 10, 0.14);
-    --red: #ff453a;
-    --red-soft: rgba(255, 69, 58, 0.14);
-    --purple: #bf5af2;
-    --purple-soft: rgba(191, 90, 242, 0.14);
-    --shadow-card: 0 8px 30px rgba(0, 0, 0, 0.36);
-    --shadow-sheet: 0 28px 70px rgba(0, 0, 0, 0.62);
-  }
-
-  [data-theme="light"] {
-    --bg: #f5f5f7;
-    --bg-glow: radial-gradient(1100px 520px at 50% -180px, rgba(0,113,227,0.09), transparent 64%);
-    --nav-glass: rgba(255, 255, 255, 0.82);
-    --surface: #ffffff;
-    --surface-hover: #fbfbfd;
-    --surface-2: #f2f2f7;
-    --surface-3: #e5e5ea;
-    --seg-bg: rgba(118, 118, 128, 0.12);
-    --seg-active: #ffffff;
-    --hairline: rgba(0, 0, 0, 0.08);
-    --hairline-strong: rgba(0, 0, 0, 0.16);
-    --specular: inset 0 1px 0 rgba(255, 255, 255, 0.92);
-    --text: #1d1d1f;
-    --text-2: #636366;
-    --text-3: #86868b;
-    --blue: #0071e3;
-    --blue-h: #0077ed;
-    --blue-soft: rgba(0, 113, 227, 0.10);
-    --green: #1e7e34;
-    --green-soft: rgba(30, 126, 52, 0.11);
-    --amber: #b25000;
-    --amber-soft: rgba(178, 80, 0, 0.11);
-    --red: #c91d1d;
-    --red-soft: rgba(201, 29, 29, 0.10);
-    --purple: #7c3aed;
-    --purple-soft: rgba(124, 58, 237, 0.10);
-    --shadow-card: 0 6px 22px rgba(0, 0, 0, 0.06);
-    --shadow-sheet: 0 24px 60px rgba(0, 0, 0, 0.18);
   }
 
   * { box-sizing: border-box; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
@@ -309,10 +247,6 @@
     font-size: 11px; font-weight: 620; letter-spacing: -0.005em; white-space: nowrap;
     max-width: 100%; overflow: hidden; text-overflow: ellipsis;
   }
-  .fx-fresh { background: var(--green-soft); color: var(--green); border: 1px solid rgba(48,209,88,0.3); }
-  .fx-active { background: var(--blue-soft); color: var(--blue); border: 1px solid rgba(10,132,255,0.26); }
-  .fx-aging { background: var(--amber-soft); color: var(--amber); border: 1px solid rgba(255,159,10,0.3); }
-  .fx-ghost { background: var(--red-soft); color: var(--red); border: 1px solid rgba(255,69,58,0.32); }
   .t-neutral { background: var(--surface-2); color: var(--text-2); border: 1px solid var(--hairline); font-weight: 550; }
   .t-sal { background: var(--amber-soft); color: var(--amber); }
   .t-skill-hit { background: var(--green-soft); color: var(--green); font-size: 10.5px; padding: 2px 7px; }
@@ -341,7 +275,7 @@
   table.ghost-tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
   table.ghost-tbl th {
     text-align: left; padding: 12px 14px; font-size: 11px; font-weight: 650;
-    color: var(--text-3); text-transform: uppercase; letter-spacing: .04em;
+    color: var(--text-2); text-transform: uppercase; letter-spacing: .04em;
     border-bottom: 1px solid var(--hairline); white-space: nowrap;
   }
   table.ghost-tbl td { padding: 12px 14px; border-bottom: 1px solid var(--hairline); vertical-align: middle; }
@@ -349,17 +283,8 @@
   table.ghost-tbl tbody tr { transition: background .12s; }
   table.ghost-tbl tbody tr:hover { background: var(--surface-hover); }
 
-  .grade-pill {
-    display: inline-flex; align-items: center; justify-content: center;
-    min-width: 32px; padding: 3px 8px; border-radius: 8px; font-size: 12px; font-weight: 750;
-  }
-  .g-a { background: var(--green-soft); color: var(--green); }
-  .g-b { background: var(--blue-soft); color: var(--blue); }
-  .g-c { background: var(--amber-soft); color: var(--amber); }
-  .g-f { background: var(--red-soft); color: var(--red); }
-
   .bar-track { width: 72px; height: 6px; border-radius: 999px; background: var(--surface-2); overflow: hidden; display: inline-block; vertical-align: middle; margin-right: 7px; }
-  .bar-fill { height: 100%; border-radius: 999px; }
+  .bar-fill { display:block; height: 100%; border-radius: 999px; }
 
   /* Pagination */
   .pager { display: flex; align-items: center; justify-content: space-between; margin-top: 18px; font-size: 12.5px; color: var(--text-2); }
@@ -470,21 +395,6 @@
   }
 
   /* Search-first layout, shared across every workspace. */
-  :root { --font: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; --radius-lg: 16px; }
-  [data-theme="light"] {
-    --bg: #f5f7fb; --bg-glow: none; --surface: #fff; --surface-hover: #fcfdff;
-    --surface-2: #f0f4fa; --surface-3: #e6edf7; --text: #17243b; --text-2: #526179; --text-3: #62718a;
-    --blue: #215bd7; --blue-h: #174bbd; --blue-soft: #eaf0ff;
-    --hairline: #dfe6f0; --hairline-strong: #b7c5db; --nav-glass: rgba(255,255,255,.97);
-    --shadow-card: 0 4px 16px rgba(27,48,84,.05); --green: #23734b;
-  }
-  [data-theme="dark"] {
-    --bg: #0c1422; --bg-glow: none; --surface: #121e30; --surface-hover: #162439;
-    --surface-2: #1b2a40; --surface-3: #23354f; --text: #eef3fc; --text-2: #b0bfd5; --text-3: #9baec9;
-    --blue: #91b5ff; --blue-h: #b4ceff; --blue-soft: #20365a;
-    --hairline: #293a52; --hairline-strong: #526a8b; --nav-glass: rgba(18,30,48,.97);
-    --green: #76d8a4; --amber: #ffca7b; --red: #ff9a94;
-  }
   html { scroll-padding-top: 132px; }
   body { line-height: 1.5; }
   .trust-links { display:flex; flex-wrap:wrap; justify-content:center; gap:4px 24px; padding:16px; border-top:1px solid var(--hairline); }
@@ -500,19 +410,21 @@
   header.nav { display: grid; grid-template-columns: 1fr auto 1fr; gap: 24px; padding: 12px max(24px, calc((100vw - 1200px) / 2)); backdrop-filter: none; }
   .brand-wrap { gap: 16px; flex-wrap: nowrap; }
   .brand-link { border: 0; background: none; padding: 0; font-family: inherit; min-height: 44px; gap: 9px; }
-  .app-icon { width: 32px; height: 32px; border-radius: 10px; background: #215bd7; box-shadow: none; }
+  .app-icon { width: 32px; height: 32px; border-radius: 10px; background: var(--accent); box-shadow: none; }
+  .app-icon svg { width:22px; height:22px; }
   .brand-title { font-size: 19px; letter-spacing: -.7px; }
   .brand-wrap .live-pill { display: none; }
   .seg-nav { background: transparent; border-radius: 10px; padding: 0; gap: 4px; overflow: visible; }
-  .seg-tab { min-height: 44px; padding: 8px 13px; font-size: 13px; border-radius: 9px; justify-content: center; }
+  .seg-tab { min-height: 44px; padding: 8px 13px; font-size: 13px; border-radius: 999px; justify-content: center; }
   .seg-tab.active { color: var(--blue); background: var(--blue-soft); box-shadow: none; }
   .seg-tab .n { display: none; }
   #cnt-tracker:not(:empty) { display: inline; }
   .nav-right { justify-self: end; gap: 10px; flex-wrap: nowrap; }
   .icon-btn { min-width: 44px; width: 44px; height: 44px; border-radius: 10px; background: transparent; }
   .pill-btn { min-height: 44px; padding: 9px 14px; border-radius: 10px; font-weight: 600; justify-content: center; font-size: 13px; }
-  .pill-btn.primary { background: #215bd7; color: #fff; box-shadow: none; }
-  .pill-btn.primary:hover { background: #174bbd; transform: none; }
+  .pill-btn.primary { background: var(--accent); color: #fff; box-shadow: none; }
+  .pill-btn.primary:hover { background: var(--accent-hover); transform: none; }
+  #accountBtn { border-radius:999px }
   .toolbox { position: relative; }
   .toolbox > summary { list-style: none; display: flex; align-items: center; gap: 8px; cursor: pointer; min-height: 44px; font-size: 13px; font-weight: 600; padding: 8px 12px; border-radius: 10px; }
   .toolbox > summary::-webkit-details-marker { display: none; }
@@ -524,28 +436,43 @@
   .container { max-width: 1120px; padding: 32px 32px 64px; }
   .hero-strip { margin-bottom: 20px; align-items: center; }
   .eyebrow { color: var(--blue); font-size: 11px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; margin: 0 0 8px; }
-  .hero-title { font-size: clamp(26px, 3vw, 36px); font-weight: 720; line-height: 1.15; letter-spacing: -1.2px; }
-  .hero-sub { font-size: 14px; line-height: 1.6; margin-top: 10px; max-width: 650px; }
-  .index-context { margin: 12px 0 0; color: var(--text-2); font-size: 12px; display: flex; align-items: center; gap: 7px; }
-  .index-context .live-dot { box-shadow: none; }
+  .hero-title { font-size: clamp(26px, 3.1vw, 40px); font-weight: 710; line-height: 1.14; letter-spacing: -.042em; text-wrap:balance; }
+  .hero-sub { font-size: 15px; line-height: 1.55; margin-top: 10px; max-width: 920px; }
+  .index-context { margin: 12px 0 0; color: var(--text-2); font-size: 12px; display: flex; align-items: center; gap: 9px; }
+  .index-context .live-dot { box-shadow:0 0 0 4px var(--green-soft); margin-left:4px; }
+  .index-context .live-dot.online { animation:pulse 2.6s ease-in-out infinite; }
+  .index-context .live-dot.idle { background:var(--text-3); box-shadow:none; }
   .filter-shell { display: grid; grid-template-columns: minmax(0, 1fr) auto; padding: 0; border: 0; border-radius: 0; box-shadow: none; background: transparent; gap: 8px 20px; margin-bottom: 18px; }
   .search-form, .search-toolbar { grid-column: 1 / -1; }
   .filter-shell > .filter-row { grid-column: 1 / -1; }
-  .filter-shell .active-criteria { align-self: center; }
-  .filter-shell #savedSearches { grid-column: 2; grid-row: 3; }
-  .filter-shell:has(.saved-searches[open]) #savedSearches { grid-column: 1 / -1; grid-row: auto; }
-  .search-form { display: flex; gap: 10px; align-items: center; background: var(--surface); padding: 6px; border: 1px solid var(--hairline-strong); border-radius: 14px; box-shadow: 0 3px 14px #18346308; }
+  .filter-shell .active-criteria { align-self:center; grid-column:1 / -1 }
+  .filter-shell #savedSearches { grid-column: 1 / -1; }
+  #savedSearches:has(.saved-searches[hidden]):has(#savedSearchStatus:empty) { display:none; }
+  .search-form { display: flex; gap: 10px; align-items: center; background: var(--well); padding: 6px; border: 1px solid var(--hairline-strong); border-radius: 14px; box-shadow:var(--shadow-card); }
   .search-form:focus-within { border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-soft); }
   .search-form .search-box { flex: 1; }
   .search-input { min-height: 48px; background: transparent; border: 0; font-size: 16px; padding: 12px 32px 12px 40px; }
   .search-input:focus { background: transparent; box-shadow: none; outline: none; }
+  .filter-row .search-input { background:var(--well); border:1px solid var(--hairline-strong); }
+  .filter-row .search-input:focus { border-color:var(--blue); box-shadow:0 0 0 3px var(--blue-soft); }
   .search-form .pill-btn { min-height: 48px; min-width: 100px; }
   .search-box .ico { left: 14px; color: var(--blue); }
   .search-box .ico svg { width: 19px; height: 19px; }
   .kbd { font-size: 11px; background: var(--surface-2); color: var(--text-2); }
-  .search-toolbar { display: flex; align-items: flex-start; gap: 12px; }
-  .filter-disclosure { flex: 1; min-width: 0; }
-  .filter-disclosure > summary { display: flex; gap: 9px; align-items: center; width: fit-content; min-height: 44px; padding: 8px 12px; border: 1px solid var(--hairline); background: var(--surface); border-radius: 10px; cursor: pointer; font-size: 13px; font-weight: 600; list-style: none; }
+  .search-toolbar { display:grid; grid-template-columns:110px minmax(0,1fr) auto; align-items:start; column-gap:10px; min-width:0; }
+  .filter-disclosure { grid-area:1/1; min-width:0; }
+  .filter-disclosure[open] { grid-column:1 / -1; }
+  .filter-disclosure > summary { display:flex; gap:7px; align-items:center; justify-content:center; width:110px; min-height:44px; padding:8px; border:1px solid var(--hairline); background:var(--surface); border-radius:10px; cursor:pointer; font-size:13px; font-weight:600; list-style:none; }
+  .filter-disclosure[open] > summary { color:var(--blue); border-color:var(--accent) }
+  .quick-scroll { grid-area:1/2; display:flex; align-items:center; gap:6px; min-width:0; overflow-x:auto; white-space:nowrap; scrollbar-width:none; overscroll-behavior-inline:contain; z-index:1; }
+  .quick-scroll::-webkit-scrollbar { display:none }
+  .quick-scroll > * { flex:none }
+  .quick-scroll .chip { border-radius:999px; background:var(--surface); font-size:12px; color:var(--text-2); padding:8px 13px; }
+  .quick-scroll .chip[aria-pressed=true] { color:var(--blue); background:var(--blue-soft); border-color:var(--accent); }
+  .quick-scroll .chip:hover, .filter-disclosure summary:hover { color:var(--text); background:var(--surface-hover); }
+  .quick-scroll .chip:disabled { cursor:not-allowed; opacity:.65; }
+  .quick-scroll :focus-visible { outline-offset:-3px }
+  .save-search { grid-area:1/3; z-index:1; color:var(--blue); background:var(--blue-soft); }
   .filter-disclosure > summary::-webkit-details-marker { display: none; }
   .filter-count { color: var(--blue); background: var(--blue-soft); border-radius: 5px; font-size: 11px; padding: 0 5px; }
   .filter-content { background: var(--surface); border: 1px solid var(--hairline); padding: 18px; border-radius: 14px; margin-top: 10px; display: grid; gap: 18px; }
@@ -556,7 +483,7 @@
   .chip { padding: 8px 12px; }
   .chip[aria-pressed="true"] { border-color: var(--blue); }
   .active-criteria { font-size: 12px; color: var(--text-2); margin: 0; line-height: 1.7; overflow-wrap: anywhere; }
-  .search-examples { font-size: 12px; color: var(--text-2); display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+  .search-examples { font-size: 12px; color: var(--text-2); display: flex; align-items: center; gap: 3px; margin-left:auto; }
   .text-action { background: none; border: 0; color: var(--blue); font-family: inherit; font-size: inherit; cursor: pointer; padding: 10px 6px; min-height: 44px; }
   #savedSearches { min-width: 0; }
   #savedSearches > .filter-row { gap: 10px; }
@@ -584,22 +511,27 @@
   .scout-proof { overflow-wrap: anywhere; line-height: 1.6; margin-top: 10px; font-size: 12px; color: var(--text-2); }
   .scout-proof strong { color: var(--blue); }
   .card { padding: 20px; box-shadow: none; border-radius: 14px; margin-bottom: 12px; }
-  .card:hover { transform: none; box-shadow: var(--shadow-card); border-color: var(--hairline-strong); }
+  .card:hover { transform: none; background:var(--surface-hover); box-shadow: var(--shadow-card); border-color: var(--hairline-strong); }
   .job-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px 24px; }
   .job-card .card-top { align-items: flex-start; gap: 12px; flex-wrap: nowrap; }
-  .company-avatar { flex: 0 0 40px; width: 40px; height: 40px; border-radius: 11px; background: var(--blue-soft); color: var(--blue); display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 750; border: 1px solid var(--hairline); }
-  .company-heading { display: flex; align-items: center; gap: 8px; min-height: 24px; }
-  .company-heading .comp-btn { color: var(--text-2); font-size: 12px; font-weight: 600; min-height: 44px; }
-  .ghost-tbl .comp-btn { min-height: 44px; }
-  .role-btn { font-size: 17px; line-height: 1.45; font-weight: 650; letter-spacing: -.3px; margin: 0 0 4px; min-height: 44px; }
+  .company-avatar { margin-top:3px; }
+  .company-heading { display:flex; align-items:center; gap:8px; min-height:44px; min-width:0; }
+  .company-heading .comp-btn { color:var(--text); font-size:13px; font-weight:650; min-height:44px; overflow-wrap:anywhere; }
+  .company-domain { flex:0 1 auto; color:var(--text-2); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; border-left:1px solid var(--hairline-strong); padding-left:8px; }
+  .company-heading .badge { flex:none; }
+  .company-heading .comp-btn:hover { color:var(--blue); }
+  .ghost-tbl .comp-btn { display:inline-flex; align-items:center; min-height:44px; color:var(--text); font-weight:650; text-decoration:none; }
+  .ghost-tbl .comp-btn:hover { color:var(--blue); text-decoration:underline; }
+  .role-btn { font-size:17px; line-height:1.35; font-weight:650; letter-spacing:-.015em; margin:0 0 4px; min-height:44px; }
   .comp-row { margin: 0; gap: 7px; line-height: 1.5; font-size: 12px; }
   .job-signals { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin-top: 10px; }
   .tag { border-radius: 6px; font-size: 10.5px; padding: 3px 7px; line-height: 1.4; white-space: normal; overflow-wrap: anywhere; }
-  .t-sal { background: transparent; color: var(--text); padding-left: 0; font-weight: 600; font-size: 12px; }
+  .t-sal { background:var(--surface-2); border:1px solid var(--hairline); color:var(--text); font-weight:600; font-size:11px; }
+  .results-note { font-size:12px; color:var(--text-2); line-height:1.6; text-align:center; margin:20px 0; }
   .job-card > .card-actions { grid-column: 2; grid-row: 1; align-self: start; margin-top: 8px; flex-wrap: nowrap; width: auto; gap: 8px; }
   .job-card .apply-link { min-width: 128px; }
   .job-card .card-foot { grid-column: 2; grid-row: 1; align-self: end; align-items: flex-end; flex-direction: column; margin: 0; padding: 0; border: 0; gap: 0; }
-  .card-foot .evidence-button { font-size: 11px; padding: 8px 0; color: var(--blue); }
+  .card-foot .evidence-button { font-size:12px; padding:8px 0; color:var(--blue); }
   .availability-note { font-size: 11px; color: var(--text-2); }
   .job-more { position: relative; }
   .job-more > summary { min-height: 44px; min-width: 44px; display: flex; align-items: center; justify-content: center; cursor: pointer; border: 1px solid var(--hairline); border-radius: 10px; list-style: none; font-size: 20px; }
@@ -617,6 +549,25 @@
   .bento-card .v { font-size: 24px; }
   .bento-card .k { color: var(--text-2); font-size: 10px; }
   .table-wrap { box-shadow: none; }
+  .spotlights { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; margin-bottom:20px; }
+  .spotlight { border-radius:15px; padding:18px; background:var(--surface); border:1px solid var(--hairline); }
+  .spotlight h2 { font-size:16px; letter-spacing:-.02em; margin:0 0 4px }
+  .spotlight p { font-size:12px; color:var(--text-2); margin:0 0 10px; }
+  .spot-entry { display:grid; align-items:center; grid-template-columns:28px minmax(0,1fr) 24% auto; gap:10px; padding:8px 0; min-height:48px; border-top:1px solid var(--hairline); font-size:13px; color:var(--text); text-decoration:none; }
+  .spot-entry:hover { color:var(--blue); }
+  .spot-entry .monogram { width:28px; height:28px; font-size:10px; border-radius:8px; }
+  .spot-entry .bar-track { width:100%; margin:0; }
+  .spot-entry .bar-fill { background:var(--green) }
+  .spot-entry .spot-name { overflow-wrap:anywhere; font-weight:600 }
+  .spot-entry small { display:block; color:var(--text-2); font-size:11px; font-weight:400; }
+  .spot-entry b { text-align:right; font-weight:650; min-width:54px; }
+  .spotlight.older .bar-fill { background:linear-gradient(90deg,var(--amber),var(--red)) }
+  .spotlight .empty { padding:18px 0; text-align:left }
+  .company-cell { min-width:185px; }
+  .company-cell .text-action { font-size:12px; margin-left:6px; }
+  .company-cell small { display:block; color:var(--text-2); font-size:11px; }
+  .ghost-tbl td { white-space:nowrap; }
+  .ghost-tbl td.company-cell { white-space:normal; }
   .sheet { width: 540px; background: var(--surface); backdrop-filter: none; border-radius: 18px; }
   .sheet-hdr { padding: 22px; }
   .sheet-body { padding: 20px 22px 32px; }
@@ -648,13 +599,11 @@
     .container { padding: 16px 16px 40px; }
     .hero-strip { margin-bottom: 16px; }
     .eyebrow { display:none; }
-    .filter-shell:has(.search-form):not(:has(.saved-searches[open])) {
-      display:grid; grid-template-columns:minmax(0,1fr) auto;
-    }
-    .filter-shell .active-criteria { justify-self:start; }
-    .filter-shell #savedSearches:has(#savedSearchStatus:not(:empty)) { grid-column:1 / -1; grid-row:auto; }
+    .spotlights { grid-template-columns:minmax(0,1fr); }
+    .spotlight { padding:14px; }
+    .spot-entry { gap:7px; grid-template-columns:28px minmax(0,1fr) 19% auto; }
     .ws-form .pill-btn { white-space:normal }
-    .hero-title { font-size: clamp(24px, 6.7vw, 28px); }
+    .hero-title { font-size: clamp(22px, 6.3vw, 28px); }
     .hero-sub { font-size: 13px; margin-top: 8px; line-height: 1.5; }
     .index-context { font-size: 11px; margin-top: 10px; }
     .search-input { padding-left: 34px; padding-right: 8px; font-size: 14px; }
@@ -662,21 +611,33 @@
     .search-form .pill-btn { min-width: 64px; padding: 10px; font-size: 12px; }
     .search-box .ico { left: 10px; }
     .kbd { display: none; }
-    .filter-shell { display: flex; gap: 8px; margin-bottom: 8px; }
-    .filter-content { padding: 14px; }
-    .search-toolbar { flex-wrap: wrap; gap: 4px; }
-    .filter-disclosure { flex-basis: auto; }
-    .search-toolbar:has(.filter-disclosure[open]) .filter-disclosure { flex-basis: 100%; }
-    .active-criteria { font-size: 11px; }
+    .filter-shell { display:flex; gap:6px; margin-bottom:4px; }
+    .filter-shell:not(:has(.search-form)) { margin-bottom:14px; }
+    .filter-row > .select { font-size:12px; padding-inline:8px; }
+    .filter-content { padding:14px; }
+    .search-toolbar { grid-template-columns:94px minmax(0,1fr) 44px; gap:6px; }
+    .filter-disclosure > summary { width:94px; gap:4px; padding:6px; font-size:12px; }
+    .filter-disclosure > summary > span[aria-hidden] { display:none; }
+    .save-search { padding:0; width:44px; }
+    .save-search span { display:none; }
+    .save-search svg { width:17px; height:17px; }
+    .quick-scroll .chip { padding:8px 11px; }
+    .filter-shell .active-criteria { font-size:11px; align-self:start; }
     .sub-meta { font-size: 12px; gap: 4px; }
     .sub-meta .privacy-note { display: none; }
     .job-card { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 16px 12px; }
     .company-avatar { flex-basis: 34px; width: 34px; height: 34px; border-radius: 9px; font-size: 11px; }
-    .role-btn { font-size: 16px; line-height: 1.45; }
+    .role-btn { font-size:16px; line-height:1.35; }
+    .company-heading { gap:6px; }
+    .company-domain { font-size:11px; padding-left:6px; }
+    .company-heading .badge { font-size:10px; padding:3px 6px; }
+    .company-heading .score-badge { flex:none; }
+    .company-heading:has(.score-badge) .company-domain { display:none }
     .job-card .card-top { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 10px; align-items: center; }
     .job-card .job-info { display: contents; }
     .job-card .job-info > :not(.company-heading) { grid-column: 1 / -1; }
-    .job-signals .t-sal { padding-inline: 0; }
+    .job-signals { margin-top:8px; gap:5px; }
+    .job-signals .t-sal { font-size:10.5px; padding-inline:6px; }
     .job-card > .card-actions { grid-column: 1; grid-row: auto; margin: 0; width: 100%; align-self: auto; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; }
     .job-card .apply-link { width: 100%; min-width: 0; }
     .job-card .card-foot { grid-column: 1; grid-row: auto; flex-direction: row; align-items: center; gap: 4px; }
@@ -701,7 +662,7 @@
   /* ---- Optional account workspace ---- */
   #accountBtn[hidden], #wsTab[hidden], .ws [hidden] { display: none !important; }
   #accountBtn { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #cnt-inbox:not(:empty) { display: inline-flex; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--blue); color: #fff; font-size: 11px; align-items: center; justify-content: center; }
+  #cnt-inbox:not(:empty) { display: inline-flex; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 11px; align-items: center; justify-content: center; }
   .ws { display: grid; gap: 14px; }
   .ws-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
   .ws-toolbar p { margin: 0; }
@@ -786,9 +747,7 @@
         </div>
       </details>
       <button class="pill-btn primary" id="accountBtn" type="button" hidden onclick="accountButton()">Sign in</button>
-      <button class="icon-btn" id="themeBtn" onclick="toggleTheme()" title="Toggle Light / Dark theme" aria-label="Toggle Light or Dark theme">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/></svg>
-      </button>
+      <!-- THEME_BUTTON -->
     </div>
   </header>
 
@@ -824,7 +783,6 @@
 
 <script>
 const LS_KEYS = {
-  theme: 'ghostless_theme',
   resume: 'ghostless_resume_text',
   tracker: 'ghostless_tracker_v3', // { jobHash: { status, notes, job, updatedAt } }
   searches: 'ghostless_saved_searches_v1',
@@ -878,12 +836,14 @@ const S = {
   loc: '',
   freshness: 'no_ghost',
   company: '',
-  one_per_company: false,
+  groupingOverride: null,
+  get one_per_company() { return !this.company && (this.groupingOverride ?? !this.q.trim()); },
+  set one_per_company(value) { this.groupingOverride = value; },
   sort: 'freshest',
   page: 1,
   trackerTab: 'SAVED',
   ghostSort: 'ghost_pct',
-  ghostMinJobs: 1,
+  ghostMinJobs: 10,
   ghostQ: '',
   compQ: '',
   compHasJobs: true,
@@ -943,20 +903,6 @@ function pingEvent(eventName) {
     body: JSON.stringify({ event: eventName }),
     keepalive: true,
   }).catch(() => {});
-}
-
-function initTheme() {
-  let saved;
-  try { saved = localStorage.getItem(LS_KEYS.theme); }
-  catch { toast('Browser storage is unavailable. Saved data cannot be loaded.'); }
-  saved ||= (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
-  document.documentElement.setAttribute('data-theme', saved);
-}
-function toggleTheme() {
-  const cur = document.documentElement.getAttribute('data-theme');
-  const nxt = cur === 'dark' ? 'light' : 'dark';
-  document.documentElement.setAttribute('data-theme', nxt);
-  localStorage.setItem(LS_KEYS.theme, nxt);
 }
 
 /* ---- 100% Browser-Local Visitor Tracker ---- */
@@ -1025,14 +971,14 @@ function updateTrackerBadge() {
 function searchFilters(source = S) {
   return {
     q: source.q.trim(), loc: source.loc, company: source.company,
-    freshness: source.freshness, one_per_company: source.one_per_company, sort: source.sort,
+    freshness: source.freshness, one_per_company: !source.company && source.one_per_company, sort: source.sort,
   };
 }
 
 function validSearchFilters(f) {
   return f && typeof f.q === 'string' && typeof f.company === 'string' &&
     ['', 'india', 'us', 'europe', 'remote'].includes(f.loc) &&
-    ['', 'no_ghost', 'fresh_72h', 'ghost'].includes(f.freshness) &&
+    ['', 'no_ghost', 'fresh_72h', '7d', 'ghost'].includes(f.freshness) &&
     typeof f.one_per_company === 'boolean' && ['freshest', 'match', 'score'].includes(f.sort);
 }
 
@@ -1068,10 +1014,10 @@ function persistSavedSearches(items) {
 
 function searchSummary(f) {
   const locations = { '': 'All locations', india: 'India', us: 'US', europe: 'Europe', remote: 'Remote' };
-  const ages = { '': 'All ages', no_ghost: 'Hide older / flagged', fresh_72h: 'Recent (0-3d)', ghost: 'Older / flagged only' };
+  const ages = { '': 'All ages', no_ghost: 'Hide older / flagged', fresh_72h: 'Recent (0-3d)', '7d':'Fresh ≤7d', ghost: 'Older / flagged only' };
   const sorts = { freshest: 'Recent date first', match: 'Keyword match (uses local resume)', score: 'Listing priority (not personal fit)' };
   return [f.q || 'All roles', locations[f.loc], f.company || 'All companies', ages[f.freshness],
-    f.one_per_company ? '1 / Company' : 'All roles per company', sorts[f.sort]].join(' · ');
+    f.one_per_company ? '1 per company' : 'All roles per company', sorts[f.sort]].join(' · ');
 }
 
 function renderSavedSearches() {
@@ -1079,7 +1025,6 @@ function renderSavedSearches() {
   if (!el) return;
   el.innerHTML = `
     <div class="saved-search-header">
-      <button class="pill-btn" onclick="saveCurrentSearch()">${ICON.bookmark} Save this search</button>
       <span class="saved-search-note" id="savedSearchStatus" role="status"></span>
     <details class="saved-searches" ${S.savedSearches.length || S.savedSearchError ? 'open' : 'hidden'}>
       <summary>Saved searches (${S.savedSearches.length})</summary>
@@ -1132,6 +1077,7 @@ function removeSavedSearch(index) {
   if (saved) {
     document.getElementById('savedSearchStatus').textContent = 'Saved search removed.';
     document.querySelector('#savedSearches .restore-search, #savedSearches button')?.focus();
+    if (!S.savedSearches.length) document.querySelector('.save-search')?.focus();
   }
 }
 
@@ -1421,6 +1367,17 @@ function salaryLabel(job) {
   return !isExampleJob(job) && job.salary_text ? `<span class="tag t-sal">Posted salary: ${esc(job.salary_text)}</span>` : '';
 }
 
+function monogram(name) {
+  let value = 0;
+  for (const c of name.toLowerCase()) value = (value * 31 + c.codePointAt(0)) >>> 0;
+  const letters = (name.match(/[A-Za-z0-9]+/g) || []).map(w => w[0]).join('').slice(0, 2).toUpperCase();
+  return `<span class="monogram company-avatar hue-${value % 6}" aria-hidden="true">${letters || '•'}</span>`;
+}
+
+function atsLabel(type) {
+  return {greenhouse:'Greenhouse', ashby:'Ashby', lever:'Lever', smartrecruiters:'SmartRecruiters'}[type] || type || 'Company ATS';
+}
+
 function sourceCheckExplanation(job) {
   if (isExampleJob(job)) return '';
   const seen = Date.parse(job.last_seen_at || '');
@@ -1434,23 +1391,24 @@ function sourceCheckExplanation(job) {
 
 function freshnessBadge(job) {
   if (isExampleJob(job)) return '<span class="tag t-neutral">EXAMPLE · Not a confirmed opening</span>';
-  if (!hasAtsDate(job)) return '<span class="tag t-neutral">AGE UNKNOWN</span>';
+  if (!hasAtsDate(job)) return '<span class="badge signal fx-unknown">AGE UNKNOWN</span>';
   const tier = String(job.freshness_tier || 'ACTIVE').toUpperCase();
   const d = listingAge(job);
-  const label = d === null ? 'Age unknown' : `${d}d ATS date`;
-  const names = { FRESH: 'RECENT', ACTIVE: '4-21d', AGING: 'OLDER', GHOST: 'OLDER / FLAGGED' };
+  const label = d === null ? 'Age unknown' : `${d}d`;
+  const names = { FRESH: 'FRESH', ACTIVE: 'ACTIVE', AGING: 'AGING', GHOST: 'OLDER' };
   const cls = tier === 'FRESH' ? 'fx-fresh' : (tier === 'ACTIVE' ? 'fx-active' : (tier === 'AGING' ? 'fx-aging' : 'fx-ghost'));
   const gap = Math.floor((Date.parse(job.updated_at) - Date.parse(job.first_published_at)) / 86400000);
   const repost = gap >= 21 || job.repost_count > 0
-    ? `<span class="tag fx-ghost">${gap > 0 ? `Updated +${gap}d after publish` : `${Number(job.repost_count)} update signal(s)`}</span>`
+    ? `<span class="badge signal fx-ghost">${gap > 0 ? `Updated +${gap}d after publish` : `${Number(job.repost_count)} update signal(s)`}</span>`
     : '';
-  return `<span class="tag ${cls}" title="${esc(freshnessExplanation(job))}">${esc(names[tier] || 'DATE SIGNAL')} · ${label}</span>${repost}`;
+  return `<span class="badge signal ${cls}" title="${esc(freshnessExplanation(job))}">${esc(names[tier] || 'DATE SIGNAL')} · ${label}</span>${repost}`;
 }
 
 function gradeClass(g) {
   if (g === 'A+' || g === 'A') return 'g-a';
   if (g === 'B') return 'g-b';
   if (g === 'C') return 'g-c';
+  if (g === 'N/A') return 'fx-unknown';
   return 'g-f';
 }
 
@@ -1566,11 +1524,11 @@ function renderHero() {
   } else {
     el.innerHTML = `
       <div>
-        <p class="eyebrow">From the employer. To your next chapter.</p>
-        <h1 class="hero-title">Find recent openings</h1>
-        <p class="hero-sub">Check listing dates and apply directly with employers, without a login or resume.</p>
+        ${S.mode === 'live_index' ? '<p class="eyebrow">DIRECT FROM 200+ OFFICIAL COMPANY ATS FEEDS</p>' : ''}
+        <h1 class="hero-title">See how old a job really is before you apply.</h1>
+        <p class="hero-sub">${S.mode === 'demo' ? 'Explore sample openings' : 'Search live Greenhouse, Ashby, Lever &amp; SmartRecruiters openings'} with listing-age X-Ray, without a login or resume.</p>
         ${(m.example_jobs || 0) > 0 ? `<p class="listing-evidence" role="status">Index includes ${m.example_jobs} illustrative example(s), not confirmed openings. Examples have no application links and are included in these counts.</p>` : ''}
-        <p class="index-context" role="status"><span class="live-dot" aria-hidden="true"></span>${S.mode === 'demo' ? 'Demo sandbox · illustrative listings' : Number.isFinite(m.active_jobs) ? `${m.active_jobs.toLocaleString()} indexed · ${m.companies_indexed ?? m.companies ?? 0} ATS feeds · ${S.freshness === 'no_ghost' ? `${m.ghost_jobs ?? 0} older/flagged hidden` : `${m.fresh_72h_jobs ?? 0} recent (≤3d)`}` : 'Direct from company career feeds'}</p>
+        <p class="index-context tnum" role="status"><span class="live-dot ${m.active_jobs && S.mode === 'live_index' ? 'online' : 'idle'}" aria-hidden="true"></span>${S.mode === 'demo' ? 'Demo sandbox · illustrative listings' : Number.isFinite(m.active_jobs) ? `${m.active_jobs.toLocaleString()} indexed · ${m.companies_indexed ?? m.companies ?? 0} ATS feeds · ${S.freshness === 'no_ghost' ? `${(m.ghost_jobs ?? 0).toLocaleString()} older/flagged hidden` : `${(m.fresh_72h_jobs ?? 0).toLocaleString()} fresh ≤3d`}` : 'Direct from company career feeds'}</p>
       </div>`;
   }
 }
@@ -1603,13 +1561,20 @@ function updateFilterSummary() {
   const filters = [];
   if (S.loc) filters.push({india:'India', us:'US', europe:'Europe', remote:'Remote'}[S.loc]);
   if (S.company) filters.push(S.company);
-  if (S.freshness) filters.push({no_ghost:'Hide older / flagged', fresh_72h:'Recent (0-3d)', ghost:'Older / flagged only'}[S.freshness]);
-  if (S.one_per_company) filters.push('1 / Company');
+  if (S.freshness) filters.push({no_ghost:'Hide older / flagged', fresh_72h:'Recent (0-3d)', '7d':'Fresh ≤7d', ghost:'Older / flagged only'}[S.freshness]);
+  if (S.one_per_company) filters.push('1 per company');
   if (S.sort !== 'freshest') filters.push(S.sort === 'match' ? 'Resume keywords' : 'Listing priority');
   const summary = document.getElementById('activeCriteria');
   if (summary) summary.textContent = filters.length ? filters.join(' · ') : 'All locations · All ages';
   const count = document.getElementById('filterCount');
   if (count) count.textContent = filters.length;
+  document.querySelectorAll('[data-quick]').forEach(button => {
+    const key = button.dataset.quick;
+    const grouped = key === 'one_per_company';
+    button.disabled = grouped && !!S.company;
+    button.setAttribute('aria-pressed', grouped ? S.one_per_company : S[key] === button.dataset.value);
+    if (grouped) button.title = S.company ? 'Showing all roles for this company' : 'Show one role per company';
+  });
 }
 
 function changeSearchFilter(key, value) {
@@ -1620,6 +1585,18 @@ function changeSearchFilter(key, value) {
   renderDock();
   renderMain();
   document.querySelector(`[data-filter="${key}"][data-value="${value}"]`)?.focus({ preventScroll: true });
+}
+
+function toggleQuickFilter(button) {
+  const {quick:key, value} = button.dataset;
+  const selected = S[key] === value;
+  const scroller = button.parentElement;
+  const left = scroller.scrollLeft;
+  const next = key === 'one_per_company' ? !S.one_per_company : selected ? (key === 'freshness' ? 'no_ghost' : '') : value;
+  changeSearchFilter(key, next);
+  const updated = document.querySelector(`[data-quick="${key}"][data-value="${value}"]`);
+  updated.parentElement.scrollLeft = left;
+  updated.focus({preventScroll:true});
 }
 
 const presets = `<div class="chip-group">
@@ -1638,6 +1615,7 @@ function renderDock() {
     const freshOpts = [
       ['no_ghost','Hide older / flagged','active-green'],
       ['fresh_72h','Recent (0-3d)','active-green'],
+      ['7d','Fresh ≤7d','active-green'],
       ['','All Ages','active'],
       ['ghost','Older / flagged only','active-red'],
     ];
@@ -1657,7 +1635,7 @@ function renderDock() {
           <div class="filter-content">
           <div class="filter-row">
           <label class="field-label">Company
-          <select id="companySelect" class="select" aria-label="Company filter" onchange="S.company=this.value; S.page=1; renderMain()">
+          <select id="companySelect" class="select" aria-label="Company filter" onchange="clearTimeout(debounceTimer); S.company=this.value; S.page=1; renderMain()">
             <option value="">All Companies (${S.companyOptions.length})</option>
             ${S.company && !S.companyOptions.some(c => c.name === S.company) ? `<option value="${esc(S.company)}" selected>${esc(S.company)} (saved filter)</option>` : ''}
             ${S.companyOptions.map(c => `<option value="${esc(c.name)}" ${S.company === c.name ? 'selected' : ''}>${esc(c.name)} (${c.jobs})</option>`).join('')}
@@ -1683,12 +1661,17 @@ function renderDock() {
             ${freshOpts.map(([k,l,cls]) => `<button class="chip ${S.freshness===k?cls:''}" aria-pressed="${S.freshness===k}" data-filter="freshness" data-value="${k}">${l}</button>`).join('')}
           </div>
         </div>
-        <button class="chip ${S.one_per_company?'active':''}" aria-pressed="${S.one_per_company}" data-filter="one_per_company" data-value="${S.one_per_company}" title="Show at most 1 top role per company">1 / Company</button>
         ${presets}
         <p class="saved-search-note" id="searchHelp">Every word must match; words can be in different fields. Listing priority is not personal fit.</p>
           </div>
         </details>
-        <span class="search-examples">Try <button class="text-action" onclick="tryCitySearch()" aria-label="Try engineer Hyderabad">engineer Hyderabad ↗</button></span>
+        <div class="quick-scroll" role="group" aria-label="Quick filters">
+          <button type="button" class="chip" data-quick="freshness" data-value="fresh_72h">Fresh ≤3d</button>
+          ${locs.slice(1).map(([k,l]) => `<button type="button" class="chip" data-quick="loc" data-value="${k}">${l}</button>`).join('')}
+          <button type="button" class="chip" data-quick="one_per_company" data-value="group">1 per company</button>
+          <span class="search-examples">Try <button class="text-action" onclick="tryCitySearch()" aria-label="Try engineer Hyderabad">engineer Hyderabad ↗</button></span>
+        </div>
+        <button type="button" class="pill-btn save-search" onclick="saveCurrentSearch()" aria-label="Save this search" title="Save this search">${ICON.bookmark}<span>Save this search</span></button>
         </div>
         <p class="active-criteria" id="activeCriteria"></p>
         <section id="savedSearches" aria-label="Saved searches"></section>
@@ -2407,6 +2390,10 @@ function renderScoutResults(main) {
 
 function renderJobCard(j, matchInfo, proof = '') {
   const localSt = S.mode === 'live_index' ? getLocalStatus(j.job_hash) : (j.status || 'NEW');
+  const mode = S.view === 'tracker' ? '' : j.work_mode;
+  const locationText = String(j.location || 'Location not listed');
+  const suffix = ` (${mode})`;
+  const place = mode && locationText.endsWith(suffix) ? locationText.slice(0, -suffix.length) : locationText;
   const displayScore = matchInfo ? matchInfo.score : 0;
   const sbCls = displayScore >= 75 ? 'sb-hot' : (displayScore >= 55 ? 'sb-good' : (displayScore >= 35 ? 'sb-mid' : 'sb-check'));
 
@@ -2420,16 +2407,18 @@ function renderJobCard(j, matchInfo, proof = '') {
   return `
   <article class="card job-card" data-job="${esc(j.job_hash)}" data-tracker-version="${esc(statusVersion(S.tracker[j.job_hash]))}">
     <div class="card-top">
-        <div class="company-avatar" aria-hidden="true">${esc(j.company_name.replace(/[^a-z0-9 ]/gi, '').split(' ').filter(Boolean).map(w => w[0]).join('').slice(0, 2).toUpperCase())}</div>
+        ${monogram(j.company_name)}
         <div class="job-info">
           <div class="company-heading">
             <button class="comp-btn" data-company="${esc(j.company_name)}">${esc(j.company_name)}</button>
+            ${j.domain ? `<span class="company-domain" title="${esc(j.domain)}">${esc(j.domain)}</span>` : ''}
+            <span class="badge ats-pill">${esc(atsLabel(j.ats_type))}</span>
             ${matchInfo ? `<span class="score-badge ${sbCls}" title="Local keyword similarity, not a hiring probability">${displayScore}%<small>keywords</small></span>` : ''}
           </div>
           <button class="role-btn" data-detail>${esc(j.title)}</button>
           <div class="comp-row">
-            <span class="meta-item">${esc(j.location || 'Global')}</span>
-            ${S.view !== 'tracker' && j.work_mode && !(j.location || '').toLowerCase().includes(j.work_mode.toLowerCase()) ? `<span class="dot-sep" aria-hidden="true">·</span><span>${esc(j.work_mode)}</span>` : ''}
+            <span class="meta-item">${esc(place)}</span>
+            ${mode ? `<span class="badge work-mode" title="Inferred from listing text; confirm with the employer">${esc(mode)}</span>` : ''}
           </div>
           <div class="job-signals">
             ${freshnessBadge(j)}
@@ -2460,7 +2449,7 @@ function renderJobCard(j, matchInfo, proof = '') {
       </div>
     <div class="card-foot">
       <button class="pill-btn subtle evidence-button" data-detail>Date evidence ↗</button>
-      <span class="availability-note">${isExampleJob(j) ? 'Illustrative example, not a confirmed opening' : j.source_health_ok === 0 ? 'Source check failed · not known closed' : !hasAtsDate(j) ? 'Original listing age is unknown' : 'Confirm availability with employer'}</span>
+      ${isExampleJob(j) || j.source_health_ok === 0 || !hasAtsDate(j) ? `<span class="availability-note">${isExampleJob(j) ? 'Illustrative example, not a confirmed opening' : j.source_health_ok === 0 ? 'Source check failed · not known closed' : 'Original listing age is unknown'}</span>` : ''}
     </div>
   </article>`;
 }
@@ -2566,6 +2555,7 @@ async function renderMain() {
 
     const totalPages = Math.max(1, Math.ceil((res.total || 0) / res.page_size));
     m.innerHTML = items.map(j => renderJobCard(j, matchMap.get(j.job_hash))).join('') + `
+      <p class="results-note">Listing ages and work modes are signals, not hiring guarantees. Confirm availability with employers before applying.</p>
       <div class="pager tnum">
         <span>Page ${S.page} of ${totalPages}</span>
         <div class="card-actions">
@@ -2577,7 +2567,7 @@ async function renderMain() {
     S.ghostData = null;
     m.innerHTML = '<div class="empty" role="status">Loading the Ghost Index...</div>';
     const qs = new URLSearchParams({
-      q: S.ghostQ, sort: S.ghostSort, min_jobs: S.ghostMinJobs, limit: 150,
+      q: S.ghostQ, sort: S.ghostSort, min_jobs: S.ghostMinJobs, limit: 500,
     });
     let data;
     try {
@@ -2608,17 +2598,17 @@ async function renderMain() {
       </div>`;
 
     if (!data.items.length) {
-      m.innerHTML = bento + `<div class="empty">No companies match this filter yet.</div>`;
+      m.innerHTML = bento + `<div class="empty">No companies match this filter yet. Try a smaller minimum or a different company name.</div>`;
       return;
     }
 
     const rows = data.items.map((c, i) => `
       <tr>
         <td class="tnum" style="color:var(--text-3);font-weight:650">#${i + 1}</td>
-        <td>
-          <button class="comp-btn" data-company="${esc(c.company_name)}">${esc(c.company_name)}</button>
-          <button class="text-action" data-company="${esc(c.company_name)}" data-fresh>Fresh roles</button>
-          <div style="font-size:11.5px;color:var(--text-3);margin-top:2px">${esc(c.domain)} · ${esc(c.ats_type)}</div>
+        <td class="company-cell">
+          <a class="comp-btn" href="${companyPath(c)}">${esc(c.company_name)}</a>
+          ${freshRolesButton(c)}
+          <small>${esc(c.domain)} · ${esc(atsLabel(c.ats_type))}</small>
         </td>
         <td><span class="grade-pill ${gradeClass(c.health_grade)}">${esc(c.health_grade)}</span></td>
         <td class="tnum" style="font-weight:650">${c.total_open}</td>
@@ -2634,7 +2624,7 @@ async function renderMain() {
         <td class="tnum" style="font-weight:600">${medianLabel(c)}</td>
       </tr>`).join('');
 
-    m.innerHTML = bento + `
+    m.innerHTML = bento + spotlightStrip(data.items) + `
       <div class="table-wrap" role="region" aria-label="Company listing signals, scroll horizontally for more columns" tabindex="0">
         <table class="ghost-tbl">
           <thead>
@@ -2689,9 +2679,10 @@ async function renderMain() {
     const cards = (res.items || []).map(c => `
       <article class="card">
         <div class="card-top" style="align-items:center">
+          ${monogram(c.name)}
           <div class="job-info">
             <span style="font-size:15px;font-weight:680">${esc(c.name)}</span>
-            <span class="tag t-neutral" style="margin-left:7px">${esc(c.ats_type)}</span>
+            <span class="badge" style="margin-left:7px">${esc(atsLabel(c.ats_type))}</span>
             <div class="comp-row">${esc(c.domain)} ${c.market ? `<span class="dot-sep">·</span><span>${esc(c.market)}</span>` : ''}</div>
           </div>
           <div class="card-actions">
@@ -2724,13 +2715,13 @@ async function retryLiveJobs() {
 }
 
 function resetFilters() {
-  S.q = ''; S.loc = ''; S.company = ''; S.freshness = 'no_ghost'; S.one_per_company = false; S.page = 1;
+  S.q = ''; S.loc = ''; S.company = ''; S.freshness = 'no_ghost'; S.groupingOverride = null; S.page = 1;
   renderDock(); renderMain();
 }
 
 function tryCitySearch() {
   S.q = 'engineer Hyderabad'; S.loc = 'india'; S.company = ''; S.freshness = 'no_ghost';
-  S.one_per_company = false; S.sort = 'freshest'; S.page = 1;
+  S.groupingOverride = null; S.sort = 'freshest'; S.page = 1;
   clearTimeout(debounceTimer);
   renderDock(); renderMain();
   document.getElementById('searchInput')?.focus();
@@ -2749,6 +2740,41 @@ function filterByCompany(name) {
 
 function medianLabel(c) {
   return Number.isFinite(c.median_days_open) ? `${c.median_days_open}d` : 'Unknown';
+}
+
+function companyPath(c) {
+  return '/companies/' + encodeURIComponent(c.slug);
+}
+
+function freshRolesButton(c) {
+  if (!(c.fresh_72h_count > 0 || c.fresh_count > 0)) return '';
+  const filter = (c.fresh_tier_count ?? c.fresh_72h_count) > 0 ? 'fresh_72h' : '7d';
+  return `<button class="text-action" data-company="${esc(c.company_name)}" data-fresh="${filter}">Fresh roles</button>`;
+}
+
+function spotlightStrip(items) {
+  const candidates = items.filter(c => c.total_open >= 10);
+  const fresh = candidates.filter(c => c.fresh_count > 0).sort((a, b) =>
+    b.fresh_pct - a.fresh_pct || b.fresh_72h_pct - a.fresh_72h_pct || b.total_open - a.total_open);
+  const older = candidates.filter(c => Number.isFinite(c.median_days_open)).sort((a, b) =>
+    b.median_days_open - a.median_days_open || b.reposted_jobs - a.reposted_jobs);
+  const maxAge = Math.max(1, older[0]?.median_days_open || 0);
+  function panel(list, isFresh, title, description) {
+    const entries = list.slice(0,4).map(c => {
+      const width = isFresh ? c.fresh_pct : 100 * c.median_days_open / maxAge;
+      const detail = isFresh ? `${medianLabel(c)} median` : `${c.reposted_jobs} with updates`;
+      return `<a class="spot-entry" href="${companyPath(c)}">${monogram(c.company_name)}
+        <span class="spot-name">${esc(c.company_name)}<small>${detail}</small></span>
+        <span class="bar-track" aria-hidden="true"><span class="bar-fill" style="width:${Math.min(100, width)}%"></span></span>
+        <b>${isFresh ? `${c.fresh_pct}%` : medianLabel(c)}</b></a>`;
+    }).join('');
+    return `<section class="spotlight ${isFresh ? 'fresh' : 'older'}"><h2>${title}</h2><p>${description}</p>
+      ${entries || '<p class="empty">No qualifying listings in these results.</p>'}</section>`;
+  }
+  return `<div class="spotlights">
+    ${panel(fresh, true, 'Freshest Active Hirers (≥10 roles)', 'Share of all roles dated within 7 days and not flagged.')}
+    ${panel(older, false, 'Longest-Sitting &amp; Reposted Pipelines (≥10 roles)', 'Median age. Updates may be edits, not reposts.')}
+  </div>`;
 }
 
 function statusVersion(entry) {
@@ -3967,10 +3993,11 @@ document.addEventListener('click', event => {
     if (d.setStatus && job) return markJobStatus(job, d.setStatus);
     if (d.dm) return copyText(d.dm, 'Referral DM copied');
     if (d.company) {
-      if (d.fresh !== undefined) Object.assign(S, {q:'', loc:'', freshness:'fresh_72h'});
+      if (d.fresh) Object.assign(S, {q:'', loc:'', freshness:d.fresh, groupingOverride:null});
       return filterByCompany(d.company);
     }
-    if (d.filter) return changeSearchFilter(d.filter, d.filter === 'one_per_company' ? !S.one_per_company : d.value);
+    if (d.quick) return toggleQuickFilter(button);
+    if (d.filter) return changeSearchFilter(d.filter, d.value);
     if (d.restore !== undefined) return restoreSavedSearch(Number(d.restore));
     if (d.remove !== undefined) return removeSavedSearch(Number(d.remove));
     if (d.trackerTab) { S.trackerTab = d.trackerTab; renderDock(); return renderMain(); }
@@ -4039,11 +4066,10 @@ async function initAccount() {
 }
 
 (async () => {
-  initTheme();
   const params = new URLSearchParams(location.search);
   S.company = (params.get('company') || '').slice(0, 160);
   if (['india','us','europe','remote'].includes(params.get('loc'))) S.loc = params.get('loc');
-  if (['no_ghost','fresh_72h','ghost',''].includes(params.get('freshness'))) S.freshness = params.get('freshness');
+  if (['no_ghost','fresh_72h','7d','ghost',''].includes(params.get('freshness'))) S.freshness = params.get('freshness');
   loadLocalTracker();
   loadSavedSearches();
   document.querySelectorAll('[data-view]').forEach(b => {
