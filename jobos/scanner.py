@@ -8,7 +8,7 @@ from datetime import datetime, UTC
 from urllib.parse import urlparse
 import httpx
 from .db import get_conn, utc_now
-from .ghost_xray import compute_ghost_xray
+from .ghost_xray import _safe_http_url, compute_ghost_xray
 
 # Deterministic SDE-2 / Senior SWE Backend / Distributed Systems / AI Infra filters
 EXCLUDE_TITLE_RE = re.compile(
@@ -101,7 +101,7 @@ def score_public_job(
     location: str,
     ats_type: str,
     *,
-    days_open: int = 0,
+    days_open: int | None = None,
     freshness_tier: str = "ACTIVE",
     repost_count: int = 0,
 ) -> tuple[int, str, str, str, str]:
@@ -147,7 +147,7 @@ def score_public_job(
         reasons.append(f"Aging {days_open}d")
     elif freshness_tier == "GHOST":
         score -= 28
-        reasons.append("Ghost Risk")
+        reasons.append("Older / flagged")
 
     if repost_count > 0:
         score -= min(15, repost_count * 6)
@@ -165,11 +165,11 @@ def make_job_hash(company: str, title: str, url: str) -> str:
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
 
-def parse_age_days(posted_str: str) -> int:
+def parse_age_days(posted_str: str) -> int | None:
     """Convert ISO dates or Workday relative strings ('Posted Today', 'Posted 3 Days Ago', 'Posted 30+ Days Ago') into integer age_days."""
     s = str(posted_str or "").strip().lower()
     if not s:
-        return 999
+        return None
     if "today" in s or "just posted" in s:
         return 0
     if "yesterday" in s:
@@ -185,7 +185,7 @@ def parse_age_days(posted_str: str) -> int:
             return max(0, delta)
         except Exception:
             pass
-    return 999
+    return None
 
 
 def detect_work_mode(title: str, location: str) -> str:
@@ -224,7 +224,7 @@ def score_job(
     title: str,
     location: str,
     ats_type: str,
-    age_days: int = 999,
+    age_days: int | None = None,
     prefs: dict | None = None,
 ) -> tuple[int, str, str, str, str]:
     """Returns (fit_score 0-100, fit_label, apply_lane, work_mode, fit_reasons). Returns (-1,...) if filtered out."""
@@ -285,16 +285,16 @@ def score_job(
         reasons.append("US")
 
     # HiringCafe / Ghost-Job Freshness Logic
-    if age_days <= 1:
+    if age_days is not None and age_days <= 1:
         score += 15
         reasons.append("Fresh ≤24h")
-    elif age_days <= 3:
+    elif age_days is not None and age_days <= 3:
         score += 12
         reasons.append("Fresh ≤3d")
-    elif age_days <= 7:
+    elif age_days is not None and age_days <= 7:
         score += 7
         reasons.append("Fresh ≤7d")
-    elif age_days >= 30 and age_days < 900:
+    elif age_days is not None and age_days >= 30:
         score -= 22
         reasons.append("Stale 30d+")
 
@@ -335,7 +335,7 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str, status_code: i
                         "location": loc,
                         "url": j.get("absolute_url", ""),
                         "posted_at": posted,
-                        "first_published_at": first_pub or upd_at,
+                        "first_published_at": first_pub,
                         "updated_at": upd_at or first_pub,
                         "salary_text": "",
                         "department": dept,
@@ -532,7 +532,7 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str, status_code: i
                 )
     except Exception:
         return []
-    return jobs
+    return [job for job in jobs if _safe_http_url(job.get("url"))]
 
 
 async def fetch_feed(
@@ -674,10 +674,10 @@ async def run_full_scan(days_filter: int = 30, max_concurrency: int = 50) -> dic
 
         for j in raw_jobs:
             title = str(j.get("title") or "").strip()
-            url = str(j.get("url") or "").strip()
+            url = _safe_http_url(j.get("url"))
             loc = str(j.get("location") or "").strip()
             posted = str(j.get("posted_at") or "").strip()
-            first_pub = str(j.get("first_published_at") or posted).strip()
+            first_pub = str(j.get("first_published_at", posted) or "").strip()
             upd_at = str(j.get("updated_at") or posted).strip()
             sal = str(j.get("salary_text") or "").strip()
             dept = str(j.get("department") or "").strip()
@@ -709,9 +709,9 @@ async def run_full_scan(days_filter: int = 30, max_concurrency: int = 50) -> dic
                         job_hash, company_name, tier, ats_type, title, location, region, url,
                         posted_at, first_published_at, updated_at, first_seen_at, last_seen_at,
                         fit_score, fit_label, apply_lane, status, is_new_this_run,
-                        age_days, days_open, repost_count, freshness_tier, ghost_reason,
+                        age_days, days_open, date_known, repost_count, freshness_tier, ghost_reason,
                         work_mode, fit_reasons, salary_text, department, description_snippet
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                     (
                         jhash,
@@ -732,6 +732,7 @@ async def run_full_scan(days_filter: int = 30, max_concurrency: int = 50) -> dic
                         lane,
                         xray["days_open"],
                         xray["days_open"],
+                        xray["date_known"],
                         xray["repost_count"],
                         xray["freshness_tier"],
                         xray["ghost_reason"],
@@ -756,7 +757,7 @@ async def run_full_scan(days_filter: int = 30, max_concurrency: int = 50) -> dic
                     """
                     UPDATE jobs
                     SET last_seen_at=?, fit_score=?, fit_label=?, apply_lane=?, location=?,
-                        posted_at=?, first_published_at=?, updated_at=?, age_days=?, days_open=?,
+                        posted_at=?, first_published_at=?, updated_at=?, age_days=?, days_open=?, date_known=?,
                         repost_count=?, freshness_tier=?, ghost_reason=?,
                         work_mode=?, fit_reasons=?, salary_text=?, department=?, description_snippet=?
                     WHERE job_hash=?
@@ -772,6 +773,7 @@ async def run_full_scan(days_filter: int = 30, max_concurrency: int = 50) -> dic
                         xray["updated_at"],
                         xray["days_open"],
                         xray["days_open"],
+                        xray["date_known"],
                         xray["repost_count"],
                         xray["freshness_tier"],
                         xray["ghost_reason"],

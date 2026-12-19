@@ -1,0 +1,110 @@
+"""Check server-rendered discovery, filtered search, and explicit account handoff in Chromium."""
+
+from urllib.parse import urlsplit
+
+import pytest
+
+import test_accounts_browser as accounts
+from jobos.saas import billing
+from jobos.saas.routes import RUNTIME
+
+live = accounts.live
+expect = accounts.expect
+
+
+@pytest.mark.parametrize("width,height", [(390, 844), (1366, 900)])
+@pytest.mark.parametrize("theme", ["dark", "light"])
+def test_company_to_workspace_handoff(live, width, height, theme):
+    browser, origin = live
+    page, errors = accounts.new_page(browser, origin, width=width, height=height)
+    page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+    page.on("response", lambda response: errors.append(response.status) if response.status >= 400 else None)
+    page.on("request", lambda req: errors.append(req.url) if urlsplit(req.url).hostname not in {"localhost", "127.0.0.1"} else None)
+    page.emulate_media(color_scheme=theme, reduced_motion="reduce")
+    for path, selector in (("/pricing", "#actions a"), ("/jobs/india", ".cta a"), ("/companies/stripe", ".cta a")):
+        page.goto(origin + path)
+        expect(page.locator("html")).to_have_attribute("data-theme", theme)
+        accounts.no_horizontal_overflow(page)
+        action = page.locator(selector).first
+        expect(action).to_be_visible()
+        box = action.bounding_box()
+        assert box["height"] >= 44 and box["y"] + box["height"] <= height
+        if path == "/pricing":
+            expect(page.locator("#notice")).to_contain_text("Pro billing coming soon")
+            expect(page.locator("#actions button")).to_have_count(0)
+            expect(action).to_have_attribute("href", "/auth/login?next=/?workspace=scouts")
+    page.locator(".cta a").first.click()
+    expect(page.locator("#resultMeta")).to_contain_text("at Stripe")
+    page.go_back()
+    expect(page).to_have_url(origin + "/companies/stripe")
+    page.get_by_text("Watch Stripe in Career Scout").click()
+    expect(page.get_by_label("Required phrases")).to_have_value("Stripe")
+    assert page.evaluate("localStorage.getItem('ghostless_scout_v1')") is None
+    page.get_by_role("button", name="Back to openings").click()
+    page.get_by_role("button", name="Career scout").click()
+    expect(page.get_by_label("Required phrases")).to_have_value("Stripe")
+    page.get_by_role("button", name="Save goal").click()
+    watch = page.get_by_role("button", name="Sign in to watch in your inbox")
+    expect(watch).to_be_visible()
+    assert watch.bounding_box()["y"] < page.locator(".job-card").first.bounding_box()["y"]
+    watch.click()
+    page.get_by_label("Test user ID").fill("visitor")
+    page.get_by_role("button", name="Continue").click()
+    accounts.onboard(page, "Visitor")
+    expect(page.get_by_label("Required phrases")).to_have_value("")
+    page.get_by_role("button", name="Fill form from this browser").click()
+    expect(page.get_by_label("Required phrases")).to_have_value("stripe")
+    with RUNTIME.db.read_tx() as tx:
+        assert not tx.one("SELECT * FROM scouts")
+    page.get_by_role("button", name="Save scout", exact=True).click()
+    expect(page.locator(".ws-badge")).to_have_text("Checks off")
+    page.locator('[data-view="jobs"]').click()
+    page.goto(origin + "/")
+    expect(page.locator("#wsTab")).to_be_visible()
+    expect(page.locator(".apply-link").first).to_be_visible()
+    accounts.no_horizontal_overflow(page)
+    if width == 390:
+        box = page.locator(".apply-link").first.bounding_box()
+        print("Apply bottom", theme, box["y"] + box["height"])
+        assert box["y"] + box["height"] <= 760
+    page.goto(origin + "/ghost-index")
+    page.get_by_role("button", name="Fresh roles").first.click()
+    expect(page.locator("#activeCriteria")).to_contain_text("Recent (0-3d)")
+    assert not errors, errors
+
+
+def test_untrusted_listing_text_is_inert_and_checkout_wall_is_actionable(live, monkeypatch):
+    browser, origin = live
+    page, errors = accounts.new_page(browser, origin, width=390, height=844)
+    title = 'SWE " onclick="window.__xss=1'
+
+    def listing(route):
+        response = route.fetch()
+        body = response.json()
+        body["items"][0].update(title=title, url="javascript:alert(1)", company_name='Test "<Employer> & Co')
+        route.fulfill(response=response, json=body)
+
+    page.route("**/api/jobs?**", listing)
+    page.reload()
+    card = page.locator(".job-card").first
+    expect(card.locator(".role-btn")).to_have_text(title)
+    expect(card.locator(".apply-link")).to_have_count(0)
+    card.locator(".role-btn").click()
+    expect(page.locator("#s-title")).to_have_text(title)
+    assert page.evaluate("window.__xss === undefined")
+    assert not page.locator('[href^="javascript:"]').count()
+    page.keyboard.press("Escape")
+    monkeypatch.setattr(RUNTIME.db, "billing", billing.Config(True, "stripe", "sk_test_demo", "whsec_demo", "price_demo"))
+    accounts.sign_in(page, "buyer")
+    accounts.onboard(page, "Buyer")
+    page.locator('[data-view="jobs"]').click()
+    page.route("**/api/me/tracked/*", lambda route: route.fulfill(status=429, json={"detail": "50 roles reached."}))
+    card.locator(".job-more summary").click()
+    card.get_by_role("button", name="Track in workspace").click()
+    expect(card.get_by_role("link", name="View Pro")).to_have_attribute("href", "/pricing")
+    page.locator("#accountBtn").click()
+    monkeypatch.setattr(billing, "_start", lambda *args: ("https://checkout.example.test/pay", None))
+    page.route("https://checkout.example.test/**", lambda route: route.fulfill(body="Provider checkout"))
+    page.get_by_role("button", name="Upgrade to Pro").click()
+    expect(page).to_have_url("https://checkout.example.test/pay")
+    assert not errors, errors

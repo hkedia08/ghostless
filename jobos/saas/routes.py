@@ -10,7 +10,11 @@ and carry the session's CSRF token.
 from __future__ import annotations
 
 import logging
+import re
 import secrets
+import threading
+import time
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -22,6 +26,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .. import scout
 from ..db import get_conn, visible_jobs_sql
+from ..ghost_xray import _safe_http_url
 from . import billing, data, email, inbox
 from .config import PRODUCT, SaasConfig
 from .storage import Database
@@ -37,6 +42,26 @@ class Runtime:
     db: Database | None = None
     provider: Any = None  # oidc.Provider; imported lazily so the base install needs no auth libraries
     problems: list[str] = field(default_factory=list)
+    attempts: dict[tuple[str, str], deque] = field(default_factory=dict)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def reset_limits(self):
+        with self.lock:
+            self.attempts.clear()
+
+    def throttle(self, action: str, key: str, limit: int):
+        stamp = time.monotonic()
+        with self.lock:
+            if len(self.attempts) >= 10000:
+                self.attempts = {k: v for k, v in self.attempts.items() if v and v[-1] > stamp - 60}
+                if len(self.attempts) >= 10000 and (action, key) not in self.attempts:
+                    raise HTTPException(429, "Try again in a minute.", headers={"Retry-After": "60"})
+            history = self.attempts.setdefault((action, key), deque())
+            while history and history[0] <= stamp - 60:
+                history.popleft()
+            if len(history) >= limit:
+                raise HTTPException(429, "Try again in a minute.", headers={"Retry-After": "60"})
+            history.append(stamp)
 
     @property
     def ready(self) -> bool:
@@ -94,6 +119,8 @@ def _require_write(request: Request) -> tuple[Database, dict[str, Any]]:
 
 def _translate(exc: Exception) -> JSONResponse:
     if isinstance(exc, data.Conflict):
+        if exc.current and "url" in exc.current:
+            exc.current["url"] = _safe_http_url(exc.current["url"])
         return _json({"detail": "This changed on another device.", "conflict": True, "current": exc.current}, 409)
     if isinstance(exc, data.Invalid):
         return _json({"detail": str(exc)}, 422)
@@ -114,16 +141,26 @@ def _call(fn, *args, **kwargs) -> Any:
 # ---------------------------------------------------------------- sign-in
 
 
+def _next_path(value: str | None) -> str:
+    if value and (value in {"/", "/pricing", "/ghost-index", "/companies", "/jobs", "/?workspace=scouts",
+                            "/?workspace=inbox", "/?workspace=profile"}
+                  or re.fullmatch(r"/companies/[A-Za-z0-9][A-Za-z0-9_-]{0,79}|/jobs/(india|us|europe|remote)", value)):
+        return value
+    return "/"
+
+
 @router.get("/auth/login")
 async def auth_login(request: Request):
     config, db, provider = _require_ready()
     from .oidc import OidcError
 
+    RUNTIME.throttle("login", request.client.host if request.client else "unknown", 15)
     state, nonce = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
     code_verifier = secrets.token_urlsafe(64)
     try:
-        await run_in_threadpool(data.save_login_state, db, state, nonce, code_verifier)
         url = await provider.authorization_url(state=state, nonce=nonce, code_verifier=code_verifier)
+        await run_in_threadpool(data.save_login_state, db, state, nonce, code_verifier,
+                                _next_path(request.query_params.get("next")))
     except data.Limited:
         return RedirectResponse("/?signin=busy", status_code=303, headers=NO_STORE)
     except OidcError as exc:
@@ -147,12 +184,14 @@ async def auth_callback(request: Request):
     cookie_state = request.cookies.get(config.login_cookie) or ""
     state = params.get("state") or ""
 
-    def finish(outcome: str) -> RedirectResponse:
-        response = RedirectResponse(f"/?signin={outcome}", status_code=303, headers=NO_STORE)
+    def finish(outcome: str, path: str = "/") -> RedirectResponse:
+        if path == "/" or path.startswith("/?"):
+            path += ("&" if "?" in path else "?") + f"signin={outcome}"
+        response = RedirectResponse(path, status_code=303, headers=NO_STORE)
         response.delete_cookie(config.login_cookie, path="/", secure=True, httponly=True, samesite="lax")
         return response
 
-    if not state or len(state) > 128 or not cookie_state or not secrets.compare_digest(state, cookie_state):
+    if not state or len(state) > 128 or not cookie_state or not secrets.compare_digest(state.encode(), cookie_state.encode()):
         logger.warning("Sign-in callback rejected: state missing or not bound to this browser")
         return finish("failed")
     stored = await run_in_threadpool(data.consume_login_state, db, state)
@@ -162,7 +201,8 @@ async def auth_callback(request: Request):
     if params.get("error"):
         return finish("cancelled" if params.get("error") == "access_denied" else "failed")
     code = params.get("code") or ""
-    if not code or len(code) > 2048:
+    if not code or len(code) > 4096:
+        logger.warning("Sign-in callback rejected: missing or oversized code")
         return finish("failed")
     try:
         claims = await provider.exchange_code(code=code, code_verifier=stored["code_verifier"], nonce=stored["nonce"])
@@ -172,7 +212,9 @@ async def auth_callback(request: Request):
     result = await run_in_threadpool(
         data.sign_in, db, claims["iss"], claims["sub"], _session_token(request, config),
     )
-    response = finish("welcome" if result["created"] else "ok")
+    if claims.get("email_verified") is True and isinstance(claims.get("email"), str):
+        await run_in_threadpool(email.confirm_primary, db, result["account_id"], claims["email"])
+    response = finish("welcome" if result["created"] else "ok", _next_path(stored.get("next_path")))
     response.set_cookie(
         config.session_cookie, result["token"], max_age=int(data.SESSION_TTL.total_seconds()), path="/",
         secure=True, httponly=True, samesite="lax",
@@ -201,7 +243,10 @@ def api_account(request: Request):
                                "billing": billing.summary(config)}
     session = _current(request)
     if session:
-        summary = data.account_summary(RUNTIME.db, session["account_id"])
+        try:
+            summary = data.account_summary(RUNTIME.db, session["account_id"])
+        except data.NotFound:
+            return _json({"detail": "Account no longer available."}, 401)
         payload.update(
             authenticated=True, csrf_token=session["csrf_token"], account_created_at=session["account_created_at"],
             **summary,
@@ -246,6 +291,25 @@ async def api_webhook(provider: str, request: Request):
         return _json(await run_in_threadpool(billing.webhook, db, request.headers, bytes(raw)))
     except billing.BillingError as exc:
         return _json({"detail": str(exc)}, exc.status)
+
+
+@router.post("/api/me/email/request-verification")
+def request_verification(request: Request):
+    db, session = _require_write(request)
+    status, detail = email.request_verification(db, session["account_id"])
+    return _json({"detail": detail}, status)
+
+
+class Verification(BaseModel):
+    token: str = Field(max_length=128)
+
+
+@router.post("/api/me/email/verify")
+def verify_email(request: Request, body: Verification):
+    db, session = _require_write(request)
+    if not email.verify(db, session["account_id"], body.token):
+        return _json({"detail": "This verification link is invalid or expired. Request a new one."}, 400)
+    return _json({"ok": True})
 
 
 @router.post("/api/me/email/test")
@@ -299,14 +363,19 @@ class ScoutUpdate(BaseModel):
     enabled: bool | None = None
 
 
-def _check_now(db: Database, account_id: str, scout_id: str) -> dict[str, Any] | None:
-    return inbox.check_scout(db, account_id, scout_id, inbox.read_index_snapshot())
+def _inbox_enabled(db: Database, account_id: str) -> bool:
+    with db.read_tx() as tx:
+        return bool(tx.one("SELECT 1 FROM profiles WHERE account_id=? AND inbox_enabled=1", (account_id,)))
+
+
+def _check_now(db: Database, account_id: str, scout_id: str, *, manual: bool = False) -> dict[str, Any] | None:
+    return inbox.check_scout(db, account_id, scout_id, inbox.read_index_snapshot(), manual=manual)
 
 
 @router.get("/api/me/scouts")
 def api_scouts(request: Request):
     db, session = _require_account(request)
-    with db.tx() as tx:
+    with db.read_tx() as tx:
         limit = billing.entitlements(db, tx, session["account_id"])["limits"]["scouts"]
     return _json({"items": data.list_scouts(db, session["account_id"]), "limit": limit})
 
@@ -318,7 +387,8 @@ def api_create_scout(body: ScoutBody, request: Request):
     if isinstance(created, JSONResponse):
         return created
     try:
-        created = _check_now(db, session["account_id"], created["id"]) or created
+        if _inbox_enabled(db, session["account_id"]):
+            created = _check_now(db, session["account_id"], created["id"]) or created
     except Exception as exc:  # The scout is saved; the background check will set its baseline.
         logger.warning("Initial scout check failed (%s)", type(exc).__name__)
     return _json({"scout": created}, 201)
@@ -331,7 +401,7 @@ def api_update_scout(scout_id: str, body: ScoutUpdate, request: Request):
     updated = _call(data.update_scout, db, session["account_id"], scout_id, body.base_version, changes)
     if isinstance(updated, JSONResponse):
         return updated
-    if not updated["baseline_done"] and updated["enabled"]:
+    if not updated["baseline_done"] and updated["enabled"] and _inbox_enabled(db, session["account_id"]):
         try:
             updated = _check_now(db, session["account_id"], scout_id) or updated
         except Exception as exc:
@@ -349,7 +419,7 @@ def api_delete_scout(scout_id: str, request: Request):
 @router.post("/api/me/scouts/{scout_id}/check")
 def api_check_scout(scout_id: str, request: Request):
     db, session = _require_write(request)
-    with db.tx() as tx:
+    with db.read_tx() as tx:
         row = data.get_scout(tx, session["account_id"], scout_id)
         profile = tx.one("SELECT inbox_enabled FROM profiles WHERE account_id = ?", (session["account_id"],))
         eligible = inbox.can_check(db, tx, session["account_id"], scout_id)
@@ -367,7 +437,11 @@ def api_check_scout(scout_id: str, request: Request):
     if not inbox.manual_check_allowed(row):
         return _json({"detail": "Checked moments ago. Try again in a few seconds.", "scout": data._scout_out(row)}, 429)
     try:
-        updated = _check_now(db, session["account_id"], scout_id)
+        updated = _check_now(db, session["account_id"], scout_id, manual=True)
+        if updated is None:
+            return _json({"detail": "Not found."}, 404)
+    except data.Limited as exc:
+        return _translate(exc)
     except Exception as exc:
         logger.warning("Manual scout check failed (%s)", type(exc).__name__)
         return _json({"detail": "The live index could not be read. Nothing was changed; try again shortly."}, 503)
@@ -380,19 +454,22 @@ def api_check_scout(scout_id: str, request: Request):
 def api_scout_matches(scout_id: str, request: Request, limit: int = 20):
     """Current verified matches for a saved scout, so users can see what the baseline contains."""
     db, session = _require_account(request)
-    with db.tx() as tx:
+    with db.read_tx() as tx:
         row = data.get_scout(tx, session["account_id"], scout_id)
     if not row:
         return _json({"detail": "Not found."}, 404)
-    snapshot = inbox.read_index_snapshot()
-    result = scout.match_snapshot(
-        snapshot, *(scout.terms(row[k]) for k in ("required_terms", "preferred_terms", "excluded_terms")),
-        row["freshness"],
-    )
+    try:
+        result = scout.match_snapshot(
+            inbox.read_index_snapshot(), *(data.stored_terms(row[k]) for k in ("required_terms", "preferred_terms", "excluded_terms")),
+            row["freshness"],
+        )
+    except Exception as exc:
+        logger.warning("Scout matches unavailable (%s)", type(exc).__name__)
+        return _json({"detail": "The live index is unavailable. Please retry shortly."}, 503)
     limit = max(1, min(limit, 50))
     items = [
         {"job_hash": m["job"]["job_hash"], "company_name": m["job"]["company_name"], "title": m["job"]["title"],
-         "location": m["job"]["location"] or "", "url": m["job"]["url"], "evidence": m["evidence"][:6],
+         "location": m["job"]["location"] or "", "url": _safe_http_url(m["job"]["url"]), "evidence": m["evidence"][:6],
          "freshness_tier": m["job"]["freshness_tier"], "days_open": m["job"]["days_open"]}
         for m in result["matches"][:limit]
     ]
@@ -447,7 +524,7 @@ def _listing(job_hash: str) -> dict[str, Any] | None:
         ).fetchone()
     finally:
         conn.close()
-    return dict(row) if row else None
+    return {**dict(row), "url": _safe_http_url(row["url"])} if row else None
 
 
 @router.get("/api/me/tracked")
@@ -497,13 +574,17 @@ def api_feedback(body: FeedbackBody, request: Request):
 
 def _export_lane(request: Request) -> tuple[Database, str, str]:
     db, session = _require_account(request)
-    with db.tx() as tx:
+    RUNTIME.throttle("export", session["account_id"], 2)
+    with db.read_tx() as tx:
         plan = billing.entitlements(db, tx, session["account_id"])["plan"]
     return db, session["account_id"], plan
 
 
 def _export_response(db: Database, account_id: str) -> JSONResponse:
-    response = _json(data.export_account(db, account_id))
+    try:
+        response = _json(data.export_account(db, account_id))
+    except data.NotFound:
+        return _json({"detail": "Account no longer available."}, 404)
     response.headers["Content-Disposition"] = 'attachment; filename="ghostless-account-export.json"'
     return response
 
@@ -521,7 +602,10 @@ def api_delete(body: DeleteBody, request: Request):
     db, session = _require_write(request)
     if body.confirm.strip().lower() != DELETE_PHRASE:
         return _json({"detail": f'Type "{DELETE_PHRASE}" to confirm.'}, 422)
-    data.delete_account(db, session["account_id"])
+    try:
+        data.delete_account(db, session["account_id"])
+    except billing.BillingError as exc:
+        return _json({"detail": str(exc)}, exc.status)
     response = _json({"ok": True, "deleted": True, "authenticated": False})
     _clear_session_cookie(response, RUNTIME.config)
     return response

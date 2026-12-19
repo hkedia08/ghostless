@@ -70,7 +70,7 @@ HTTPS requests and deployments configured with an HTTPS origin send one year of 
 Every plan has an in-app inbox and JSON export. Pro exports use a separate four-slot worker limit, so they do not wait behind the two Free export slots. Existing records remain readable, editable, exportable and removable after a downgrade; new records are blocked at the limit. Limits are enforced inside the account write transaction, not by the browser.
 If a downgrade leaves excess Scouts, only the oldest enabled Scouts up to the limit can run. Pause an older Scout to free a slot without deleting it.
 
-Back up the dedicated account DB first. Startup applies schema v2 transactionally on SQLite or PostgreSQL: existing preferences are preserved, notification addresses start empty, alerts are off, and `subscriptions` and `billing_events` start empty. Do not run an older build against the upgraded database. Keep settings consistent across replicas and restart after changes.
+Back up the dedicated account DB first. Startup applies schema v3 transactionally on SQLite or PostgreSQL. Existing addresses must be verified and alerts re-enabled. PostgreSQL uses a 2–12 connection pool per process; allow headroom for migrations and concurrent replicas. Do not run an older build against the upgraded database. Keep settings consistent across replicas and restart after changes.
 
 To sell Pro, configure accounts, set `BILLING_ENABLED=1` and choose **one** `BILLING_PROVIDER`:
 
@@ -84,7 +84,7 @@ Use Ghostless-only vendor registrations and separate sandbox and production cred
 
 Ghostless creates a random checkout reference under the account lock. Checkout links and browser redirects never grant access. Only a matching, signed subscription event for the configured price can grant Pro (`active` or `trialing` with an unexpired paid/trial period). Stripe and Paddle signatures have a ±300-second delivery window. Razorpay signs only the body; Ghostless checks its event creation time against the 24-hour retry window, uses `X-Razorpay-Event-Id`, and also deduplicates the signed payload hash. Receipts and state changes commit together under the account lock. Older events cannot roll back the current state. Keep webhook retries enabled and monitor delivery failures.
 
-Cancel renewal in Profile & data before deleting an account. Cancellation is scheduled at the provider for the end of the billing cycle. **Deleting local data does not cancel a provider charge.** Deletion removes the local subscription, email settings and profile; receipts with only provider, event ID, payload hash and receipt time remain for replay prevention. Resolve outstanding subscriptions before changing provider or price.
+Cancel renewal in Profile & data before deleting an account. A subscription with renewal still active blocks deletion with `409`. Cancellation is scheduled at the provider for the end of the billing cycle. **Deleting local data does not cancel a provider charge.** Deletion removes the local subscription, email settings and profile; receipts with only provider, event ID, payload hash and receipt time remain for replay prevention. Resolve outstanding subscriptions before changing provider or price.
 
 ### Transactional email
 
@@ -94,11 +94,11 @@ Set a verified plain address in `EMAIL_FROM`, then configure **one** `EMAIL_PROV
 |---|---|
 | `acs` | `ACS_EMAIL_CONNECTION_STRING` in the form `endpoint=https://<resource>.communication.azure.com;accesskey=<base64>`; connect a verified sending domain. Requests use the 2023-03-31 Email API and HMAC-SHA256. |
 | `resend` | `RESEND_API_KEY` with sending access to the verified domain. |
-| `smtp` | `SMTP_HOST`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_PORT` (587 by default), `SMTP_TLS=1` (default, STARTTLS; implicit TLS on port 465). `SMTP_TLS=0` is permitted only on loopback for testing. |
+| `smtp` | `SMTP_HOST`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_PORT` (587 by default), `SMTP_TLS=1` (required, STARTTLS; implicit TLS on port 465). Only public addresses are allowed for SMTP and ACS. |
 
-In **Workspace → Profile & data**, save an address you control, send a test if desired, and separately enable digests and background checks. The email is entered explicitly, not obtained from OIDC or the résumé. A test uses the saved address only and is limited to one attempt per account every five minutes, even on failure. Addresses are syntax-checked, not independently verified; use provider anti-abuse limits. Opting out stops future digests; clear the address to remove it.
+In **Workspace → Profile & data**, save an address you control and click **Verify email**. Open the one-use link in your signed-in browser within 30 minutes. Verification never enables digests. Changing the address clears verification and turns alerts off. If the provider already supplies a verified email claim matching the saved address at sign-in, it can confirm the address; no address is imported. Verification requests and test mail are each limited to one attempt per account every five minutes. Only verified addresses receive tests and digests.
 
-One plain-text digest per Scout check lists only newly inserted, source-verified job titles and employers, with a link to the inbox. The first baseline, failed sources, duplicates and paused checks send nothing. Delivery runs outside the write transaction, after checking consent and entitlement. A provider error never rolls back the inbox or causes repeat notifications. Delivery is best effort, with no retry queue; provider acceptance does not imply delivery.
+Enable background checks and digests separately. Each scheduled batch combines new matches across Scouts into one email per account (up to 25 titles, at most 10 digest attempts per rolling 24 hours). The first baseline, failed sources, duplicates and paused checks send nothing. Delivery runs after the inbox commit and rechecks consent and entitlement. A provider error never rolls back the inbox. Delivery is best effort, with no retry queue. Use the unsubscribe link to change preferences.
 
 ## Security model
 
@@ -115,12 +115,12 @@ One plain-text digest per Scout check lists only newly inserted, source-verified
 
 | Method and path | Purpose |
 |---|---|
-| `GET /auth/login` | Start sign-in (redirects to the provider). |
+| `GET /auth/login` | Start sign-in (15 attempts per IP per minute). Optional `next` accepts only known Ghostless locations and is bound to the one-use state. |
 | `GET /auth/callback` | Finish sign-in, then redirects to `/?signin=welcome\|ok\|cancelled\|failed\|expired`. |
 | `POST /auth/logout` | Revoke the session (origin + CSRF). |
 | `GET /api/account` | Public status including `billing` (enabled, provider, plan, status, period end and limits); when signed in also profile, email availability, counts, limits and the CSRF token. |
 | `PUT /api/me/profile` | Update display name, `notification_email`, `email_alerts_enabled` and preferences (`base_version` for conflicts). |
-| `POST /api/me/email/test` | Request a rate-limited test to the saved address. |
+| `POST /api/me/email/request-verification`, `/api/me/email/verify`, `/api/me/email/test` | Request and confirm a signed verification link, or test a verified address. |
 | `POST /api/me/billing/checkout`, `/api/me/billing/portal`, `/api/me/billing/cancel` | Start or resume checkout, open an authenticated portal or cancel at period end. |
 | `POST /api/billing/webhook/{provider}` | Signed subscription events, up to 1 MiB. |
 | `GET/POST /api/me/scouts`, `PUT/DELETE /api/me/scouts/{id}` | Manage scouts. |
@@ -128,11 +128,12 @@ One plain-text digest per Scout check lists only newly inserted, source-verified
 | `GET /api/me/inbox`, `POST /api/me/inbox/read`, `DELETE /api/me/inbox/{id}` | Inbox, read state and dismiss. |
 | `GET /api/me/tracked`, `PUT/DELETE /api/me/tracked/{job_hash}` | Tracked roles (`base_version` for conflicts). |
 | `POST /api/me/feedback` | Feedback (idea, problem or praise). |
-| `GET /api/me/export` | Download all Ghostless account data as JSON. |
+| `GET /api/me/export` | Download Ghostless account data as JSON, twice per minute per account. |
 | `POST /api/me/delete` | Delete everything; body must be `{"confirm": "delete my ghostless data"}`. |
 
 A stale `base_version` returns `409` with the current server copy. The UI shows both versions and lets
 the user keep their edit or use the latest one; nothing is silently overwritten.
+Account request bodies are limited to 64 KiB. Login and export rate limits are per process. Configure trusted ingress proxy handling so the ASGI client address is accurate; raw client-supplied forwarding headers are not trusted by these routes.
 
 ## Inbox behaviour and limits
 

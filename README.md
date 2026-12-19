@@ -22,16 +22,10 @@
 
 ## Why Ghostless v3?
 
-| Capability | LinkedIn / Indeed | HiringCafe | Jobright | Simplify | **Ghostless v3 (MIT)** |
-|---|---|---|---|---|---|
-| Direct ATS JSON indexing | No | Yes | Partial | Partial | **Yes (Greenhouse, Ashby, Lever, SmartRecruiters; periodic refresh)** |
-| **Ghost X-Ray** (tracks `first_published` vs `updated_at` hidden reposts) | No | Basic age | No | No | **Yes (`FRESH` / `ACTIVE` / `AGING` / `GHOST` + repost count)** |
-| **Public `/ghost-index` Company Leaderboard** + shareable report | No | No | No | No | **Yes (grades `A+`–`F`, % fresh, % ghost, median days open)** |
-| **Free 100% Browser-Local Resume Matching** (PDF/MD/TXT) | Paywalled | No | $25–$40/mo | Paywalled | **100% Free & Local (zero server upload)** |
-| India + US + Europe + Remote high-signal curation | Noisy | US-heavy | US-heavy | US-heavy | **Yes (dedicated India, US, Europe & Remote filters)** |
-| **Custom Filtered RSS Feeds** (`/api/feed.xml`) + Webhooks | No | No | Email only | No | **Yes (RSS 2.0 + Slack / Discord / Telegram webhooks)** |
-| **Native MCP Server** (`ghostless-mcp`) for Claude / Cursor | No | No | No | No | **Yes (6 read-only tools over stdio JSON-RPC 2.0)** |
-| Privacy & Self-Hostable | Tracks you | Closed | Closed | Extension | **Open-source SQLite + FastAPI + Browser `localStorage`** |
+Browse the [company directory](https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/companies)
+or [regional job hubs](https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/jobs)
+without JavaScript. Open a company or region in search, subscribe via RSS, or prefill Career Scout.
+The guest Scout reviews up to 1,000 recent listings. Saved Workspace Scouts check the full visible index.
 
 ---
 
@@ -42,12 +36,13 @@
    - **`FRESH`** (`<=3d` open, 0 reposts)
    - **`ACTIVE`** (`4–21d`)
    - **`AGING`** (`22–45d`)
-   - **`GHOST`** (`>45d` open **or** hidden repost where `updated_at - first_published_at >= 21d`)
-   - These are heuristic database categories, not verified ghost-job classifications. Dates can fall back to an update or first-indexed timestamp. The UI labels unknown publication age and describes observed updates as possible reposts, not confirmed reposts.
+   - **`GHOST`** (older than 45 days or updated at least 21 days after publication)
+   - **`UNKNOWN`** (no usable ATS date). An update can supply an age signal, but first indexing is not a publication date. Undated roles do not contribute to fresh counts or the median. These heuristics cannot confirm hiring or prove a repost.
+   - The Ghost Index grades listing dates, not employers. Its score is `90 − 0.7 × older/flagged % + 0.9 × min(recent %, 30) − 0.35 × max(median days − 14, 0)`. Recent means up to seven days and not flagged. A+ requires 92 points and at most 5% flagged, A requires 82 and at most 15%, then B/C/D require 68/52/35. Lower scores receive F; no dated jobs yields N/A.
    - Includes a 1-click **"Copy Shareable Ghost Report"** button on the Ghost Index tab, also available at `/ghost-index`.
 3. **100% Client-Side Resume Matcher** — Open **Tools → Resume (optional)**, then drag & drop `.pdf`, `.md`, or `.txt` (or paste text) to score & rank loaded jobs via pure-JS TF-IDF + skill overlap with **Matched Skills** and **Missing Keywords** chips — never uploaded to any server.
 4. **One-Click Referrer Finder & Custom RSS Alerts** — Non-example cards link to the employer's ATS listing; **More actions** includes a targeted LinkedIn people search for engineers/recruiters at that company & city, plus applied/hidden status. Confirm availability and compensation on the employer's page. Copy the filtered RSS feed from **Tools**, or subscribe via `/api/feed.xml?q=...&loc=india&freshness=no_ghost`.
-5. **Ghostless MCP Server (`ghostless-mcp`)** — Give your AI assistant direct access to fresh non-ghost openings and company hiring hygiene metrics.
+5. **Ghostless MCP Server (`ghostless-mcp`)** — Give your AI assistant read-only access to openings and listing date signals.
 6. **Browser-Local Saved Searches** — In Openings, enter a query and choose location, company, freshness, one-role-per-company, and sort filters, then click **Save this search**. Reopen any entry under **Saved searches** after a reload to fetch current matching jobs from page one, or remove it without affecting saved jobs or the tracker. Identical searches are not duplicated. Best Match uses your current browser-local resume, if present; it does not save a resume with the search. No account, resume upload, background alerts, or cross-device sync is required or provided. Searches stay in this browser on this site; clearing site data removes them. Storage failures are shown without claiming a successful save, and unavailable jobs can be retried without losing the restored filters.
 
 ---
@@ -161,7 +156,11 @@ Available MCP tools:
 | `GET /api/scout/plan/status` & `POST /api/scout/plan` | Optional server AI criteria proposal; disabled unless `GHOSTLESS_AI_*` env vars are set |
 | `GET /api/stats/live` & `GET /healthz` | Indexed companies, live/fresh/ghost counts, crawl status & cookieless counters |
 | `GET /api/export/csv` | Export filtered roles to CSV |
-| `GET /og-image.svg` | Static OpenGraph social preview card |
+| `GET /companies/{slug}`, `GET /jobs/{region}` | Public employer and regional pages. Regions: `india`, `us`, `europe`, `remote`. |
+| `GET /api/companies/{slug}`, `GET /api/jobs/hubs/{region}` | Read-only JSON from the same crawl snapshot. |
+| `GET /sitemap.xml` | Canonical public pages, healthy active employers and hubs with at least five eligible roles. |
+| `GET /livez`, `GET /readyz` | Database-free liveness and cached SQLite readiness. Use these for container probes. |
+| `GET /og-image.png`, `GET /og-image.svg` | 1200×630 raster preview and legacy vector image |
 | `GET /robots.txt` | Crawler rules and canonical sitemap location |
 | `GET /sitemap.xml` | Canonical home and Ghost Index URLs with daily refresh hints and UTC dates |
 

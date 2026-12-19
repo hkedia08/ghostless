@@ -10,6 +10,8 @@ import asyncio
 import logging
 
 from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from . import config as saas_config
 from .routes import NO_STORE, RUNTIME, router
@@ -22,23 +24,27 @@ _PRIVATE_PREFIXES = ("/auth/", "/api/account", "/api/me/", "/api/billing/")
 def init_runtime() -> None:
     """(Re)load configuration and open the account database. Never raises."""
     RUNTIME.config = RUNTIME.db = RUNTIME.provider = None
+    RUNTIME.reset_limits()
     cfg, problems = saas_config.load()
     RUNTIME.problems = problems
     if problems:
         logger.warning("Accounts disabled: %s", "; ".join(problems))
     if cfg is None:
         return
+    db = None
     try:
         from .oidc import Provider
         from .storage import Database
 
-        db = Database(cfg.database_url)
+        db = Database(cfg.database_url, public_origin=cfg.public_origin)
         version = db.migrate()
     except ImportError as exc:
         RUNTIME.problems = ["account dependencies are not installed (pip install 'ghostless[saas]')"]
         logger.warning("Accounts disabled: %s (%s)", RUNTIME.problems[0], exc.name)
         return
     except Exception as exc:
+        if db:
+            db.close()
         RUNTIME.problems = ["account database is unavailable"]
         logger.error("Accounts disabled: account database is unavailable (%s)", type(exc).__name__)
         return
@@ -54,8 +60,44 @@ def start_background(index_state: dict) -> asyncio.Task | None:
     return asyncio.create_task(inbox_loop(RUNTIME.db, index_state))
 
 
+class _AccountBodyLimit:
+    """Bound both chunked and fixed-length writes before FastAPI parses JSON."""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or not scope["path"].startswith("/api/me/") or scope["method"] in ("GET", "HEAD"):
+            await self.app(scope, receive, send)
+            return
+        body = bytearray()
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            chunk = message.get("body", b"")
+            if len(body) + len(chunk) > 65536:
+                response = JSONResponse({"detail": "Request body exceeds 64 KiB."}, status_code=413, headers=NO_STORE)
+                await response(scope, receive, send)
+                return
+            body.extend(chunk)
+            if not message.get("more_body"):
+                break
+        buffered = True
+
+        async def replay() -> Message:
+            nonlocal buffered
+            if buffered:
+                buffered = False
+                return {"type": "http.request", "body": bytes(body)}
+            return await receive()
+
+        await self.app(scope, replay, send)
+
+
 def install(app: FastAPI) -> None:
     app.include_router(router)
+    app.add_middleware(_AccountBodyLimit)
 
     @app.middleware("http")
     async def _private_no_store(request: Request, call_next):

@@ -647,7 +647,13 @@
     .tool-menu { position: fixed; top: 56px; right: 16px; }
     .container { padding: 16px 16px 40px; }
     .hero-strip { margin-bottom: 16px; }
-    .eyebrow { font-size: 10px; margin-bottom: 7px; }
+    .eyebrow { display:none; }
+    .filter-shell:has(.search-form):not(:has(.saved-searches[open])) {
+      display:grid; grid-template-columns:minmax(0,1fr) auto;
+    }
+    .filter-shell .active-criteria { justify-self:start; }
+    .filter-shell #savedSearches:has(#savedSearchStatus:not(:empty)) { grid-column:1 / -1; grid-row:auto; }
+    .ws-form .pill-btn { white-space:normal }
     .hero-title { font-size: clamp(24px, 6.7vw, 28px); }
     .hero-sub { font-size: 13px; margin-top: 8px; line-height: 1.5; }
     .index-context { font-size: 11px; margin-top: 10px; }
@@ -724,6 +730,9 @@
   .ws-section-title { font-size: 15px; font-weight: 700; margin: 0 0 8px; }
   @media (max-width: 600px) {
     header.nav > .seg-nav:has(#wsTab:not([hidden])) { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+    header.nav > .seg-nav:has(#wsTab:not([hidden])) .seg-tab { font-size:10.5px; padding-inline:1px; white-space:normal; overflow-wrap:anywhere; }
+    #wsTab { position:relative }
+    #cnt-inbox:not(:empty) { position:absolute; top:-5px; right:0; }
     #accountBtn { max-width: 96px; padding: 9px 10px; }
     .ws-item .card-actions { display: grid; grid-template-columns: 1fr 1fr; width: 100%; }
     .ws-item .card-actions .primary { grid-column: 1 / -1; }
@@ -792,6 +801,7 @@
     </div>
   </main>
   <footer class="trust-links" aria-label="About Ghostless">
+    <a href="/companies">Company directory</a><a href="/jobs">Jobs by region</a>
     <a href="/pricing">Pricing</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a>
   </footer>
 
@@ -908,7 +918,13 @@ const ICON = {
 };
 
 const esc = v => String(v ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
-const escJs = v => String(v ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+function safeUrl(value) {
+  if (typeof value !== 'string' || !/^https?:\/\//i.test(value) || /[\s\\<>"\x00-\x1f\x7f]/.test(value)) return '';
+  try {
+    const url = new URL(value);
+    return url.hostname && !url.username && !url.password ? esc(url.href) : '';
+  } catch { return ''; }
+}
 
 function toast(msg) {
   const el = document.getElementById('toast');
@@ -920,6 +936,7 @@ function toast(msg) {
 
 function pingEvent(eventName) {
   fetch('/api/events', {
+    credentials: 'omit',
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ event: eventName }),
@@ -1063,15 +1080,15 @@ function renderSavedSearches() {
     <div class="saved-search-header">
       <button class="pill-btn" onclick="saveCurrentSearch()">${ICON.bookmark} Save this search</button>
       <span class="saved-search-note" id="savedSearchStatus" role="status"></span>
-    <details class="saved-searches" ${S.savedSearches.length || S.savedSearchError ? 'open' : ''}>
+    <details class="saved-searches" ${S.savedSearches.length || S.savedSearchError ? 'open' : 'hidden'}>
       <summary>Saved searches (${S.savedSearches.length})</summary>
       <p class="saved-search-note">Saved on this browser only. Reopen for current results. No account, alerts or cross-device sync.</p>
       ${S.savedSearchError ? `<p class="saved-search-note saved-search-error" role="alert">${esc(S.savedSearchError)}</p><button class="pill-btn" onclick="loadSavedSearches(); renderSavedSearches()">Retry storage</button>` : ''}
       ${!S.savedSearchError && !S.savedSearches.length ? '<p class="saved-search-note">No saved searches yet. Choose your query and filters, then save this search.</p>' : ''}
       <ul class="saved-search-list">
         ${S.savedSearches.map((item, i) => `<li class="saved-search-row">
-          <button class="pill-btn restore-search" onclick="restoreSavedSearch(${i})" aria-label="Reopen ${esc(searchSummary(item.filters))}">${esc(searchSummary(item.filters))}</button>
-          <button class="pill-btn" onclick="removeSavedSearch(${i})" aria-label="Remove ${esc(searchSummary(item.filters))}">Remove</button>
+          <button class="pill-btn restore-search" data-restore="${i}" aria-label="Reopen ${esc(searchSummary(item.filters))}">${esc(searchSummary(item.filters))}</button>
+          <button class="pill-btn" data-remove="${i}" aria-label="Remove ${esc(searchSummary(item.filters))}">Remove</button>
         </li>`).join('')}
       </ul>
     </details>
@@ -1090,7 +1107,10 @@ function saveCurrentSearch() {
     id: crypto.getRandomValues(new Uint32Array(4)).join('-'), filters,
   }]);
   renderSavedSearches();
-  if (saved) document.getElementById('savedSearchStatus').textContent = 'Search saved on this browser.';
+  if (saved) {
+    document.getElementById('savedSearchStatus').textContent = 'Search saved on this browser.';
+    pingEvent('saved_search');
+  }
 }
 
 function restoreSavedSearch(index) {
@@ -1374,11 +1394,11 @@ function isExampleJob(job) {
 }
 
 function listingAge(job) {
-  return Number.isFinite(job.days_open) && job.days_open >= 0 && job.days_open < 900 ? job.days_open : null;
+  return job.date_known !== 0 && Number.isFinite(job.days_open) && job.days_open >= 0 ? job.days_open : null;
 }
 
 function hasAtsDate(job) {
-  return [job.first_published_at, job.updated_at, job.posted_at].some(
+  return job.date_known !== 0 && [job.first_published_at, job.updated_at, job.posted_at].some(
     value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}/.test(value) && Number.isFinite(Date.parse(value))
   );
 }
@@ -1419,8 +1439,9 @@ function freshnessBadge(job) {
   const label = d === null ? 'Age unknown' : `${d}d ATS date`;
   const names = { FRESH: 'RECENT', ACTIVE: '4-21d', AGING: 'OLDER', GHOST: 'OLDER / FLAGGED' };
   const cls = tier === 'FRESH' ? 'fx-fresh' : (tier === 'ACTIVE' ? 'fx-active' : (tier === 'AGING' ? 'fx-aging' : 'fx-ghost'));
-  const repost = (job.repost_count || 0) > 0
-    ? `<span class="tag fx-ghost">Possible repost · ${job.repost_count} update(s)</span>`
+  const gap = Math.floor((Date.parse(job.updated_at) - Date.parse(job.first_published_at)) / 86400000);
+  const repost = gap >= 21 || job.repost_count > 0
+    ? `<span class="tag fx-ghost">${gap > 0 ? `Updated +${gap}d after publish` : `${Number(job.repost_count)} update signal(s)`}</span>`
     : '';
   return `<span class="tag ${cls}" title="${esc(freshnessExplanation(job))}">${esc(names[tier] || 'DATE SIGNAL')} · ${label}</span>${repost}`;
 }
@@ -1545,10 +1566,10 @@ function renderHero() {
     el.innerHTML = `
       <div>
         <p class="eyebrow">From the employer. To your next chapter.</p>
-        <h1 class="hero-title">Your next move, clearer.</h1>
-        <p class="hero-sub">Search company listings. Check the dates. Apply direct, without a login or resume.</p>
+        <h1 class="hero-title">Find recent openings</h1>
+        <p class="hero-sub">Check listing dates and apply directly with employers, without a login or resume.</p>
         ${(m.example_jobs || 0) > 0 ? `<p class="listing-evidence" role="status">Index includes ${m.example_jobs} illustrative example(s), not confirmed openings. Examples have no application links and are included in these counts.</p>` : ''}
-        <p class="index-context" role="status"><span class="live-dot" aria-hidden="true"></span>${S.mode === 'demo' ? 'Demo sandbox · illustrative listings' : Number.isFinite(m.active_jobs) ? `${m.active_jobs.toLocaleString()} indexed listings · ${m.companies_indexed || m.companies || 0} company feeds` : 'Direct from company career feeds'}</p>
+        <p class="index-context" role="status"><span class="live-dot" aria-hidden="true"></span>${S.mode === 'demo' ? 'Demo sandbox · illustrative listings' : Number.isFinite(m.active_jobs) ? `${m.active_jobs.toLocaleString()} indexed · ${m.companies_indexed ?? m.companies ?? 0} ATS feeds · ${S.freshness === 'no_ghost' ? `${m.ghost_jobs ?? 0} older/flagged hidden` : `${m.fresh_72h_jobs ?? 0} recent (≤3d)`}` : 'Direct from company career feeds'}</p>
       </div>`;
   }
 }
@@ -1558,7 +1579,7 @@ function switchView(v) {
   if (v !== 'scout') { invalidateScout(); stopSetup?.(); }
   S.view = v;
   S.page = 1;
-  history.replaceState(null, '', v === 'ghost-index' ? '/ghost-index' : '/');
+  if (['/', '/ghost-index'].includes(location.pathname)) history.replaceState(null, '', v === 'ghost-index' ? '/ghost-index' : '/');
   document.querySelectorAll('[data-view]').forEach(b => {
     b.classList.toggle('active', b.dataset.view === v);
     if (b.dataset.view === v) b.setAttribute('aria-current', 'page');
@@ -1576,6 +1597,8 @@ const debouncedRender = () => {
 };
 
 function updateFilterSummary() {
+  const watch = document.getElementById('watchScout');
+  if (watch) watch.textContent = S.q || S.company || S.loc ? 'Watch in Career scout →' : 'Career scout →';
   const filters = [];
   if (S.loc) filters.push({india:'India', us:'US', europe:'Europe', remote:'Remote'}[S.loc]);
   if (S.company) filters.push(S.company);
@@ -1590,12 +1613,18 @@ function updateFilterSummary() {
 
 function changeSearchFilter(key, value) {
   clearTimeout(debounceTimer);
+  pingEvent('filter_search');
   S[key] = value;
   S.page = 1;
   renderDock();
   renderMain();
   document.querySelector(`[data-filter="${key}"][data-value="${value}"]`)?.focus({ preventScroll: true });
 }
+
+const presets = `<div class="chip-group">
+  <button class="chip" data-preset="remote">Remote engineer</button>
+  <button class="chip" data-preset="us">US backend</button>
+  <button class="chip" data-preset="fresh">Fresh ≤3d</button></div>`;
 
 function renderDock() {
   const dock = document.getElementById('dock');
@@ -1613,7 +1642,7 @@ function renderDock() {
     ];
     dock.innerHTML = `
       <div class="filter-shell">
-        <form class="search-form" role="search" onsubmit="event.preventDefault(); clearTimeout(debounceTimer); S.page=1; renderMain()">
+        <form class="search-form" role="search" onsubmit="event.preventDefault(); clearTimeout(debounceTimer); pingEvent('filter_search'); S.page=1; renderMain()">
           <div class="search-box">
             <span class="ico">${ICON.search}</span>
             <input id="searchInput" class="search-input" aria-label="Search openings" aria-describedby="searchHelp" placeholder="Role, skill or city" value="${esc(S.q)}" oninput="S.q=this.value; debouncedRender()" autocomplete="off" />
@@ -1644,16 +1673,17 @@ function renderDock() {
         <div>
           <p class="filter-legend">Location</p>
           <div class="chip-group" role="group" aria-label="Location filter">
-            ${locs.map(([k,l]) => `<button class="chip ${S.loc===k?'active':''}" aria-pressed="${S.loc===k}" data-filter="loc" data-value="${k}" onclick="changeSearchFilter('loc','${k}')">${l}</button>`).join('')}
+            ${locs.map(([k,l]) => `<button class="chip ${S.loc===k?'active':''}" aria-pressed="${S.loc===k}" data-filter="loc" data-value="${k}">${l}</button>`).join('')}
           </div>
         </div>
         <div>
           <p class="filter-legend">Listing dates</p>
           <div class="chip-group" role="group" aria-label="Freshness filter">
-            ${freshOpts.map(([k,l,cls]) => `<button class="chip ${S.freshness===k?cls:''}" aria-pressed="${S.freshness===k}" data-filter="freshness" data-value="${k}" onclick="changeSearchFilter('freshness','${k}')">${l}</button>`).join('')}
+            ${freshOpts.map(([k,l,cls]) => `<button class="chip ${S.freshness===k?cls:''}" aria-pressed="${S.freshness===k}" data-filter="freshness" data-value="${k}">${l}</button>`).join('')}
           </div>
         </div>
-        <button class="chip ${S.one_per_company?'active':''}" aria-pressed="${S.one_per_company}" data-filter="one_per_company" data-value="${S.one_per_company}" onclick="changeSearchFilter('one_per_company',!S.one_per_company)" title="Show at most 1 top role per company">1 / Company</button>
+        <button class="chip ${S.one_per_company?'active':''}" aria-pressed="${S.one_per_company}" data-filter="one_per_company" data-value="${S.one_per_company}" title="Show at most 1 top role per company">1 / Company</button>
+        ${presets}
         <p class="saved-search-note" id="searchHelp">Every word must match; words can be in different fields. Listing priority is not personal fit.</p>
           </div>
         </details>
@@ -1666,7 +1696,8 @@ function renderDock() {
     updateFilterSummary();
     sb.innerHTML = `
       <span id="resultMeta" class="tnum">Loading openings…</span>
-      ${S.mode === 'live_index' ? '<button class="text-action" onclick="switchView(\'scout\')">Career scout →</button>' : ''}`;
+      ${S.mode === 'live_index' ? '<button class="text-action" id="watchScout" aria-label="Career scout" onclick="openScoutFromSearch()">Career scout →</button>' : ''}`;
+    updateFilterSummary();
   } else if (S.view === 'scout') {
     renderScoutForm(dock);
     sb.innerHTML = '';
@@ -1680,9 +1711,9 @@ function renderDock() {
             <span class="kbd">/</span>
           </div>
           <select class="select" aria-label="Rank companies" onchange="S.ghostSort=this.value; renderMain()">
-            <option value="ghost_pct" ${S.ghostSort==='ghost_pct'?'selected':''}>Rank: Most Ghosts (%)</option>
-            <option value="cleanest" ${S.ghostSort==='cleanest'?'selected':''}>Rank: Cleanest Hygiene</option>
-            <option value="fresh_pct" ${S.ghostSort==='fresh_pct'?'selected':''}>Rank: Freshest (% &lt;7d)</option>
+            <option value="ghost_pct" ${S.ghostSort==='ghost_pct'?'selected':''}>Rank: Older / Flagged (%)</option>
+            <option value="cleanest" ${S.ghostSort==='cleanest'?'selected':''}>Rank: Lowest flagged share</option>
+            <option value="fresh_pct" ${S.ghostSort==='fresh_pct'?'selected':''}>Rank: Freshest (% ≤7d)</option>
             <option value="total_open" ${S.ghostSort==='total_open'?'selected':''}>Rank: Most Open Roles</option>
             <option value="median_days_open" ${S.ghostSort==='median_days_open'?'selected':''}>Rank: Oldest Median Age</option>
           </select>
@@ -1699,7 +1730,7 @@ function renderDock() {
     const tabs = [['SAVED','Saved'],['APPLIED','Applied'],['SKIPPED','Hidden']];
     dock.innerHTML = `
       <div class="seg-nav" style="margin-bottom:12px">
-        ${tabs.map(([k,l]) => `<button class="seg-tab ${S.trackerTab===k?'active':''}" aria-pressed="${S.trackerTab===k}" onclick="S.trackerTab='${k}'; renderDock(); renderMain()">${l}</button>`).join('')}
+        ${tabs.map(([k,l]) => `<button class="seg-tab ${S.trackerTab===k?'active':''}" aria-pressed="${S.trackerTab===k}" data-tracker-tab="${k}">${l}</button>`).join('')}
       </div>`;
     sb.innerHTML = `<span id="resultMeta"></span><span class="privacy-note">${ICON.shield} Stored only in your browser localStorage</span>`;
   } else {
@@ -2085,6 +2116,18 @@ function setupPlanner(dock, form) {
   };
 }
 
+function openScoutFromSearch() {
+  const terms = [S.company, ...S.q.trim().split(/\s+/), S.loc].filter(Boolean);
+  switchView('scout');
+  const form = document.getElementById('scoutCriteria');
+  if (!terms.length || !form) return;
+  const criteria = [...new Set(terms)].join(', ');
+  if (criteria.length > 160) return toast('Shorten the search to 160 characters before using it in Scout.');
+  form.elements[0].value = criteria;
+  form.elements[1].value = form.elements[2].value = '';
+  form.dispatchEvent(new Event('input'));
+}
+
 function renderScoutForm(dock) {
   stopPlanner?.();
   stopSetup?.();
@@ -2296,6 +2339,7 @@ async function checkScout(form, saved, raw) {
       }
       loadLocalTracker();
       localStorage.setItem(SCOUT_KEY, JSON.stringify({...goal, checked: Date.now(), observed, ids}));
+      pingEvent('scout_check');
       scoutCheck = null;
       scoutRun = run;
       renderDock();
@@ -2335,6 +2379,10 @@ function renderScoutResults(main) {
       : 'First check for this goal'}</p>
     <p class="saved-search-note">Reviewed ${run.scanned} of ${run.total} indexed roles; excluded ${run.excluded} with failed or unknown source checks. Missing feeds may not be represented. Newly indexed does not mean newly posted. Other changes include older matches entering or re-entering this window.</p>
     ${run.since ? `<button class="text-action" aria-pressed="${run.onlyChanged}" onclick="scoutRun.onlyChanged=!scoutRun.onlyChanged; renderMain()">${run.onlyChanged ? 'Show all matches' : `Changes only (${changed.length})`}</button>` : ''}
+    ${W.enabled ? `<div class="panel" id="watchMatches">
+      <p class="saved-search-note">Watch these criteria across the full index. Background checks are optional. Nothing from this browser is copied automatically.</p>
+      ${W.authed ? '<button class="pill-btn primary" data-ws="save-scout-run">Save to workspace inbox</button>'
+        : '<button class="pill-btn primary" data-ws="signin">Sign in to watch in your inbox</button>'}</div>` : ''}
     ${!results.length ? '<p class="listing-evidence">No visible matches in this selection. Try fewer required phrases or review hidden roles in Tracker.</p>' : ''}
     ${results.slice(0, run.limit).map(({job, hits, sources, notFound, unclear, changed, newlyIndexed}, i) => renderJobCard(job, null, `
       <div class="scout-proof"><strong>#${i+1} ${newlyIndexed ? '· Newly indexed ' : changed ? '· Not in last matching window ' : ''}· All required matched</strong>
@@ -2345,10 +2393,7 @@ function renderScoutResults(main) {
         <br><button class="text-action" onclick="openPrep(this.closest('article').dataset.job)">Prepare application</button></div>`)).join('')}
     ${results.length > run.limit ? '<button class="pill-btn" onclick="scoutRun.limit+=20; renderMain()">Show more matches</button>' : ''}
     <p class="saved-search-note">Monitor these criteria in any RSS reader. The feed URL contains your phrases, so the reader sends them to this server on each refresh. Ghostless does not store them. Matching uses the same text rules.</p>
-    <button class="pill-btn" onclick="copyScoutFeed()">Copy RSS link for these criteria</button>
-    ${W.authed ? `<div class="panel" style="margin-top:12px"><p class="saved-search-note">Want new matches without re-checking? Save these criteria to your workspace and turn on background checks for your in-app inbox. Email digests require a separate opt-in. Ghostless never applies for you.</p>
-      <button class="pill-btn primary" data-ws="save-scout-run">Save to workspace inbox</button></div>`
-      : W.enabled ? `<p class="saved-search-note">Optional: <button class="text-action" data-ws="signin">sign in</button> to save these criteria and get new verified matches in an in-app inbox on any device. Your browser data is not uploaded.</p>` : ''}`;
+    <button class="pill-btn" onclick="copyScoutFeed()">Copy RSS link for these criteria</button>`;
   if (run.undo) {
     const {jobHash, previous, version} = run.undo;
     const undo = document.createElement('button');
@@ -2377,10 +2422,10 @@ function renderJobCard(j, matchInfo, proof = '') {
         <div class="company-avatar" aria-hidden="true">${esc(j.company_name.replace(/[^a-z0-9 ]/gi, '').split(' ').filter(Boolean).map(w => w[0]).join('').slice(0, 2).toUpperCase())}</div>
         <div class="job-info">
           <div class="company-heading">
-            <button class="comp-btn" onclick="filterByCompany('${escJs(j.company_name)}')">${esc(j.company_name)}</button>
+            <button class="comp-btn" data-company="${esc(j.company_name)}">${esc(j.company_name)}</button>
             ${matchInfo ? `<span class="score-badge ${sbCls}" title="Local keyword similarity, not a hiring probability">${displayScore}%<small>keywords</small></span>` : ''}
           </div>
-          <button class="role-btn" onclick="openJobDetail('${escJs(j.job_hash)}')">${esc(j.title)}</button>
+          <button class="role-btn" data-detail>${esc(j.title)}</button>
           <div class="comp-row">
             <span class="meta-item">${esc(j.location || 'Global')}</span>
             ${S.view !== 'tracker' && j.work_mode && !(j.location || '').toLowerCase().includes(j.work_mode.toLowerCase()) ? `<span class="dot-sep" aria-hidden="true">·</span><span>${esc(j.work_mode)}</span>` : ''}
@@ -2394,8 +2439,8 @@ function renderJobCard(j, matchInfo, proof = '') {
         </div>
     </div>
       <div class="card-actions">
-        ${isExampleJob(j) ? '<span class="saved-search-note">Example only · no application link</span>' : `<a class="pill-btn primary apply-link" href="${esc(j.url)}" target="_blank" rel="noopener noreferrer" onclick="pingEvent('apply')">Direct Apply ${ICON.ext}<span class="sr-only"> at ${esc(j.company_name)} (opens in a new tab)</span></a>`}
-        <button class="pill-btn ${localSt==='SAVED'?'matched':''}" data-action="save" onclick="markJobStatus('${escJs(j.job_hash)}', '${localSt==='SAVED'?'NEW':'SAVED'}')" title="Save role" aria-pressed="${localSt==='SAVED'}">
+        ${isExampleJob(j) ? '<span class="saved-search-note">Example only · no application link</span>' : safeUrl(j.url) ? `<a class="pill-btn primary apply-link" href="${safeUrl(j.url)}" target="_blank" rel="noopener noreferrer" onclick="pingEvent('apply')">Direct Apply ${ICON.ext}<span class="sr-only"> at ${esc(j.company_name)} (opens in a new tab)</span></a>` : '<span>Link unavailable</span>'}
+        <button class="pill-btn ${localSt==='SAVED'?'matched':''}" data-action="save" data-set-status="${localSt==='SAVED'?'NEW':'SAVED'}" title="Save role" aria-pressed="${localSt==='SAVED'}">
           ${ICON.bookmark} ${localSt==='SAVED'?'Saved':'Save'}
         </button>
         <details class="job-more">
@@ -2404,16 +2449,16 @@ function renderJobCard(j, matchInfo, proof = '') {
         <a class="pill-btn" href="${esc(referrerUrl(j.company_name, j.location))}" target="_blank" rel="noopener noreferrer" onclick="pingEvent('referral_click')" title="Find engineers &amp; recruiters at ${esc(j.company_name)}">
           ${ICON.users} Referrer
         </a>
-        <button class="pill-btn ${localSt==='APPLIED'?'matched':''}" onclick="markJobStatus('${escJs(j.job_hash)}', '${localSt==='APPLIED'?'NEW':'APPLIED'}')" title="Mark Applied">
+        <button class="pill-btn ${localSt==='APPLIED'?'matched':''}" data-set-status="${localSt==='APPLIED'?'NEW':'APPLIED'}" title="Mark Applied">
           ${ICON.check} ${localSt==='APPLIED'?'Applied':'Done'}
         </button>
-        <button class="pill-btn" onclick="markJobStatus('${escJs(j.job_hash)}', 'SKIPPED')" title="Hide role">Hide role</button>
+        <button class="pill-btn" data-set-status="SKIPPED" title="Hide role">Hide role</button>
         ${W.authed && !isExampleJob(j) ? `<button class="pill-btn" data-ws="track" data-job="${esc(j.job_hash)}">Track in workspace</button>` : ''}
           </div>
         </details>
       </div>
     <div class="card-foot">
-      <button class="pill-btn subtle evidence-button" onclick="openJobDetail('${escJs(j.job_hash)}')">Date evidence ↗</button>
+      <button class="pill-btn subtle evidence-button" data-detail>Date evidence ↗</button>
       <span class="availability-note">${isExampleJob(j) ? 'Illustrative example, not a confirmed opening' : j.source_health_ok === 0 ? 'Source check failed · not known closed' : !hasAtsDate(j) ? 'Original listing age is unknown' : 'Confirm availability with employer'}</span>
     </div>
   </article>`;
@@ -2507,7 +2552,7 @@ async function renderMain() {
         <div class="card-actions" style="justify-content:center;flex-wrap:wrap">
           ${S.company || S.loc || S.freshness || S.one_per_company ? '<button class="pill-btn" onclick="broadenSearch()">Keep query, clear filters</button>' : ''}
           ${S.q ? '<button class="pill-btn" onclick="S.q=\'\'; S.page=1; renderDock(); renderMain()">Clear query, keep filters</button>' : ''}
-          <button class="pill-btn" onclick="resetFilters()">Reset Filters</button>
+          <button class="pill-btn" onclick="resetFilters()">Reset Filters</button>${presets}
         </div></div>`;
       return;
     }
@@ -2551,7 +2596,7 @@ async function renderMain() {
       <div class="bento">
         <div class="bento-card"><div class="k">Companies Ranked</div><div class="v">${data.total_companies}</div><div class="sub">Direct ATS feeds</div></div>
         <div class="bento-card"><div class="k">Listings Indexed</div><div class="v">${(data.total_open_roles || 0).toLocaleString()}</div><div class="sub">Availability may change between crawls</div></div>
-        <div class="bento-card"><div class="k">Fresh (&lt;7 Days)</div><div class="v" style="color:var(--green)">${data.overall_fresh_pct}%</div><div class="sub">Recent listing age signals</div></div>
+        <div class="bento-card"><div class="k">Fresh (≤7 Days)</div><div class="v" style="color:var(--green)">${data.overall_fresh_pct}%</div><div class="sub">Recent listing age signals</div></div>
         <div class="bento-card"><div class="k">Older / Flagged Rate</div><div class="v" style="color:var(--red)">${data.overall_ghost_pct}%</div><div class="sub">Age &gt;45d or update gap ≥21d; not proof</div></div>
       </div>`;
 
@@ -2564,7 +2609,8 @@ async function renderMain() {
       <tr>
         <td class="tnum" style="color:var(--text-3);font-weight:650">#${i + 1}</td>
         <td>
-          <button class="comp-btn" onclick="filterByCompany('${escJs(c.company_name)}')">${esc(c.company_name)}</button>
+          <button class="comp-btn" data-company="${esc(c.company_name)}">${esc(c.company_name)}</button>
+          <button class="text-action" data-company="${esc(c.company_name)}" data-fresh>Fresh roles</button>
           <div style="font-size:11.5px;color:var(--text-3);margin-top:2px">${esc(c.domain)} · ${esc(c.ats_type)}</div>
         </td>
         <td><span class="grade-pill ${gradeClass(c.health_grade)}">${esc(c.health_grade)}</span></td>
@@ -2578,7 +2624,7 @@ async function renderMain() {
           <span style="color:${c.ghost_pct > 25 ? 'var(--red)' : 'var(--text)'};font-weight:650">${c.ghost_pct}%</span>
         </td>
         <td class="tnum">${c.reposted_jobs}</td>
-        <td class="tnum" style="font-weight:600">${c.median_days_open}d</td>
+        <td class="tnum" style="font-weight:600">${medianLabel(c)}</td>
       </tr>`).join('');
 
     m.innerHTML = bento + `
@@ -2587,7 +2633,7 @@ async function renderMain() {
           <thead>
             <tr>
               <th>Rank</th><th>Company</th><th>Grade</th><th>Open Roles</th>
-              <th>Fresh (&lt;7d)</th><th>Ghost Rate</th><th>Reposts</th><th>Median Age</th>
+              <th>Fresh (≤7d)</th><th>Older / Flagged (%)</th><th>Updates</th><th>Median Age</th>
             </tr>
           </thead>
           <tbody>${rows}</tbody>
@@ -2642,9 +2688,9 @@ async function renderMain() {
             <div class="comp-row">${esc(c.domain)} ${c.market ? `<span class="dot-sep">·</span><span>${esc(c.market)}</span>` : ''}</div>
           </div>
           <div class="card-actions">
-            ${c.jobs_found > 0 ? `<button class="pill-btn primary" onclick="filterByCompany('${escJs(c.name)}')">${c.jobs_found} Openings</button>` : ''}
+            ${c.jobs_found > 0 ? `<button class="pill-btn primary" data-company="${esc(c.name)}">${c.jobs_found} Openings</button>` : ''}
             <a class="pill-btn" href="${esc(referrerUrl(c.name, ''))}" target="_blank" rel="noopener noreferrer">${ICON.users} Referrers</a>
-            ${c.career_url ? `<a class="pill-btn" href="${esc(c.career_url)}" target="_blank" rel="noopener noreferrer">Careers ${ICON.ext}</a>` : ''}
+            ${safeUrl(c.career_url) ? `<a class="pill-btn" href="${safeUrl(c.career_url)}" target="_blank" rel="noopener noreferrer">Careers ${ICON.ext}</a>` : ''}
           </div>
         </div>
       </article>`).join('');
@@ -2692,6 +2738,10 @@ function broadenSearch() {
 function filterByCompany(name) {
   S.company = name;
   switchView('jobs');
+}
+
+function medianLabel(c) {
+  return Number.isFinite(c.median_days_open) ? `${c.median_days_open}d` : 'Unknown';
 }
 
 function statusVersion(entry) {
@@ -2773,10 +2823,10 @@ async function copyShareableGhostReport() {
     `Heuristics only, not proof of ghost jobs or active hiring. ATS dates can change or fall back to first-indexed dates. The index may include labeled illustrative examples.`,
     ``,
     `### Most Recent Date Signals`,
-    ...cleanest.map((c, i) => `${i + 1}. **${c.company_name}** (${c.health_grade}) — ${c.total_open} listings · ${c.fresh_pct}% recent · ${c.ghost_pct}% older / flagged · ${c.median_days_open}d median`),
+    ...cleanest.map((c, i) => `${i + 1}. **${c.company_name}** (${c.health_grade}) — ${c.total_open} listings · ${c.fresh_pct}% recent · ${c.ghost_pct}% older / flagged · ${medianLabel(c)} median`),
     ``,
     `### Highest Older / Flagged Rates`,
-    ...worst.map((c, i) => `${i + 1}. **${c.company_name}** (${c.health_grade}) — ${c.total_open} listings · ${c.ghost_pct}% older / flagged · ${c.median_days_open}d median`),
+    ...worst.map((c, i) => `${i + 1}. **${c.company_name}** (${c.health_grade}) — ${c.total_open} listings · ${c.ghost_pct}% older / flagged · ${medianLabel(c)} median`),
     ``,
     `Live index & free local resume matcher: ${window.location.origin}`,
   ];
@@ -2921,10 +2971,10 @@ function openJobDetail(jobHash) {
     <div class="panel">
       <div class="panel-title">Direct Apply &amp; Warm Referral</div>
       <div class="card-actions">
-        ${isExampleJob(j) ? '<p class="saved-search-note">Example only, not an available application.</p>' : `<a class="pill-btn primary" href="${esc(j.url)}" target="_blank" rel="noopener noreferrer" onclick="pingEvent('apply')">Direct ATS Apply ${ICON.ext}</a>`}
+        ${isExampleJob(j) ? '<p class="saved-search-note">Example only, not an available application.</p>' : safeUrl(j.url) ? `<a class="pill-btn primary" href="${safeUrl(j.url)}" target="_blank" rel="noopener noreferrer" onclick="pingEvent('apply')">Direct ATS Apply ${ICON.ext}</a>` : '<span>Link unavailable</span>'}
         <a class="pill-btn" href="${esc(referrerUrl(j.company_name, j.location))}" target="_blank" rel="noopener noreferrer" onclick="pingEvent('referral_click')">${ICON.users} Find Engineers ${ICON.ext}</a>
         <a class="pill-btn" href="${esc(recruiterUrl(j.company_name))}" target="_blank" rel="noopener noreferrer" onclick="pingEvent('referral_click')">Recruiters &amp; EMs ${ICON.ext}</a>
-        <button class="pill-btn" onclick="copyText('${escJs(dm)}', 'Referral DM copied')">${ICON.copy} Copy DM</button>
+        <button class="pill-btn" data-dm="${esc(dm)}">${ICON.copy} Copy DM</button>
       </div>
     </div>
 
@@ -3209,8 +3259,9 @@ function clearPrivateState(message) {
   if (message && wasAuthed) toast(message);
 }
 
-function signIn() {
-  location.assign('/auth/login');
+function signIn(watch = false) {
+  pingEvent('signin_click');
+  location.assign(watch ? '/auth/login?next=/?workspace=scouts' : '/auth/login');
 }
 
 function accountButton() {
@@ -3241,6 +3292,7 @@ function openOnboarding() {
       <form class="ws-form" data-wsform="onboard">
         <label class="ws-field">Display name (optional)<input name="display_name" maxlength="60" autocomplete="nickname" value="${esc(p.display_name)}"></label>
         <label class="ws-check"><input type="checkbox" name="inbox_enabled" ${p.inbox_enabled ? 'checked' : ''}> Yes, check my saved scouts in the background and add new matches to my inbox</label>
+        <p class="saved-search-note"><strong>Recommended:</strong> Check for inbox updates about every 30 minutes. New matches depend on the next index refresh.</p>
         <label class="ws-check"><input type="checkbox" name="metrics_opt_in" ${p.metrics_opt_in ? 'checked' : ''}> Help improve Ghostless: count my account as active on days I use these features. No search terms, roles or identity details are recorded.</label>
         <p class="saved-search-note" role="status" data-status></p>
         <button class="pill-btn primary">Get started</button>
@@ -3357,7 +3409,7 @@ function wsInboxHtml() {
         <p class="saved-search-note">Matched: ${esc(item.evidence.join(' · '))}</p>
         <p class="saved-search-note">${item.index_first_seen_at ? `First indexed ${esc(fmtWhen(item.index_first_seen_at))} (not a publication date).` : 'First indexed time unknown.'} Confirm availability with the employer.</p>
         <div class="card-actions">
-          <a class="pill-btn primary" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer" data-ws="open" data-id="${esc(item.id)}">Open listing ${ICON.ext}<span class="sr-only"> (opens in a new tab)</span></a>
+          ${safeUrl(item.url) ? `<a class="pill-btn primary" href="${safeUrl(item.url)}" target="_blank" rel="noopener noreferrer" data-ws="open" data-id="${esc(item.id)}">Open listing ${ICON.ext}<span class="sr-only"> (opens in a new tab)</span></a>` : 'Link unavailable'}
           ${tracked.has(item.job_hash) ? `<span class="pill-btn matched" aria-disabled="true">${ICON.check} Tracked</span>` : `<button class="pill-btn" data-ws="track" data-job="${esc(item.job_hash)}">Track</button>`}
           ${item.read_at ? '' : `<button class="pill-btn subtle" data-ws="read" data-id="${esc(item.id)}">Mark read</button>`}
           <button class="pill-btn subtle" data-ws="dismiss" data-id="${esc(item.id)}">Dismiss</button>
@@ -3383,6 +3435,20 @@ function scoutFields(s = {}) {
     </div>`;
 }
 
+function comparePlans() {
+  const prices = W.billing?.monthly_prices;
+  const label = W.billing?.enabled && prices ? `View Pro (₹${prices.INR} / US$${prices.USD} mo)` : 'Compare plans';
+  return `<a class="pill-btn primary" href="/pricing">${esc(label)}</a>`;
+}
+
+function browserScout() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SCOUT_KEY));
+    return saved && typeof saved.required === 'string' && typeof saved.preferred === 'string' &&
+      typeof (saved.excluded ?? '') === 'string' ? saved : null;
+  } catch { return null; }
+}
+
 function wsScoutsHtml() {
   const scouts = W.scouts.items;
   const limit = W.scouts.limit || W.limits.scouts || 10;
@@ -3401,6 +3467,7 @@ function wsScoutsHtml() {
       <div class="ws-toolbar"><h3 class="ws-section-title" style="margin:0">${esc(s.name)}</h3><span class="ws-badge ${tone}">${esc(label)}</span></div>
       <p class="saved-search-note">Requires: ${esc(s.required.replaceAll(',', ', '))}${s.preferred ? ` · Prefers: ${esc(s.preferred.replaceAll(',', ', '))}` : ''}${s.excluded ? ` · Excludes: ${esc(s.excluded.replaceAll(',', ', '))}` : ''} · ${esc(FRESH_LABELS[s.freshness] || s.freshness)}</p>
       <p class="saved-search-note">${s.last_checked_at ? `Last checked ${esc(fmtWhen(s.last_checked_at))}. ` : ''}${esc(scoutNote(s))}</p>
+      ${scoutOverLimit(s) ? comparePlans() : ''}
       <div class="card-actions">
         <button class="pill-btn" data-ws="check" data-id="${esc(s.id)}">Check now</button>
         <button class="pill-btn" data-ws="matches" data-id="${esc(s.id)}" aria-expanded="${!!view}">${view ? 'Hide current matches' : `Current matches (${s.last_match_count})`}</button>
@@ -3411,13 +3478,16 @@ function wsScoutsHtml() {
       ${!view ? '' : view.loading ? '<p role="status" class="saved-search-note">Loading current matches…</p>'
         : view.error ? `<p role="alert" class="saved-search-note">${esc(view.error)}</p>`
         : `<p class="saved-search-note" role="status">${view.total} verified matches among ${view.reviewed} recently indexed listings${view.excluded_unverified_sources ? `; ${view.excluded_unverified_sources} with failed or unknown source checks skipped` : ''}.</p>
-          ${view.items.length ? `<ul class="ws-matches">${view.items.map(j => `<li><a href="${esc(j.url)}" target="_blank" rel="noopener noreferrer">${esc(j.title)}</a> · ${esc(j.company_name)} · ${esc(j.location || 'Location not listed')}</li>`).join('')}</ul>` : '<p class="saved-search-note">No current matches. Try fewer required phrases.</p>'}`}
+          ${view.items.length ? `<ul class="ws-matches">${view.items.map(j => `<li><a ${safeUrl(j.url) ? `href="${safeUrl(j.url)}"` : ''} target="_blank" rel="noopener noreferrer">${esc(j.title)}</a> · ${esc(j.company_name)} · ${esc(j.location || 'Location not listed')}</li>`).join('')}</ul>` : '<p class="saved-search-note">No current matches. Try fewer required phrases.</p>'}`}
     </article>`;
   }).join('');
   const off = inboxChecksOff();
-  return `${off && scouts.length ? inboxOffBanner() : ''}<details class="card" ${scouts.length ? '' : 'open'}>
+  return `${off && scouts.length ? inboxOffBanner() : ''}
+    ${scouts.length >= limit ? `<p>Scout limit reached. ${comparePlans()}</p>` : ''}
+    <details class="card" ${scouts.length ? '' : 'open'}>
       <summary class="ws-section-title" style="cursor:pointer;min-height:44px;display:flex;align-items:center">New scout (${scouts.length}/${limit})</summary>
       <form class="ws-form" data-wsform="new-scout">
+        ${!scouts.length && browserScout() ? `<button type="button" class="pill-btn" data-ws="fill-scout">Fill form from this browser's Career Scout</button>` : ''}
         ${scoutFields()}
         <p class="saved-search-note">Separate phrases with commas. Every required phrase must appear in the title, company, location or department; any excluded phrase removes a listing. The same literal rules as Career scout. Rules, not AI.</p>
         ${off ? `<label class="ws-check"><input type="checkbox" name="enable_inbox"> Turn on background checks so my scouts set a baseline and new verified matches reach my inbox</label>
@@ -3446,7 +3516,7 @@ function wsTrackedHtml() {
     ${shown.map(r => {
       const conflict = W.conflicts[r.job_hash];
       return `<article class="card" aria-label="${esc(r.title)} at ${esc(r.company_name)}">
-        <h3 class="ws-section-title" style="margin:0"><a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.title)}<span class="sr-only"> (opens in a new tab)</span></a></h3>
+        <h3 class="ws-section-title" style="margin:0"><a ${safeUrl(r.url) ? `href="${safeUrl(r.url)}"` : ''} target="_blank" rel="noopener noreferrer">${esc(r.title)}<span class="sr-only"> (opens in a new tab)</span></a></h3>
         <p class="ws-meta">${esc(r.company_name)} · ${esc(r.location || 'Location not listed')} · updated ${esc(fmtWhen(r.updated_at))}</p>
         ${conflict ? `<div class="ws-conflict" role="alert"><p><strong>Changed on another device.</strong> Latest: ${conflict.theirs ? `${esc(TRACK_LABELS[conflict.theirs.status])}${conflict.theirs.note ? ` · “${esc(conflict.theirs.note)}”` : ''}` : 'removed'}.</p>
           <div class="card-actions"><button class="pill-btn" data-ws="conflict-theirs" data-job="${esc(r.job_hash)}">Use latest</button>
@@ -3471,7 +3541,8 @@ function planHtml() {
     <p class="ws-meta">${W.counts.scouts} / ${b.limits.scouts} Scouts · ${W.counts.tracked} / ${b.limits.tracked} tracked roles${pro ? ' · Priority JSON export' : ''}</p>
     <p class="saved-search-note">${b.enabled ? `${esc(b.provider)} · ${esc(b.status.replaceAll('_', ' '))}${b.current_period_end ? ` · Period ends ${esc(fmtWhen(b.current_period_end))}` : ''}${b.cancel_at_period_end && pro ? ' · Renewal canceled' : ''}` : 'Pro billing coming soon — Free tier is active'}</p>
     <div class="card-actions">
-      <a class="pill-btn" href="/pricing">${b.enabled && b.can_checkout ? (b.status === 'pending' ? 'Resume checkout' : 'Upgrade to Pro') : 'Compare plans'}</a>
+      <a class="pill-btn" href="/pricing">Compare plans</a>
+      ${b.enabled && b.can_checkout ? `<button class="pill-btn primary" data-ws="checkout">${b.status === 'pending' ? 'Resume checkout' : 'Upgrade to Pro'}</button>` : ''}
       ${b.can_manage ? '<button class="pill-btn" data-ws="portal">Manage billing</button>' : ''}
       ${b.can_cancel ? '<button class="pill-btn" data-ws="cancel-renewal">Cancel renewal</button>' : ''}
     </div>
@@ -3487,10 +3558,10 @@ function wsProfileHtml() {
         <label class="ws-check"><input type="checkbox" name="inbox_enabled" ${p.inbox_enabled ? 'checked' : ''}> Check my saved scouts in the background and fill my inbox</label>
         ${W.emailAllowed || p.notification_email ? `
           <label class="ws-field">Notification email<input type="email" name="notification_email" autocomplete="email" maxlength="254" placeholder="you@example.com" value="${esc(p.notification_email)}"></label>
-          <label class="ws-check"><input type="checkbox" name="email_alerts_enabled" ${p.email_alerts_enabled && W.emailAllowed ? 'checked' : ''} ${W.emailAllowed ? '' : 'disabled'}> Email me a digest when a Scout adds new matches</label>
-          <p class="saved-search-note">Use an address you control. Digests need background checks. Save before testing. Clear the address and uncheck alerts to remove it.</p>
-          ${W.emailAllowed ? '<button type="button" class="pill-btn" data-ws="test-email">Send test email</button>' : ''}` : ''}
-        ${!W.emailAllowed ? `<p class="saved-search-note">${W.emailAvailable ? 'Scout email digests are a Pro feature.' : 'Email delivery is unavailable on this server.'}</p>` : ''}
+          <label class="ws-check"><input type="checkbox" name="email_alerts_enabled" ${p.email_alerts_enabled && W.emailAllowed && p.notification_email_verified_at ? 'checked' : ''} ${W.emailAllowed && p.notification_email_verified_at ? '' : 'disabled'}> Email me a digest when a Scout adds new matches</label>
+          <p class="saved-search-note">Save and verify your address before testing or enabling digests. Clear the address to remove it.</p>
+          ${W.emailAllowed && p.notification_email ? (p.notification_email_verified_at ? '<button type="button" class="pill-btn" data-ws="test-email">Send test email</button>' : '<button type="button" class="pill-btn" data-ws="verify-email">Verify email</button>') : ''}` : ''}
+        ${!W.emailAllowed ? `<p class="saved-search-note">${W.emailAvailable ? 'Scout email digests are a Pro feature. ' + comparePlans() : 'Email delivery is unavailable on this server.'}</p>` : ''}
         <label class="ws-check"><input type="checkbox" name="metrics_opt_in" ${p.metrics_opt_in ? 'checked' : ''}> Count my account in anonymous usage totals (active days and action counts only; turning this off deletes my activity days)</label>
         <p class="saved-search-note" role="status" data-status></p>
         <button class="pill-btn primary">Save preferences</button>
@@ -3519,7 +3590,7 @@ function wsProfileHtml() {
         <summary style="cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600">Delete my Ghostless data</summary>
         <form class="ws-form" data-wsform="delete" style="margin-top:8px">
           <p class="saved-search-note">Permanently deletes your profile, scouts, inbox, tracked roles, notes, feedback and sessions. This cannot be undone. Guest data on this browser is not affected.</p>
-          <p class="saved-search-note">Cancel any paid renewal before deleting. Deletion removes your subscription record but does not stop charges at the payment provider.</p>
+          <p class="saved-search-note">Cancel any paid renewal before deleting. An active renewal blocks deletion.</p>
           <label class="ws-field">Type “${DELETE_PHRASE}” to confirm<input name="confirm" autocomplete="off" spellcheck="false"></label>
           <p class="saved-search-note" role="status" data-status></p>
           <button class="pill-btn danger">Delete permanently</button>
@@ -3555,6 +3626,10 @@ async function trackRole(jobHash, button) {
     }
   } catch (error) {
     if (button) button.disabled = false;
+    if (button && error.status === 429) {
+      const wall = button.closest('.card') || button.parentElement;
+      if (!wall.querySelector('[data-plan-wall]')) wall.insertAdjacentHTML('beforeend', `<p data-plan-wall role="status">${esc(error.message)} ${comparePlans()}</p>`);
+    }
     toast(error.status === 409 ? 'Already tracked in your workspace.' : error.message);
   }
   renderAccountChrome();
@@ -3627,6 +3702,7 @@ async function wsSubmit(form) {
         changes.email_alerts_enabled = f.has('email_alerts_enabled');
       }
       if (kind === 'onboard') changes.onboarded = true;
+      const addressChanged = f.has('notification_email') && changes.notification_email !== W.profile.notification_email;
       if (await updateProfile(changes, form)) {
         if (kind === 'onboard') {
           closeSheet();
@@ -3634,7 +3710,11 @@ async function wsSubmit(form) {
           switchView('workspace');
           toast('You are all set. Save your first scout below.');
         } else {
-          formStatus(form, 'Preferences saved.');
+          if (addressChanged) {
+            await wsRerender('[data-ws="verify-email"]');
+            form = document.querySelector('[data-wsform="profile"]');
+          }
+          if (form) formStatus(form, 'Preferences saved.');
           renderHero();
         }
       }
@@ -3691,26 +3771,35 @@ async function wsAction(el, event) {
   const action = el.dataset.ws;
   const id = el.dataset.id;
   try {
-    if (action === 'signin') return signIn();
+    if (action === 'signin') return signIn(true);
+    if (action === 'fill-scout') {
+      const saved = browserScout();
+      if (!saved) return formStatus(el.form, 'This browser goal is unavailable.');
+      for (const key of planFields) el.form.elements[key].value = saved[key] || '';
+      el.form.elements.required.focus();
+      return formStatus(el.form, 'Review these phrases. Nothing is uploaded until you save.');
+    }
     if (action === 'signout') return signOut();
-    if (action === 'test-email') {
+    if (action === 'test-email' || action === 'verify-email') {
       const form = el.form;
       if (!W.profile.notification_email || form.elements.notification_email.value.trim() !== W.profile.notification_email) {
         return formStatus(form, 'Save your notification address before testing.');
       }
       el.disabled = true;
-      formStatus(form, 'Sending test email…');
-      try { formStatus(form, (await wsApi('/api/me/email/test', {method:'POST'})).detail); }
+      formStatus(form, 'Sending email…');
+      const path = action === 'test-email' ? 'test' : 'request-verification';
+      try { formStatus(form, (await wsApi('/api/me/email/' + path, {method:'POST'})).detail); }
       catch (error) { formStatus(form, error.message); }
       finally { el.disabled = false; }
       return;
     }
-    if (action === 'portal' || action === 'cancel-renewal') {
+    if (action === 'portal' || action === 'checkout' || action === 'cancel-renewal') {
       if (action === 'cancel-renewal' && !confirm('Cancel renewal at the end of this billing period?')) return;
       el.disabled = true;
       try {
-        if (action === 'portal') {
-          const result = await wsApi('/api/me/billing/portal', {method:'POST'});
+        if (action !== 'cancel-renewal') {
+          if (action === 'checkout') pingEvent('checkout_click');
+          const result = await wsApi('/api/me/billing/' + action, {method:'POST'});
           location.assign(result.url);
         } else {
           await wsApi('/api/me/billing/cancel', {method:'POST'});
@@ -3758,6 +3847,7 @@ async function wsAction(el, event) {
     }
     if (action === 'inbox-toggle') {
       if (await updateProfile({inbox_enabled: el.dataset.on === '1'})) {
+        if (S.view === 'scout') el.remove();
         toast('Background checks are on. Use Check now on a scout to set its baseline right away, or wait for the next background run.');
         return wsRerender();
       }
@@ -3851,7 +3941,8 @@ async function wsAction(el, event) {
       W.scouts = null;
       W.counts.scouts += 1;
       renderAccountChrome();
-      el.textContent = 'Saved to your workspace ✓';
+      el.outerHTML = `<button class="pill-btn primary" data-ws="tab" data-tab="inbox">Open Workspace Inbox →</button>
+        ${inboxChecksOff() ? '<button class="pill-btn" data-ws="inbox-toggle" data-on="1">Turn on background checks</button>' : ''}`;
       toast(scoutSavedMessage(res.scout));
     }
   } catch (error) {
@@ -3861,6 +3952,26 @@ async function wsAction(el, event) {
 }
 
 document.addEventListener('click', event => {
+  const button = event.target.closest('button');
+  if (button && !button.disabled) {
+    const d = button.dataset;
+    const job = button.closest('article[data-job]')?.dataset.job;
+    if (d.detail !== undefined && job) return openJobDetail(job);
+    if (d.setStatus && job) return markJobStatus(job, d.setStatus);
+    if (d.dm) return copyText(d.dm, 'Referral DM copied');
+    if (d.company) {
+      if (d.fresh !== undefined) Object.assign(S, {q:'', loc:'', freshness:'fresh_72h'});
+      return filterByCompany(d.company);
+    }
+    if (d.filter) return changeSearchFilter(d.filter, d.filter === 'one_per_company' ? !S.one_per_company : d.value);
+    if (d.restore !== undefined) return restoreSavedSearch(Number(d.restore));
+    if (d.remove !== undefined) return removeSavedSearch(Number(d.remove));
+    if (d.trackerTab) { S.trackerTab = d.trackerTab; renderDock(); return renderMain(); }
+    if (d.preset) {
+      Object.assign(S, {q: {remote:'engineer', us:'backend', fresh:''}[d.preset], company:'', loc:'', freshness:'no_ghost'});
+      return d.preset === 'fresh' ? changeSearchFilter('freshness', 'fresh_72h') : changeSearchFilter('loc', d.preset);
+    }
+  }
   const el = event.target.closest('[data-ws]');
   if (el && !el.disabled) wsAction(el, event);
 });
@@ -3890,6 +4001,8 @@ setInterval(wsSync, 120000);
 
 async function initAccount() {
   const params = new URLSearchParams(location.search);
+  const proof = location.hash.match(/^#verify=([a-f0-9]{64})$/)?.[1];
+  if (proof) history.replaceState(null, '', location.pathname + location.search);
   const outcome = params.get('signin');
   if (outcome !== null) {
     params.delete('signin');
@@ -3897,14 +4010,22 @@ async function initAccount() {
   }
   try { await loadAccount(); } catch { return; }
   if (!W.authed) {
+    if (proof) toast('Sign in, then reopen the verification link in this browser.');
     if (outcome && SIGNIN_MESSAGES[outcome] && outcome !== 'ok') toast(SIGNIN_MESSAGES[outcome]);
     return;
+  }
+  if (proof) {
+    try {
+      await wsApi('/api/me/email/verify', {method:'POST', body:{token:proof}});
+      await loadAccount();
+      toast('Email verified. You can now enable Scout digests.');
+    } catch (error) { toast(error.message); }
   }
   if (S.view === 'jobs' || S.view === 'scout') await renderMain();
   if (outcome === 'welcome' || (outcome && !W.profile.onboarded)) {
     openOnboarding();
     document.querySelector('#s-body [name="display_name"]')?.focus({preventScroll: true});
-  } else if (params.get('workspace') === 'profile' || params.get('workspace') === 'inbox') {
+  } else if (['profile','inbox','scouts'].includes(params.get('workspace'))) {
     W.tab = params.get('workspace');
     switchView('workspace');
   } else if (outcome === 'ok') toast(SIGNIN_MESSAGES.ok);
@@ -3912,6 +4033,10 @@ async function initAccount() {
 
 (async () => {
   initTheme();
+  const params = new URLSearchParams(location.search);
+  S.company = (params.get('company') || '').slice(0, 160);
+  if (['india','us','europe','remote'].includes(params.get('loc'))) S.loc = params.get('loc');
+  if (['no_ghost','fresh_72h','ghost',''].includes(params.get('freshness'))) S.freshness = params.get('freshness');
   loadLocalTracker();
   loadSavedSearches();
   document.querySelectorAll('[data-view]').forEach(b => {
@@ -3925,6 +4050,7 @@ async function initAccount() {
   } catch { toast('Stored resume could not be loaded from this browser.'); }
   renderHero();
   renderDock();
+  if (params.get('scout') === '1' && S.view === 'jobs') openScoutFromSearch();
   await Promise.all([
     renderMain(),
     loadLiveMetrics().catch(() => {

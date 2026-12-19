@@ -6,7 +6,7 @@ import ipaddress
 import re
 from datetime import datetime, UTC
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 ALLOWED_ATS_HOSTS: frozenset[str] = frozenset(
     {
@@ -23,6 +23,20 @@ FRESH_THRESHOLD_DAYS = 3
 ACTIVE_THRESHOLD_DAYS = 21
 
 _ISO_DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})")
+
+
+def _safe_http_url(value: object) -> str:
+    """Reject unsafe employer links before storing or rendering them."""
+    if not isinstance(value, str) or not value or re.search(r'[\s\\<>"\x00-\x1f\x7f]', value):
+        return ""
+    try:
+        parsed = urlsplit(value)
+        _ = parsed.port
+        if parsed.scheme in {"http", "https"} and parsed.hostname and parsed.username is None:
+            return value
+    except ValueError:
+        return ""
+    return ""
 
 
 def validate_ats_url(url: str) -> str:
@@ -94,17 +108,11 @@ def compute_ghost_xray(
     ref_now = (now or datetime.now(UTC)).astimezone(UTC)
     pub_dt = parse_iso_datetime(first_published_at)
     upd_dt = parse_iso_datetime(updated_at)
-    seen_dt = parse_iso_datetime(first_seen_at)
     prev_upd_dt = parse_iso_datetime(prev_updated_at)
 
-    # Effective original publish timestamp
-    effective_pub_dt = pub_dt or upd_dt or seen_dt
-    if effective_pub_dt is not None:
-        days_open = max(0, (ref_now - effective_pub_dt).days)
-    elif age_days_fallback is not None and 0 <= age_days_fallback < 900:
-        days_open = int(age_days_fallback)
-    else:
-        days_open = 0
+    # First observation by our crawler is not evidence of when a role was posted.
+    effective_pub_dt = pub_dt or upd_dt
+    days_open = max(0, (ref_now - effective_pub_dt).days) if effective_pub_dt else None
 
     repost_count = max(0, int(prev_repost_count or 0))
     # Detect updated_at jumping forward on an existing job whose first_published_at remains older
@@ -121,14 +129,16 @@ def compute_ghost_xray(
     is_hidden_repost = repost_gap_days >= HIDDEN_REPOST_GAP_DAYS
 
     reasons: list[str] = []
-    if days_open > GHOST_AGE_THRESHOLD_DAYS:
+    if days_open is not None and days_open > GHOST_AGE_THRESHOLD_DAYS:
         reasons.append(f"Open {days_open}d (>{GHOST_AGE_THRESHOLD_DAYS}d)")
     if is_hidden_repost:
-        reasons.append(f"Hidden repost (refreshed +{repost_gap_days}d after first published)")
+        reasons.append(f"Updated +{repost_gap_days}d after publish")
     if repost_count > 0:
-        reasons.append(f"Reposted {repost_count}x")
+        reasons.append(f"{repost_count} update signal(s)")
 
-    if days_open > GHOST_AGE_THRESHOLD_DAYS or is_hidden_repost:
+    if days_open is None:
+        tier = "UNKNOWN"
+    elif days_open > GHOST_AGE_THRESHOLD_DAYS or is_hidden_repost:
         tier = "GHOST"
     elif days_open <= FRESH_THRESHOLD_DAYS and repost_count == 0:
         tier = "FRESH"
@@ -146,6 +156,7 @@ def compute_ghost_xray(
         "first_published_at": norm_pub,
         "updated_at": norm_upd,
         "days_open": days_open,
+        "date_known": int(days_open is not None),
         "repost_count": repost_count,
         "freshness_tier": tier,
         "ghost_reason": " · ".join(reasons),
@@ -154,16 +165,18 @@ def compute_ghost_xray(
     }
 
 
-def compute_company_grade(fresh_pct: float, ghost_pct: float, median_days: float) -> str:
-    """Assign an intuitive A+..F hiring hygiene grade for the Ghost Index leaderboard."""
-    score = 100.0 - (ghost_pct * 1.15) + (fresh_pct * 0.25) - max(0.0, median_days - 14.0) * 0.6
+def compute_company_grade(fresh_pct: float, ghost_pct: float, median_days: float | None) -> str:
+    """Grade listing timestamps only, not the employer's hiring practices."""
+    if median_days is None:
+        return "N/A"
+    score = 90 - 0.7 * ghost_pct + 0.9 * min(fresh_pct, 30) - 0.35 * max(0, median_days - 14)
     if score >= 92 and ghost_pct <= 5:
         return "A+"
     if score >= 82 and ghost_pct <= 15:
         return "A"
-    if score >= 68 and ghost_pct <= 28:
+    if score >= 68:
         return "B"
-    if score >= 52 and ghost_pct <= 45:
+    if score >= 52:
         return "C"
     if score >= 35:
         return "D"

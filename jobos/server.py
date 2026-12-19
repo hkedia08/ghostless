@@ -8,13 +8,15 @@ import shutil
 import sqlite3
 import tempfile
 import threading
+import time
 import uuid
+from functools import lru_cache
 from contextlib import asynccontextmanager, closing
 from datetime import datetime, UTC
 from email.utils import format_datetime
 from html import escape as html_escape
 from pathlib import Path
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import urlencode
 from xml.sax.saxutils import escape as xml_escape
 
 import anyio
@@ -33,6 +35,7 @@ from .bootstrap import (
 from .db import (
     ROOT_DIR,
     active_db_path,
+    flush_events,
     get_conn,
     get_event_counters,
     get_stats,
@@ -40,11 +43,10 @@ from .db import (
     init_db,
     reset_session_db_path,
     set_session_db_path,
-    synthetic_jobs_sql,
     utc_now,
     visible_jobs_sql,
 )
-from .ghost_xray import parse_iso_datetime
+from .ghost_xray import _safe_http_url, parse_iso_datetime
 from .live_index import (
     LIVE_INDEX_STATE,
     live_index_background_loop,
@@ -52,12 +54,12 @@ from .live_index import (
     initialize_public_index,
 )
 from .scanner import fetch_feed, make_job_hash, run_full_scan, score_job
-from . import saas, scout, scout_ai
-from .saas.email import valid_address
+from . import saas, scout, scout_ai, seo
+from .saas.billing import monthly_prices
+from .seo import _public_base_url
 
 UI_PATH = ROOT_DIR / "jobos" / "ui" / "index.html"
 SCAN_STATE = {"running": False, "last_result": None, "error": None}
-_DEFAULT_PUBLIC_BASE_URL = "https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io"
 
 _DEMO_COOKIE = "ghostless_demo_sid"
 _DEMO_SID_RE = re.compile(r"^[0-9a-f]{32}$")
@@ -77,6 +79,8 @@ _ALLOWED_EVENT_MAP = {
     "rss_fetch": "rss_fetches",
     "ghost_report": "ghost_reports",
     "referral_click": "referral_clicks",
+    **{name: name for name in ("filter_search", "scout_check", "saved_search", "signin_click",
+                               "pricing_view", "checkout_click", "seo_landing_cta")},
 }
 
 
@@ -164,18 +168,27 @@ def _resolve_demo_session(cookie_sid: str | None) -> tuple[str, Path, bool]:
     return sid, db_file, is_new
 
 
+async def _flush_loop():
+    while True:
+        await asyncio.sleep(20)
+        await asyncio.to_thread(flush_events)
+
+
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     _public_base_url()
-    init_db()
-    saas.init_runtime()
+    await asyncio.to_thread(init_db)
+    await asyncio.to_thread(saas.init_runtime)
+    _cached_metrics.cache_clear()
+    _ready.cache_clear()
     _app.state.export_lanes = {"free": anyio.CapacityLimiter(2), "pro": anyio.CapacityLimiter(4)}
     scheduler_task = None
     inbox_task = None
     if os.environ.get("JOBOS_DISABLE_SCHEDULER") != "1":
         inbox_task = saas.start_background(LIVE_INDEX_STATE)
     if _is_live_index():
-        initialize_public_index()
+        await asyncio.to_thread(initialize_public_index)
+        await asyncio.to_thread(seo.rebuild_seo_snapshot)
         if os.environ.get("JOBOS_DISABLE_SCHEDULER") != "1":
             interval_h = float(os.environ.get("JOBOS_REFRESH_HOURS", "6") or "6")
             scheduler_task = asyncio.create_task(live_index_background_loop(interval_hours=interval_h))
@@ -191,10 +204,11 @@ async def _lifespan(_app: FastAPI):
     else:
         if os.environ.get("JOBOS_DISABLE_SCHEDULER") != "1":
             scheduler_task = asyncio.create_task(_daily_scheduler_loop())
+    flush_task = asyncio.create_task(_flush_loop())
     try:
         yield
     finally:
-        for task in (scheduler_task, inbox_task):
+        for task in (scheduler_task, inbox_task, flush_task):
             if task is None:
                 continue
             task.cancel()
@@ -202,9 +216,13 @@ async def _lifespan(_app: FastAPI):
                 await task
             except asyncio.CancelledError:
                 pass
+        await asyncio.to_thread(flush_events)
+        if saas.RUNTIME.db:
+            await asyncio.to_thread(saas.RUNTIME.db.close)
 
 
 app = FastAPI(title="Ghostless API", version="3.1.0", lifespan=_lifespan)
+app.include_router(seo.router)
 saas.install(app)
 
 
@@ -212,7 +230,10 @@ saas.install(app)
 async def _security_headers(request: Request, call_next):
     tok = None
     new_sid = None
-    if _is_demo() and request.url.path != "/healthz":
+    if _is_demo() and request.url.path.startswith("/api/") and not (
+        request.url.path.startswith(("/api/jobs/hubs/", "/api/account", "/api/events"))
+        or re.fullmatch(r"/api/companies/[^/]+", request.url.path)
+    ):
         sid, db_file, is_new = _resolve_demo_session(request.cookies.get(_DEMO_COOKIE))
         tok = set_session_db_path(db_file)
         if is_new:
@@ -320,13 +341,13 @@ def _build_jobs_where(
 
     f = (freshness or "").strip().lower()
     if f == "1d":
-        where.append("j.days_open <= 1 AND j.freshness_tier != 'GHOST'")
+        where.append("j.date_known = 1 AND j.days_open <= 1 AND j.freshness_tier != 'GHOST'")
     elif f in ("3d", "fresh_72h", "fresh"):
-        where.append("j.freshness_tier = 'FRESH'")
+        where.append("j.date_known = 1 AND j.freshness_tier = 'FRESH'")
     elif f == "7d":
-        where.append("j.days_open <= 7 AND j.freshness_tier != 'GHOST'")
+        where.append("j.date_known = 1 AND j.days_open <= 7 AND j.freshness_tier != 'GHOST'")
     elif f in ("no_ghost", "hide_ghosts"):
-        where.append("j.freshness_tier != 'GHOST' AND (j.age_days < 30 OR j.age_days >= 900 OR j.days_open <= 45)")
+        where.append("j.freshness_tier != 'GHOST'")
     elif f == "active":
         where.append("j.freshness_tier IN ('FRESH', 'ACTIVE')")
     elif f == "aging":
@@ -366,7 +387,9 @@ def _build_jobs_where(
         where.append(
             "(j.region = 'US' OR LOWER(j.location) LIKE '%united states%' OR LOWER(j.location) LIKE '%usa%' OR LOWER(j.location) LIKE '%san francisco%' OR LOWER(j.location) LIKE '%new york%' OR LOWER(j.location) LIKE '%seattle%' OR LOWER(j.location) LIKE '%austin%' OR LOWER(j.location) LIKE '%boston%' OR LOWER(j.location) LIKE '%california%' OR LOWER(j.location) LIKE '%texas%')"
         )
-    elif loc_norm in ("europe", "hubs"):
+    elif loc_norm == "europe":
+        where.append("(j.region = 'Europe' OR european_location(j.location))")
+    elif loc_norm == "hubs":
         where.append(
             "(j.region = 'Europe' OR LOWER(j.location) LIKE '%london%' OR LOWER(j.location) LIKE '%dublin%' OR LOWER(j.location) LIKE '%amsterdam%' OR LOWER(j.location) LIKE '%berlin%' OR LOWER(j.location) LIKE '%munich%' OR LOWER(j.location) LIKE '%zurich%' OR LOWER(j.location) LIKE '%paris%' OR LOWER(j.location) LIKE '%stockholm%' OR LOWER(j.location) LIKE '%europe%' OR LOWER(j.location) LIKE '%united kingdom%' OR LOWER(j.location) LIKE '%germany%' OR LOWER(j.location) LIKE '%ireland%' OR LOWER(j.location) LIKE '%singapore%' OR LOWER(j.location) LIKE '%dubai%' OR LOWER(j.location) LIKE '%toronto%')"
         )
@@ -378,57 +401,39 @@ def _build_jobs_where(
     return " AND ".join(where), params
 
 
-def _collect_live_metrics() -> dict:
-    conn = get_conn()
+def _query_metrics() -> dict:
     visible = visible_jobs_sql()
-    try:
-        companies = conn.execute("SELECT COUNT(*) FROM companies").fetchone()[0]
-        companies_indexed = conn.execute(f"SELECT COUNT(DISTINCT company_name) FROM jobs WHERE status = 'NEW' AND {visible}").fetchone()[0]
-        active_jobs = conn.execute(f"SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND {visible}").fetchone()[0]
-        example_jobs = conn.execute(
-            f"SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND {visible} AND {synthetic_jobs_sql()}"
-        ).fetchone()[0]
-        fresh_72h = conn.execute(
-            f"SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier = 'FRESH' AND {visible}"
-        ).fetchone()[0]
-        fresh_7d = conn.execute(
-            f"SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier != 'GHOST' AND days_open <= 7 AND {visible}"
-        ).fetchone()[0]
-        active_tier = conn.execute(
-            f"SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier = 'ACTIVE' AND {visible}"
-        ).fetchone()[0]
-        aging_jobs = conn.execute(
-            f"SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier = 'AGING' AND {visible}"
-        ).fetchone()[0]
-        ghost_jobs = conn.execute(
-            f"SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND freshness_tier = 'GHOST' AND {visible}"
-        ).fetchone()[0]
-        reposted_jobs = conn.execute(f"SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND repost_count > 0 AND {visible}").fetchone()[
-            0
-        ]
-        last_run_row = conn.execute(
-            "SELECT finished_at, duration_sec, feeds_ok, feeds_err FROM runs ORDER BY id DESC LIMIT 1"
-        ).fetchone()
-    finally:
-        conn.close()
+    with closing(get_conn()) as conn:
+        return dict(conn.execute(f"""
+            SELECT (SELECT COUNT(*) FROM companies) AS companies,
+                   (SELECT finished_at FROM runs ORDER BY id DESC LIMIT 1) AS last_crawl_at,
+                   COUNT(DISTINCT company_name) AS companies_indexed, COUNT(*) AS active_jobs,
+                   COUNT(*) FILTER (WHERE is_synthetic=1) AS example_jobs,
+                   COUNT(*) FILTER (WHERE date_known=1 AND freshness_tier='FRESH') AS fresh_72h_jobs,
+                   COUNT(*) FILTER (WHERE date_known=1 AND freshness_tier IN ('FRESH','ACTIVE') AND days_open<=7) AS fresh_jobs,
+                   COUNT(*) FILTER (WHERE freshness_tier='ACTIVE') AS active_tier_jobs,
+                   COUNT(*) FILTER (WHERE freshness_tier='AGING') AS aging_jobs,
+                   COUNT(*) FILTER (WHERE freshness_tier='GHOST') AS ghost_jobs,
+                   COUNT(*) FILTER (WHERE repost_count>0) AS reposted_jobs
+            FROM jobs WHERE status='NEW' AND {visible}""").fetchone())
 
-    last_crawl_at = LIVE_INDEX_STATE.get("last_finished_at") or (last_run_row["finished_at"] if last_run_row else None)
+
+@lru_cache(maxsize=16)
+def _cached_metrics(path: Path, mode: str, generation: int) -> dict:
+    return _query_metrics()
+
+
+def _collect_live_metrics() -> dict:
+    with closing(get_conn()) as conn:
+        generation, dirty = conn.execute("SELECT generation, dirty FROM index_cache WHERE id=1").fetchone()
+    counts = _query_metrics() if dirty else _cached_metrics(active_db_path(), _runtime_mode(), generation)
+    active_jobs = counts["active_jobs"]
     return {
         "ok": True,
         "mode": _runtime_mode(),
-        "companies": companies,
-        "companies_indexed": companies_indexed,
-        "active_jobs": active_jobs,
+        **counts,
         "index_state": _inventory_state(active_jobs),
-        "example_jobs": example_jobs,
         "live_jobs": active_jobs,
-        "fresh_jobs": fresh_7d,
-        "fresh_72h_jobs": fresh_72h,
-        "active_tier_jobs": active_tier,
-        "aging_jobs": aging_jobs,
-        "ghost_jobs": ghost_jobs,
-        "reposted_jobs": reposted_jobs,
-        "last_crawl_at": last_crawl_at,
         "scan_running": SCAN_STATE["running"] or bool(LIVE_INDEX_STATE.get("running")),
         "indexing": dict(LIVE_INDEX_STATE),
         "events": get_event_counters(),
@@ -439,24 +444,6 @@ def _inventory_state(active_jobs: int) -> str:
     if active_jobs:
         return "ready"
     return "indexing" if SCAN_STATE["running"] or LIVE_INDEX_STATE.get("running") else "unavailable"
-
-
-def _public_base_url() -> str:
-    value = os.environ.get("PUBLIC_BASE_URL", _DEFAULT_PUBLIC_BASE_URL).strip().rstrip("/")
-    error = "PUBLIC_BASE_URL must be an absolute HTTP(S) URL without credentials, query, or fragment"
-    try:
-        parsed = urlsplit(value)
-        if (
-            parsed.scheme not in {"http", "https"} or not parsed.hostname
-            or parsed.username is not None or parsed.password is not None
-            or parsed.query or parsed.fragment or "?" in value or "#" in value
-            or "\\" in value or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in value)
-        ):
-            raise ValueError(error)
-        _ = parsed.port
-    except ValueError as exc:
-        raise ValueError(error) from exc
-    return value
 
 
 def _seo_metadata(path: str) -> str:
@@ -474,7 +461,6 @@ def _seo_metadata(path: str) -> str:
             "Date heuristics cannot prove ghost jobs or confirm active hiring."
         )
     schema = {
-        "@context": "https://schema.org",
         "@type": "WebApplication",
         "name": "Ghostless",
         "url": base + "/",
@@ -485,10 +471,8 @@ def _seo_metadata(path: str) -> str:
         "codeRepository": "https://github.com/hkedia08/ghostless",
         "license": "https://opensource.org/licenses/MIT",
     }
-    # JSON stays JSON (not HTML entities), but cannot terminate its script element.
-    structured = json.dumps(schema).replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
     title, description = html_escape(title), html_escape(description)
-    canonical, image = html_escape(canonical), html_escape(base + "/og-image.svg")
+    canonical, image = html_escape(canonical), html_escape(base + "/og-image.png")
     metadata = [
         f"<title>{title}</title>",
         f'<meta name="description" content="{description}" />',
@@ -502,7 +486,7 @@ def _seo_metadata(path: str) -> str:
         f'<meta name="twitter:title" content="{title}" />',
         f'<meta name="twitter:description" content="{description}" />',
         f'<meta name="twitter:image" content="{image}" />',
-        f'<script type="application/ld+json">{structured}</script>',
+        seo.jsonld(schema),
     ]
     verification = os.environ.get("GOOGLE_SITE_VERIFICATION", "")
     if verification:
@@ -513,26 +497,15 @@ def _seo_metadata(path: str) -> str:
 @app.get("/robots.txt", response_class=PlainTextResponse)
 def serve_robots():
     return (
-        "User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /auth/\nDisallow: /healthz\n"
+        "User-agent: *\nAllow: /\nAllow: /api/feed.xml\nAllow: /api/scout/feed.xml\n"
+        "Disallow: /api/\nDisallow: /auth/\nDisallow: /healthz\nDisallow: /livez\nDisallow: /readyz\n"
         f"Sitemap: {_public_base_url()}/sitemap.xml\n"
     )
 
 
 @app.get("/sitemap.xml")
-def serve_sitemap():
-    base = _public_base_url()
-    lastmod = datetime.now(UTC).date().isoformat()
-    entries = "".join(
-        f"<url><loc>{xml_escape(base + path)}</loc><lastmod>{lastmod}</lastmod>"
-        f"<changefreq>daily</changefreq><priority>{priority}</priority></url>"
-        for path, priority in (("/", "1.0"), ("/ghost-index", "0.8"), ("/pricing", "0.7"),
-                               ("/privacy", "0.4"), ("/terms", "0.4"))
-    )
-    return Response(
-        content='<?xml version="1.0" encoding="UTF-8"?>\n'
-        f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{entries}</urlset>',
-        media_type="application/xml; charset=utf-8",
-    )
+def serve_sitemap(request: Request):
+    return seo.render_sitemap(request)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -549,28 +522,29 @@ def serve_ui(request: Request):
 def serve_public_page(request: Request):
     path = request.scope["route"].path
     title = {"/pricing": "Pricing", "/privacy": "Privacy policy", "/terms": "Terms of use"}[path]
-    layout = UI_PATH.with_name("public.html").read_text(encoding="utf-8")
     content = UI_PATH.with_name(path[1:] + ".html").read_text(encoding="utf-8")
-    support = os.getenv("SAAS_SUPPORT_EMAIL", "").strip()
-    if not valid_address(support):
-        support = "harshkedia600@gmail.com"
+    description = {
+        "/pricing": "Compare Ghostless Free and Pro plans for saved Scouts, tracked roles, your in-app inbox, email digests and data export.",
+        "/privacy": "Learn what stays in your browser, how Ghostless handles account data, and how to manage preferences, export or delete your workspace.",
+        "/terms": "Read Ghostless terms for using employer listings, checking dates, managing a subscription and requesting a refund.",
+    }[path]
     if path == "/pricing":
         db = saas.RUNTIME.db if saas.RUNTIME.ready else None
         active = bool(db and db.billing.provider)
         notice = "Checking your plan…" if active else "Pro billing coming soon — Free tier is active"
         if not db or not db.billing.requested:
             notice += ". While billing is off, signed-in accounts keep 10 Scouts and 500 tracked roles."
+        preview = not db or not db.billing.requested
+        content = content.replace("{{preview}}", "Free preview: 10 Scouts and 500 tracked roles until billing launches."
+                                  if preview else "")
+        content = content.replace("{{signup}}", '<a class="action primary" href="/auth/login?next=/?workspace=scouts">'
+                                  'Sign in free (10 preview Scouts)</a>' if preview and db else "")
         if not active:
             content = content.partition("<!-- live billing -->")[0]
         content = content.replace("{{notice}}", notice)
-        for currency, default in (("INR", "499"), ("USD", "6")):
-            value = os.getenv(f"BILLING_MONTHLY_{currency}", default)
-            if not re.fullmatch(r"[1-9][0-9]{0,5}(?:\.[0-9]{1,2})?", value):
-                value = default
+        for currency, value in monthly_prices().items():
             content = content.replace("{{" + currency + "}}", value)
-    return (layout.replace("{{title}}", title).replace("{{content}}", content)
-            .replace("{{canonical}}", html_escape(_public_base_url() + path))
-            .replace("{{mailto}}", quote(support, safe="@.-_+")).replace("{{support}}", html_escape(support)))
+    return seo.public_page(path, title, description, content)
 
 
 @app.get("/og-image.svg")
@@ -610,6 +584,28 @@ def serve_og_image():
   </g>
 </svg>"""
     return Response(content=svg, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/livez")
+async def livez():
+    return {"ok": True}
+
+
+@lru_cache(maxsize=8)
+def _ready(path: Path, window: int) -> bool:
+    try:
+        with closing(get_conn()) as conn:
+            conn.execute("SELECT 1 FROM jobs LIMIT 1").fetchone()
+        return True
+    except sqlite3.Error:
+        return False
+
+
+@app.get("/readyz")
+def readyz():
+    if not _ready(active_db_path(), int(time.monotonic() // 10)):
+        raise HTTPException(503, "Index storage unavailable")
+    return {"ok": True}
 
 
 @app.get("/healthz")
@@ -688,7 +684,7 @@ def api_rss_feed(
             FROM jobs j
             JOIN companies c ON c.name = j.company_name
             WHERE {where_sql}
-            ORDER BY j.days_open ASC, j.fit_score DESC
+            ORDER BY j.days_open ASC NULLS LAST, j.fit_score DESC
             LIMIT ?
             """,
             params + [limit],
@@ -722,23 +718,25 @@ def api_rss_feed(
 
     items_xml: list[str] = []
     for r in rows:
+        if not _safe_http_url(r["url"]):
+            continue
         pub_dt = parse_iso_datetime(r["first_published_at"] or r["posted_at"] or r["first_seen_at"]) or datetime.now(
             UTC
         )
         pub_rfc = format_datetime(pub_dt)
         tier_label = r["freshness_tier"] or "ACTIVE"
-        days = int(r["days_open"] or 0)
+        days = f"{r['days_open']}d" if r["days_open"] is not None else "age unknown"
         desc_bits = [
             f"{r['company_name']} — {r['title']}",
             f"Location: {r['location'] or 'Global'} ({r['work_mode'] or 'On-site'})",
-            f"Ghost X-Ray: {tier_label} · Open {days}d · Reposts: {int(r['repost_count'] or 0)}",
+            f"Ghost X-Ray: {tier_label} · {days} · Update signals: {int(r['repost_count'] or 0)}",
             f"ATS: {r['ats_type'] or 'direct'} · Generic listing priority (not personal fit): {r['fit_score']}/100",
         ]
         if r["salary_text"]:
             desc_bits.append(f"Comp: {r['salary_text']}")
         if r["ghost_reason"]:
             desc_bits.append(f"Signal: {r['ghost_reason']}")
-        item_title = f"[{tier_label} · {days}d] {r['company_name']}: {r['title']}"
+        item_title = f"[{tier_label} · {days}] {r['company_name']}: {r['title']}"
         items_xml.append(
             "    <item>\n"
             f"      <title>{xml_escape(item_title)}</title>\n"
@@ -820,7 +818,9 @@ def api_export_csv(
         ]
     )
     for r in rows:
-        writer.writerow([r[column] for column in columns])
+        values = [r[column] if column != "url" else _safe_http_url(r[column]) for column in columns]
+        writer.writerow(["'" + v if isinstance(v, str) and v.lstrip().startswith(("=", "+", "-", "@")) else v
+                         for v in values])
     return PlainTextResponse(
         buf.getvalue(),
         media_type="text/csv; charset=utf-8",
@@ -935,12 +935,12 @@ def _query_job_rows(
     """Keep opening pages and filtered exports on identical ordering and grouping."""
     if one_per_company:
         rank_order = (
-            "j.days_open ASC, j.fit_score DESC"
+            "j.days_open ASC NULLS LAST, j.fit_score DESC"
             if sort in ("freshest", "newest")
             else "j.fit_score DESC, j.days_open ASC"
         )
         outer_order = (
-            "days_open ASC, fit_score DESC, company_name ASC"
+            "days_open ASC NULLS LAST, fit_score DESC, company_name ASC"
             if sort in ("freshest", "newest")
             else "fit_score DESC, days_open ASC, company_name ASC"
         )
@@ -960,8 +960,8 @@ def _query_job_rows(
         ).fetchall()
     else:
         order_sql = {
-            "freshest": "j.days_open ASC, j.repost_count ASC, j.fit_score DESC, j.company_name ASC",
-            "newest": "j.days_open ASC, j.first_seen_at DESC, j.fit_score DESC",
+            "freshest": "j.days_open ASC NULLS LAST, j.repost_count ASC, j.fit_score DESC, j.company_name ASC",
+            "newest": "j.days_open ASC NULLS LAST, j.first_seen_at DESC, j.fit_score DESC",
             "score": "j.is_new_this_run DESC, j.fit_score DESC, j.days_open ASC, j.company_name ASC",
             "company": "j.company_name ASC, j.days_open ASC, j.fit_score DESC",
         }.get(sort, "j.fit_score DESC, j.days_open ASC")
@@ -1067,8 +1067,9 @@ def api_scout_feed(
             details.append("Excluded phrases not found: " + ", ".join(match["excluded_not_found"]))
         if match["unclear_work_mode"]:
             details.append("Unclear work-mode mention, not counted: " + " · ".join(match["unclear_work_mode"]))
+        age = f"{job['days_open']}d" if job["days_open"] is not None else "age unknown"
         details.append(
-            f"Date signal: {job['freshness_tier'] or 'Unknown'} · {int(job['days_open'] or 0)}d · "
+            f"Date signal: {job['freshness_tier'] or 'Unknown'} · {age} · "
             + (f"first indexed {first_seen} (not a publication date)" if first_seen else "first indexed time unknown")
         )
         pub_date = (
@@ -1159,7 +1160,7 @@ def api_jobs(
         "total": total,
         "page": page,
         "page_size": page_size,
-        "items": [dict(r) for r in rows],
+        "items": [{**dict(r), "url": _safe_http_url(r["url"])} for r in rows],
     }
 
 
@@ -1258,7 +1259,8 @@ def api_companies(
         params + [page_size, offset],
     ).fetchall()
     conn.close()
-    return {"total": total, "page": page, "page_size": page_size, "items": [dict(r) for r in rows]}
+    return {"total": total, "page": page, "page_size": page_size,
+            "items": [{**dict(r), "career_url": _safe_http_url(r["career_url"])} for r in rows]}
 
 
 @app.get("/api/companies/{company_name}/contacts")
@@ -1281,9 +1283,9 @@ def api_company_contacts(company_name: str):
     ).fetchone()
     conn.close()
     return {
-        "company": dict(comp) if comp else {"name": company_name},
+        "company": {**dict(comp), "career_url": _safe_http_url(comp["career_url"])} if comp else {"name": company_name},
         "total": len(rows),
-        "contacts": [dict(r) for r in rows],
+        "contacts": [{**dict(r), "linkedin_url": _safe_http_url(r["linkedin_url"])} for r in rows],
     }
 
 
@@ -1305,7 +1307,9 @@ async def api_add_company(req: AddCompanyRequest):
             "jobs_added": 0,
             "message": "Public Live Index refreshes 200+ verified ATS boards automatically every 6h. Run Ghostless locally to add private boards.",
         }
-    url = req.career_url.strip()
+    url = _safe_http_url(req.career_url)
+    if req.career_url and not url:
+        raise HTTPException(422, "A valid HTTP or HTTPS career URL is required.")
     ats_type, cfg = detect_ats_from_url(url)
     cfgs = [cfg] if cfg else []
 

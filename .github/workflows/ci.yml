@@ -39,7 +39,14 @@ jobs:
           python -m playwright install --with-deps chromium
 
       - name: Run pytest suite
+        if: matrix.os != 'ubuntu-latest' || matrix.extras != 'dev,saas'
         run: pytest -v
+
+      - name: Require Chromium tests to run
+        if: matrix.os == 'ubuntu-latest' && matrix.extras == 'dev,saas'
+        run: |
+          pytest -v -k 'not postgres' --junitxml=browser.xml
+          python -c "import xml.etree.ElementTree as ET; root=ET.parse('browser.xml'); assert not root.findall('.//skipped'); assert any('test_seo_browser' in case.get('classname','') for case in root.iter('testcase'))"
 
   postgres-contract:
     name: accounts storage contract (disposable Postgres 16)
@@ -73,4 +80,6 @@ jobs:
           pip install -e ".[dev,saas]"
 
       - name: Run accounts tests against SQLite and Postgres
-        run: pytest -v tests/test_accounts.py tests/test_commerce.py
+        run: |
+          pytest -v tests/test_accounts.py tests/test_commerce.py --junitxml=contracts.xml
+          python -c "import xml.etree.ElementTree as ET; root=ET.parse('contracts.xml'); assert not root.findall('.//skipped'); assert any('postgres' in case.get('name','') for case in root.iter('testcase'))"

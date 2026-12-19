@@ -1,6 +1,9 @@
 import os
 import sqlite3
 import json
+import logging
+import threading
+from collections import Counter
 from contextvars import ContextVar, Token
 from pathlib import Path
 from datetime import datetime, UTC
@@ -72,27 +75,31 @@ def visible_jobs_sql(alias: str = "") -> str:
     """Synthetic jobs are visible only in explicitly selected demo mode."""
     if os.environ.get("JOBOS_DEMO") == "1" and os.environ.get("JOBOS_LIVE_INDEX") != "1":
         return "1=1"
-    return f"NOT {synthetic_jobs_sql(alias)}"
+    return f"{alias + '.' if alias else ''}is_synthetic = 0"
 
 
 def get_conn() -> sqlite3.Connection:
-    db_file = active_db_path()
-    db_file.parent.mkdir(parents=True, exist_ok=True)
-    if os.environ.get("JOBOS_DEMO") != "1":
-        try:
-            REPORTS_DIR.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            pass
-    conn = sqlite3.connect(str(db_file), timeout=10.0)
+    from .scanner import EUROPE_LOC_RE
+
+    conn = sqlite3.connect(str(active_db_path()), timeout=10.0)
+    conn.create_function("european_location", 1, lambda value: bool(EUROPE_LOC_RE.search(value or "")), deterministic=True)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA synchronous=NORMAL;")
-    conn.execute("PRAGMA busy_timeout=5000;")
+    conn.execute("PRAGMA busy_timeout=10000;")
+    conn.execute("PRAGMA temp_store=MEMORY")
+    conn.execute("PRAGMA cache_size=-16000")
     return conn
 
 
 def init_db() -> None:
+    active_db_path().parent.mkdir(parents=True, exist_ok=True)
+    if os.environ.get("JOBOS_DEMO") != "1":
+        try:
+            REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            logging.getLogger(__name__).warning("Reports directory unavailable")
     conn = get_conn()
+    conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript("""
     CREATE TABLE IF NOT EXISTS companies (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -120,6 +127,17 @@ def init_db() -> None:
 
     CREATE INDEX IF NOT EXISTS idx_companies_ats ON companies(ats_type);
     CREATE INDEX IF NOT EXISTS idx_companies_tier ON companies(tier);
+    CREATE INDEX IF NOT EXISTS idx_companies_norm_name ON companies(norm_name);
+    CREATE TABLE IF NOT EXISTS company_slug_aliases (
+        alias TEXT PRIMARY KEY, company_slug TEXT NOT NULL, source TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS company_ghost_stats (
+        company_name TEXT PRIMARY KEY, summary TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS index_cache (
+        id INTEGER PRIMARY KEY CHECK (id=1), generation INTEGER NOT NULL, dirty INTEGER NOT NULL
+    );
+    INSERT OR IGNORE INTO index_cache VALUES (1, 0, 1);
 
     CREATE TABLE IF NOT EXISTS jobs (
         job_hash TEXT PRIMARY KEY,
@@ -140,8 +158,10 @@ def init_db() -> None:
         apply_lane TEXT DEFAULT 'PORTAL',
         status TEXT DEFAULT 'NEW',
         is_new_this_run INTEGER DEFAULT 1,
-        age_days INTEGER DEFAULT 999,
-        days_open INTEGER DEFAULT 0,
+        age_days INTEGER,
+        days_open INTEGER,
+        date_known INTEGER NOT NULL DEFAULT 1,
+        is_synthetic INTEGER NOT NULL DEFAULT 0,
         repost_count INTEGER DEFAULT 0,
         freshness_tier TEXT DEFAULT 'ACTIVE',
         ghost_reason TEXT DEFAULT '',
@@ -152,12 +172,11 @@ def init_db() -> None:
         description_snippet TEXT DEFAULT ''
     );
 
-    CREATE INDEX IF NOT EXISTS idx_jobs_score ON jobs(fit_score DESC);
-    CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
-    CREATE INDEX IF NOT EXISTS idx_jobs_company ON jobs(company_name);
-    CREATE INDEX IF NOT EXISTS idx_jobs_status_score ON jobs(status, fit_score DESC, age_days ASC);
+    DROP INDEX IF EXISTS idx_jobs_score;
+    DROP INDEX IF EXISTS idx_jobs_status;
+    DROP INDEX IF EXISTS idx_jobs_company;
+    DROP INDEX IF EXISTS idx_jobs_age;
     CREATE INDEX IF NOT EXISTS idx_jobs_region_status ON jobs(region, status);
-    CREATE INDEX IF NOT EXISTS idx_jobs_age ON jobs(age_days);
 
     CREATE TABLE IF NOT EXISTS event_counters (
         event_name TEXT PRIMARY KEY,
@@ -210,8 +229,10 @@ def init_db() -> None:
     # Safe schema migrations for existing jobos.db
     existing_cols = {r[1] for r in conn.execute("PRAGMA table_info(jobs)").fetchall()}
     for col, coldef in [
-        ("age_days", "INTEGER DEFAULT 999"),
-        ("days_open", "INTEGER DEFAULT 0"),
+        ("age_days", "INTEGER"),
+        ("days_open", "INTEGER"),
+        ("date_known", "INTEGER NOT NULL DEFAULT 1"),
+        ("is_synthetic", "INTEGER NOT NULL DEFAULT 0"),
         ("first_published_at", "TEXT DEFAULT ''"),
         ("updated_at", "TEXT DEFAULT ''"),
         ("repost_count", "INTEGER DEFAULT 0"),
@@ -225,7 +246,39 @@ def init_db() -> None:
     ]:
         if col not in existing_cols:
             conn.execute(f"ALTER TABLE jobs ADD COLUMN {col} {coldef}")
+    company_cols = {r[1] for r in conn.execute("PRAGMA table_info(companies)")}
+    for name, definition in (("slug", "TEXT"), ("ats_slug", "TEXT DEFAULT ''")):
+        if name not in company_cols:
+            conn.execute(f"ALTER TABLE companies ADD COLUMN {name} {definition}")
+    if "date_known" not in existing_cols:
+        conn.execute("""UPDATE jobs SET date_known=0, age_days=NULL, days_open=NULL, freshness_tier='UNKNOWN'
+                        WHERE julianday(first_published_at) IS NULL AND julianday(updated_at) IS NULL
+                        AND julianday(posted_at) IS NULL""")
+    if "is_synthetic" not in existing_cols:
+        conn.execute(f"UPDATE jobs SET is_synthetic = {synthetic_jobs_sql()}")
+    # Also cover demo seeders and older tools that only write the URL.
+    for operation in ("INSERT", "UPDATE OF url"):
+        changed = "NEW.is_synthetic = 0" if operation == "INSERT" else "OLD.url != NEW.url"
+        conn.execute(f"""CREATE TRIGGER IF NOT EXISTS mark_synthetic_{operation.split()[0]}
+            AFTER {operation} ON jobs WHEN {changed} AND NEW.is_synthetic != {synthetic_jobs_sql("NEW")}
+            BEGIN UPDATE jobs SET is_synthetic = {synthetic_jobs_sql("NEW")} WHERE job_hash=NEW.job_hash; END""")
+    # Local/CLI writers can change listings between crawls. Never serve their old materialized counts.
+    for table in ("jobs", "companies"):
+        for op in ("INSERT", "UPDATE", "DELETE"):
+            conn.execute(f"""CREATE TRIGGER IF NOT EXISTS invalidate_{table}_{op}
+                AFTER {op} ON {table} WHEN (SELECT dirty FROM index_cache WHERE id=1)=0
+                BEGIN UPDATE index_cache SET dirty=1 WHERE id=1; END""")
     conn.executescript("""
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_companies_slug ON companies(slug);
+        CREATE INDEX IF NOT EXISTS idx_jobs_status_score ON jobs(status, fit_score DESC, age_days ASC);
+        CREATE INDEX IF NOT EXISTS idx_jobs_open_score ON jobs(is_new_this_run DESC, fit_score DESC, days_open, company_name)
+            WHERE status='NEW' AND is_synthetic=0;
+        CREATE INDEX IF NOT EXISTS idx_jobs_open_fresh ON jobs(days_open ASC, repost_count, fit_score DESC, company_name)
+            WHERE status='NEW' AND is_synthetic=0;
+        CREATE INDEX IF NOT EXISTS idx_jobs_open_seen ON jobs(first_seen_at DESC, job_hash)
+            WHERE status='NEW' AND is_synthetic=0;
+        CREATE INDEX IF NOT EXISTS idx_jobs_open_company ON jobs(company_name, freshness_tier, days_open)
+            WHERE status='NEW' AND is_synthetic=0;
         CREATE INDEX IF NOT EXISTS idx_jobs_freshness ON jobs(freshness_tier, status, days_open ASC);
         CREATE INDEX IF NOT EXISTS idx_jobs_days_open ON jobs(days_open ASC, fit_score DESC);
         CREATE INDEX IF NOT EXISTS idx_jobs_company_freshness ON jobs(company_name, status, freshness_tier);
@@ -234,23 +287,39 @@ def init_db() -> None:
     conn.close()
 
 
+_events_lock = threading.Lock()
+_events: dict[Path, Counter] = {}
+
+
 def increment_event(event_name: str, delta: int = 1) -> None:
-    """Increment a cookieless aggregate counter in SQLite (zero PII)."""
-    conn = get_conn()
+    path = active_db_path()
+    with _events_lock:
+        _events.setdefault(path, Counter())[event_name] += delta
+    if _SESSION_DB_PATH.get():
+        flush_events()
+
+
+def flush_events() -> None:
+    path = active_db_path()
+    with _events_lock:
+        pending = _events.pop(path, None)
+    if not pending:
+        return
     try:
-        conn.execute(
-            """
-            INSERT INTO event_counters (event_name, count, updated_at)
-            VALUES (?, ?, ?)
-            ON CONFLICT(event_name) DO UPDATE SET
-                count = count + excluded.count,
-                updated_at = excluded.updated_at
-            """,
-            (event_name, delta, utc_now()),
-        )
-        conn.commit()
-    finally:
-        conn.close()
+        conn = get_conn()
+        try:
+            with conn:
+                conn.executemany(
+                    "INSERT INTO event_counters VALUES (?, ?, ?) ON CONFLICT(event_name) DO UPDATE SET"
+                    " count=count+excluded.count, updated_at=excluded.updated_at",
+                    [(key, count, utc_now()) for key, count in pending.items()],
+                )
+        finally:
+            conn.close()
+    except sqlite3.OperationalError:
+        logging.getLogger(__name__).warning("Counter flush delayed; will retry")
+        with _events_lock:
+            _events.setdefault(path, Counter()).update(pending)
 
 
 def get_event_counters() -> dict[str, int]:
@@ -272,6 +341,9 @@ def get_event_counters() -> dict[str, int]:
         pass
     finally:
         conn.close()
+    with _events_lock:
+        for key, count in _events.get(active_db_path(), {}).items():
+            defaults[key] = defaults.get(key, 0) + count
     return defaults
 
 
@@ -288,6 +360,7 @@ def get_stats() -> dict:
     res["total_jobs"] = cur.execute(f"SELECT COUNT(*) FROM jobs WHERE {visible}").fetchone()[0]
     res["new_jobs"] = cur.execute(f"SELECT COUNT(*) FROM jobs WHERE is_new_this_run = 1 AND {visible}").fetchone()[0]
     res["hot_jobs"] = cur.execute(f"SELECT COUNT(*) FROM jobs WHERE fit_score >= 70 AND status = 'NEW' AND {visible}").fetchone()[0]
-    res["applied_jobs"] = cur.execute(f"SELECT COUNT(*) FROM applications WHERE status = 'APPLIED' AND {visible}").fetchone()[0]
+    visible_applications = "1=1" if visible == "1=1" else f"NOT {synthetic_jobs_sql()}"
+    res["applied_jobs"] = cur.execute(f"SELECT COUNT(*) FROM applications WHERE status = 'APPLIED' AND {visible_applications}").fetchone()[0]
     conn.close()
     return res

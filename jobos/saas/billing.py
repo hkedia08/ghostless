@@ -66,7 +66,7 @@ def load() -> Config:
                 bad.append(names[1])
         if provider == "razorpay" and not re.fullmatch(r"rzp_(test|live)_[\w-]+", values[3]):
             bad.append(names[3])
-    env = os.getenv("PADDLE_ENV", "live")
+    env = os.getenv("PADDLE_ENV", "live").strip()
     if provider == "paddle":
         if env not in ("sandbox", "live"):
             bad.append("PADDLE_ENV")
@@ -79,26 +79,46 @@ def load() -> Config:
     return Config(True, provider, *values, sandbox=provider == "paddle" and env == "sandbox")
 
 
+def _effective_status(row: dict) -> str:
+    if (row["status"] in ACTIVE and not row["current_period_end"]) or (
+        row["current_period_end"] and row["current_period_end"] <= iso_now() and row["status"] not in TERMINAL
+    ):
+        return "expired"
+    return row["status"]
+
+
+def _can_replace(row: dict) -> bool:
+    return _effective_status(row) in TERMINAL or (
+        row["status"] in {"pending", "incomplete"} and (row["checkout_expires_at"] or "") <= iso_now()
+    )
+
+
+def monthly_prices() -> dict[str, str]:
+    amounts = {}
+    for currency, default in (("INR", "499"), ("USD", "6")):
+        value = os.getenv(f"BILLING_MONTHLY_{currency}", default)
+        amounts[currency] = value if re.fullmatch(r"[1-9][0-9]{0,5}(?:\.[0-9]{1,2})?", value) else default
+    return amounts
+
+
 def summary(config: Config, row: dict | None = None) -> dict:
     mismatched = row is not None and (row["provider"] != config.provider or row["price_id"] != config.price)
+    replaceable = not row or _can_replace(row)
     if mismatched:
         row = None
-    status = row["status"] if row else "free"
+    status = _effective_status(row) if row else "free"
     end = row["current_period_end"] if row else None
-    if status in ACTIVE and (not end or end <= iso_now()):
-        status = "expired"
     pro = status in ACTIVE
     return {
         "enabled": bool(config.provider), "provider": config.provider or None,
         "plan": "pro" if pro else "free", "status": status, "current_period_end": end,
         "cancel_at_period_end": bool(row and row["cancel_at_period_end"]),
         "limits": PRO_LIMITS if pro else FREE_LIMITS if config.requested else DEFAULT_LIMITS,
+        "monthly_prices": monthly_prices(),
         "can_manage": bool(row and row["subscription_id"] and row["customer_id"] and config.provider != "razorpay"),
-        "can_checkout": bool(config.provider) and not mismatched and (
-            not row or row["status"] in TERMINAL or row["checkout_expires_at"] is not None
-        ),
-        "can_cancel": bool(row and row["subscription_id"] and not row["checkout_expires_at"]
-                           and row["status"] not in TERMINAL and not row["cancel_at_period_end"]),
+        "can_checkout": bool(config.provider) and (replaceable or (not mismatched and status in {"pending", "incomplete"})),
+        "can_cancel": bool(row and row["subscription_id"] and status not in TERMINAL | {"pending", "incomplete"}
+                           and not row["cancel_at_period_end"]),
     }
 
 
@@ -149,7 +169,7 @@ def _link(value: Any) -> str:
     try:
         parts = urlsplit(value) if isinstance(value, str) else None
         if (parts and parts.scheme == "https" and parts.hostname and parts.username is None
-                and "\\" not in value and not any(c.isspace() for c in value)):
+                and "\\" not in value and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in value)):
             return value
     except ValueError:
         pass
@@ -188,25 +208,32 @@ def checkout(db: Database, account_id: str, origin: str) -> dict:
         if not tx.lock_account(account_id):
             raise BillingError(401, "Sign in again.")
         row = _row(tx, account_id)
-        if row and row["status"] not in TERMINAL:
-            if row["provider"] != cfg.provider or row["price_id"] != cfg.price or not row["checkout_expires_at"]:
+        if row and not _can_replace(row):
+            if row["provider"] != cfg.provider or row["price_id"] != cfg.price or row["status"] not in {"pending", "incomplete"}:
                 raise BillingError(409, "You already have a subscription. Manage it or contact support.")
-            if row["checkout_expires_at"] > iso_now() or (cfg.provider == "paddle" and row["checkout_url"]):
-                if row["checkout_url"]:
-                    return {"url": row["checkout_url"]}
-                raise BillingError(409, "Checkout is starting. Please retry shortly.")
+            if row["checkout_url"]:
+                return {"url": _link(row["checkout_url"])}
+            raise BillingError(409, "Checkout is starting. Please retry shortly.")
         # Reserve a single checkout under lock; never hold the transaction open over the network.
         tx.run("DELETE FROM subscriptions WHERE account_id = ?", (account_id,))
         tx.run(
             "INSERT INTO subscriptions (account_id, provider, price_id, checkout_ref, checkout_expires_at)"
             " VALUES (?, ?, ?, ?, ?)", (account_id, cfg.provider, cfg.price, ref, iso_now(timedelta(minutes=1))),
         )
-    url, sub_id = _start(cfg, ref, origin)
+    try:
+        url, sub_id = _start(cfg, ref, origin)
+    except BillingError:
+        with db.tx() as tx:
+            tx.lock_account(account_id)
+            tx.run("DELETE FROM subscriptions WHERE account_id=? AND checkout_ref=? AND status='pending'"
+                   " AND checkout_url IS NULL AND last_event_at IS NULL", (account_id, ref))
+        raise
+    ttl = timedelta(hours=24) if cfg.provider == "paddle" else CHECKOUT_TTL
     with db.tx() as tx:
         if not tx.lock_account(account_id) or not tx.run(
-            "UPDATE subscriptions SET checkout_url = ?, checkout_expires_at = ?, subscription_id = ?"
-            " WHERE account_id = ? AND checkout_ref = ? AND status = 'pending'",
-            (url, iso_now(CHECKOUT_TTL), sub_id, account_id, ref),
+            "UPDATE subscriptions SET checkout_url = ?, checkout_expires_at = ?, subscription_id = COALESCE(subscription_id, ?)"
+            " WHERE account_id = ? AND checkout_ref = ? AND status IN ('pending','incomplete')",
+            (url, iso_now(ttl), sub_id, account_id, ref),
         ):
             raise BillingError(409, "Billing status changed. Refresh to see your plan.")
     return {"url": url}
@@ -214,7 +241,7 @@ def checkout(db: Database, account_id: str, origin: str) -> dict:
 
 def manage(db: Database, account_id: str, origin: str, *, cancel: bool) -> dict:
     cfg = db.billing
-    with db.tx() as tx:
+    with db.read_tx() as tx:
         row = _row(tx, account_id)
     if not row or row["provider"] != cfg.provider or not row["subscription_id"]:
         raise BillingError(409, "No subscription to manage.")
@@ -229,7 +256,7 @@ def manage(db: Database, account_id: str, origin: str, *, cancel: bool) -> dict:
         urls = result.get("urls")
         general = urls.get("general") if isinstance(urls, dict) else None
         return {"url": _link(general.get("overview") if isinstance(general, dict) else None)}
-    if row["status"] in TERMINAL or row["checkout_expires_at"] or row["cancel_at_period_end"]:
+    if not summary(cfg, row)["can_cancel"]:
         raise BillingError(409, "There is no renewal to cancel.")
     if cfg.provider == "stripe":
         result = _post(cfg, f"/subscriptions/{sub}", {"cancel_at_period_end": "true"})
@@ -242,7 +269,7 @@ def manage(db: Database, account_id: str, origin: str, *, cancel: bool) -> dict:
     with db.tx() as tx:
         tx.lock_account(account_id)
         tx.run("UPDATE subscriptions SET cancel_at_period_end = 1 WHERE account_id = ? AND provider = ?"
-               " AND subscription_id = ? AND last_event_at = ?", (account_id, cfg.provider, sub, row["last_event_at"]))
+               " AND subscription_id = ? AND status NOT IN (?,?,?,?)", (account_id, cfg.provider, sub, *sorted(TERMINAL)))
     return {"ok": True}
 
 
@@ -302,7 +329,7 @@ def _parse(cfg: Config, obj: dict, razor_id: str) -> Event | None:
         entity = obj["data"]["object"]
         event_id, at = obj["id"], obj["created"]
         customer = entity["customer"]
-        ref = entity.get("metadata", {}).get("ghostless_ref")
+        ref = (entity.get("metadata") or {}).get("ghostless_ref")
         item = next((i for i in entity["items"]["data"] if i["price"]["id"] == cfg.price), None)
         if item is None:
             return None
@@ -333,6 +360,8 @@ def _parse(cfg: Config, obj: dict, razor_id: str) -> Event | None:
         if type(at) is not int or not -300 <= time.time() - at <= 86400:
             raise ValueError
         canceling = None
+    customer = None if customer == "" else customer
+    ref = None if ref == "" else ref
     status = entity["status"]
     if status == "cancelled":
         status = "canceled"
@@ -376,13 +405,16 @@ def webhook(db: Database, headers: Mapping[str, str], raw: bytes) -> dict:
             (cfg.provider, event.event_id, hashlib.sha256(raw).hexdigest(), iso_now()),
         ):
             return {"duplicate": True}
-        if row["status"] in TERMINAL or (row["last_event_at"] and event.at < row["last_event_at"]):
+        priority = {"pending": 0, "incomplete": 0, "authenticated": 1, "trialing": 2, "active": 3}
+        if (row["status"] in TERMINAL or (row["last_event_at"] and event.at < row["last_event_at"])
+                or (event.at == row["last_event_at"] and priority.get(event.status, 4) < priority.get(row["status"], 4))):
             return {"ignored": True}
         canceling = row["cancel_at_period_end"] if event.canceling is None else int(event.canceling)
         tx.run(
             "UPDATE subscriptions SET subscription_id = ?, customer_id = COALESCE(?, customer_id), status = ?,"
-            " current_period_end = ?, last_event_at = ?, cancel_at_period_end = ?, checkout_url = NULL,"
-            " checkout_expires_at = NULL WHERE account_id = ?",
-            (event.sub, event.customer, event.status, event.end, event.at, canceling, account_id),
+            " current_period_end = ?, last_event_at = ?, cancel_at_period_end = ?,"
+            " checkout_url = CASE WHEN ? IN ('pending','incomplete') THEN checkout_url END,"
+            " checkout_expires_at = CASE WHEN ? IN ('pending','incomplete') THEN checkout_expires_at END WHERE account_id = ?",
+            (event.sub, event.customer, event.status, event.end, event.at, canceling, event.status, event.status, account_id),
         )
     return {"ok": True}

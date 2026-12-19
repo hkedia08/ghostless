@@ -5,10 +5,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import os
 import re
+import secrets
 import smtplib
 import ssl
 from dataclasses import dataclass
@@ -19,6 +21,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from ..scout_ai import PlannerError, resolve_pinned
 from . import billing
 from .config import clean_url, is_loopback_host
 from .storage import Database, Tx, iso_now, now
@@ -56,10 +59,13 @@ def load() -> Config | None:
     bad = [] if valid_address(sender) else ["EMAIL_FROM"]
     if provider == "acs":
         try:
-            fields = dict(pair.split("=", 1) for pair in os.getenv("ACS_EMAIL_CONNECTION_STRING", "").split(";") if pair)
+            fields = {name.strip().lower(): value.strip() for name, value in (
+                pair.split("=", 1) for pair in os.getenv("ACS_EMAIL_CONNECTION_STRING", "").split(";") if pair.strip()
+            )}
             host = clean_url(fields["endpoint"], allow_path=False)
             key = fields["accesskey"]
-            if not host or not host.startswith("https://") or not base64.b64decode(key, validate=True):
+            if (not host or not re.fullmatch(r"https://[a-zA-Z0-9-]+\.communication\.azure\.com", host)
+                    or not base64.b64decode(key, validate=True)):
                 raise ValueError
             config = Config(provider, sender, host=host, key=key)
         except (KeyError, ValueError):
@@ -75,11 +81,16 @@ def load() -> Config | None:
         tls = os.getenv("SMTP_TLS", "1")
         user = os.getenv("SMTP_USERNAME", "")
         password = os.getenv("SMTP_PASSWORD", "")
-        if not re.fullmatch(r"[A-Za-z0-9.-]+", host):
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            address = None
+        if (not re.fullmatch(r"[A-Za-z0-9.-]+", host) or is_loopback_host(host.lower().rstrip("."))
+                or (address and (not address.is_global or address.is_multicast))):
             bad.append("SMTP_HOST")
         if not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
             bad.append("SMTP_PORT")
-        if tls not in ("0", "1") or (tls == "0" and not is_loopback_host(host)):
+        if tls != "1":
             bad.append("SMTP_TLS")
         for name, value in (("SMTP_USERNAME", user), ("SMTP_PASSWORD", password)):
             if not value.strip() or not value.isascii() or not value.isprintable():
@@ -104,11 +115,25 @@ def _b64(value: bytes) -> str:
     return base64.b64encode(value).decode("ascii")
 
 
-def _acs(client: httpx.Client, cfg: Config, to: str, subject: str, text: str) -> httpx.Response:
+def _public_ip(host: str, port: int) -> str:
+    if is_loopback_host(host.lower().rstrip(".")):
+        raise ValueError("Mail service must resolve to public addresses")
+    try:
+        return resolve_pinned(host, port)[0][1][0]
+    except PlannerError:
+        raise ValueError("Mail service address is unavailable or not public") from None
+
+
+def _unsubscribe(origin: str) -> dict:
+    return {"List-Unsubscribe": f"<{origin}/?workspace=profile>"} if origin else {}
+
+
+def _acs(client: httpx.Client, cfg: Config, to: str, subject: str, text: str, headers: dict) -> httpx.Response:
     body = json.dumps({
         "senderAddress": cfg.sender, "recipients": {"to": [{"address": to}]},
         "content": {"subject": subject, "plainText": text},
         "userEngagementTrackingDisabled": True,
+        "headers": headers,
     }, separators=(",", ":")).encode()
     path = "/emails:send?api-version=2023-03-31"
     host = urlsplit(cfg.host).netloc
@@ -120,17 +145,25 @@ def _acs(client: httpx.Client, cfg: Config, to: str, subject: str, text: str) ->
         "Content-Type": "application/json", "x-ms-date": date, "host": host, "x-ms-content-sha256": digest,
         "Authorization": f"HMAC-SHA256 SignedHeaders=x-ms-date;host;x-ms-content-sha256&Signature={signature}",
     }
-    return client.post(cfg.host + path, content=body, headers=headers)
+    address = _public_ip(host, 443)
+    target = httpx.URL(cfg.host + path).copy_with(host=address)
+    return client.post(target, content=body, headers=headers, extensions={"sni_hostname": host})
 
 
-def _smtp(cfg: Config, to: str, subject: str, text: str) -> None:
+def _smtp(cfg: Config, to: str, subject: str, text: str, headers: dict) -> None:
     message = EmailMessage()
     message["From"], message["To"], message["Subject"] = cfg.sender, to, subject
+    for key, value in headers.items():
+        message[key] = value
     message.set_content(text)
-    if cfg.tls and cfg.port == 465:
-        smtp = smtplib.SMTP_SSL(cfg.host, cfg.port, timeout=10, context=ssl.create_default_context())
+    address = _public_ip(cfg.host, cfg.port)
+    if cfg.port == 465:
+        smtp = smtplib.SMTP_SSL(timeout=4, context=ssl.create_default_context())
     else:
-        smtp = smtplib.SMTP(cfg.host, cfg.port, timeout=10)
+        smtp = smtplib.SMTP(timeout=4)
+    # connect() uses the vetted IP; smtplib uses _host for TLS server name validation.
+    smtp._host = cfg.host
+    smtp.connect(address, cfg.port)
     with smtp:
         if cfg.tls and cfg.port != 465:
             smtp.starttls(context=ssl.create_default_context())
@@ -138,32 +171,92 @@ def _smtp(cfg: Config, to: str, subject: str, text: str) -> None:
         smtp.send_message(message)
 
 
-def send(cfg: Config, to: str, subject: str, text: str) -> None:
+def send(cfg: Config, to: str, subject: str, text: str, *, origin: str = "") -> None:
     if not valid_address(to):
         raise ValueError("Invalid recipient")
+    headers = _unsubscribe(origin)
     if cfg.provider == "smtp":
-        _smtp(cfg, to, subject, text)
+        _smtp(cfg, to, subject, text, headers)
         return
-    with httpx.Client(timeout=10, trust_env=False, follow_redirects=False) as client:
+    with httpx.Client(timeout=4, trust_env=False, follow_redirects=False) as client:
         if cfg.provider == "acs":
-            response = _acs(client, cfg, to, subject, text)
+            response = _acs(client, cfg, to, subject, text, headers)
         elif cfg.provider == "resend":
             response = client.post(
                 "https://api.resend.com/emails", headers={"Authorization": f"Bearer {cfg.key}"},
-                json={"from": cfg.sender, "to": [to], "subject": subject, "text": text},
+                json={"from": cfg.sender, "to": [to], "subject": subject, "text": text,
+                      **({"headers": headers} if headers else {})},
             )
         else:
             raise ValueError("Unsupported provider")
         response.raise_for_status()
 
 
+def confirm_primary(db: Database, account_id: str, address: str) -> None:
+    """A verified OIDC claim can attest an existing, user-entered address, never import one."""
+    if valid_address(address):
+        with db.tx() as tx:
+            if tx.lock_account(account_id):
+                tx.run("UPDATE profiles SET notification_email_verified_at=?, verification_key=NULL"
+                       " WHERE account_id=? AND notification_email=? AND notification_email_verified_at IS NULL",
+                       (iso_now(), account_id, address))
+
+
+def _proof(key: str, account_id: str, address: str, stamp: str) -> str:
+    return hmac.new(key.encode(), f"{account_id}:{stamp}:{address}".encode(), "sha256").hexdigest()
+
+
+def request_verification(db: Database, account_id: str) -> tuple[int, str]:
+    with db.tx() as tx:
+        if not db.public_origin or not tx.lock_account(account_id) or not allowed(db, tx, account_id):
+            return 403, "Email is not available for this account."
+        row = tx.one("SELECT notification_email, notification_email_verified_at, verification_sent_at"
+                     " FROM profiles WHERE account_id=?", (account_id,))
+        if not row or not valid_address(row["notification_email"]) or row["notification_email_verified_at"]:
+            return 422, "Save an unverified address first."
+        if row["verification_sent_at"] and row["verification_sent_at"] > iso_now(-TEST_COOLDOWN):
+            return 429, "Wait five minutes before requesting another verification email."
+        key, stamp, address = secrets.token_hex(32), iso_now(), row["notification_email"]
+        tx.run("UPDATE profiles SET verification_key=?, verification_sent_at=? WHERE account_id=?",
+               (key, stamp, account_id))
+    token = _proof(key, account_id, address, stamp)
+    try:
+        send(db.email, address, "Confirm your Ghostless email",
+             "Confirm your address in your signed-in browser within 30 minutes:\n"
+             f"{db.public_origin}/?workspace=profile#verify={token}\n\n"
+             "This does not enable alerts. If you did not request verification, ignore this message.")
+    except (httpx.HTTPError, OSError, ValueError, smtplib.SMTPException) as exc:
+        logger.warning("Verification email failed (%s)", type(exc).__name__)
+        return 502, "Verification email unavailable. Try again in five minutes."
+    return 200, "Open the verification link in your signed-in browser within 30 minutes."
+
+
+def verify(db: Database, account_id: str, token: str) -> bool:
+    with db.tx() as tx:
+        if not tx.lock_account(account_id):
+            return False
+        row = tx.one("SELECT notification_email, verification_key, verification_sent_at FROM profiles"
+                     " WHERE account_id=?", (account_id,))
+        if not row or not row["verification_key"] or row["verification_sent_at"] < iso_now(-timedelta(minutes=30)):
+            return False
+        expected = _proof(row["verification_key"], account_id, row["notification_email"], row["verification_sent_at"])
+        if not token.isascii() or not hmac.compare_digest(token, expected):
+            return False
+        tx.run("UPDATE profiles SET notification_email_verified_at=?, verification_key=NULL, version=version+1"
+               " WHERE account_id=?", (iso_now(), account_id))
+        return True
+
+
 def send_test(db: Database, account_id: str) -> tuple[int, str]:
     with db.tx() as tx:
         if not tx.lock_account(account_id) or not allowed(db, tx, account_id):
             return 403, "Email is not available for this account."
-        row = tx.one("SELECT notification_email, email_test_at FROM profiles WHERE account_id = ?", (account_id,))
+        row = tx.one("SELECT notification_email, email_test_at, notification_email_verified_at"
+                     " FROM profiles WHERE account_id = ?", (account_id,))
         if not row or not valid_address(row["notification_email"]):
             return 422, "Save a valid notification address first."
+        if not row["notification_email_verified_at"]:
+            return 403, "Verify your notification email before testing."
         if row["email_test_at"] and row["email_test_at"] > iso_now(-TEST_COOLDOWN):
             return 429, "Wait five minutes between test emails."
         tx.run("UPDATE profiles SET email_test_at = ? WHERE account_id = ?", (iso_now(), account_id))
@@ -177,21 +270,30 @@ def send_test(db: Database, account_id: str) -> tuple[int, str]:
 
 
 def digest(db: Database, account_id: str, jobs: list[dict]) -> None:
-    if not db.email:
+    if not db.email or not db.public_origin or not jobs:
         return
     try:
         with db.tx() as tx:
+            if not tx.lock_account(account_id):
+                return
             row = tx.one("SELECT notification_email FROM profiles WHERE account_id = ?"
+                         " AND notification_email_verified_at IS NOT NULL"
                          " AND email_alerts_enabled = 1 AND inbox_enabled = 1", (account_id,))
             if not row or not allowed(db, tx, account_id) or not valid_address(row["notification_email"]):
                 return
+            tx.run("DELETE FROM digest_deliveries WHERE account_id=? AND sent_at<=?",
+                   (account_id, iso_now(-timedelta(days=1))))
+            if tx.one("SELECT COUNT(*) AS n FROM digest_deliveries WHERE account_id=?", (account_id,))["n"] >= 10:
+                return
+            tx.run("INSERT INTO digest_deliveries VALUES (?, ?)", (account_id, iso_now()))
         count = len(jobs)
         subject = f"Ghostless: {count} new Scout match{'es' if count != 1 else ''}"
-        lines = [" ".join(f"{job['title']} at {job['company_name']}".split())[:160] for job in jobs]
+        lines = [" ".join(f"{job['title']} at {job['company_name']}".split())[:160] for job in jobs[:25]]
         text = "\n".join([subject, "", *("- " + line for line in lines), "",
                           "Review these listings in your Ghostless inbox and confirm availability with the employer.",
-                          os.environ["SAAS_PUBLIC_ORIGIN"].rstrip("/") + "/?workspace=inbox",
-                          "", "To stop Scout digests, turn off email alerts in Workspace > Profile & data."])
-        send(db.email, row["notification_email"], subject, text)
+                          db.public_origin + "/?workspace=inbox",
+                          "", "To stop Scout digests, turn off email alerts in Workspace > Profile & data:",
+                          db.public_origin + "/?workspace=profile"])
+        send(db.email, row["notification_email"], subject, text, origin=db.public_origin)
     except Exception as exc:  # The inbox has committed. Never retry the insert or expose recipient/provider details.
         logger.warning("Scout email failed; inbox items preserved (%s)", type(exc).__name__)

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from .db import visible_jobs_sql
+from .ghost_xray import _safe_http_url
 
 SNAPSHOT_LIMIT = 1000
 PLAN_FIELDS = ("required", "preferred", "excluded")
@@ -27,7 +28,7 @@ SNAPSHOT_COLUMNS = """
     j.job_hash, j.company_name, j.tier, j.ats_type, j.title, j.location, j.region, j.url,
     j.posted_at, j.first_published_at, j.updated_at, j.first_seen_at, j.last_seen_at,
     j.fit_score, j.fit_label, j.apply_lane, j.status, j.is_new_this_run,
-    j.age_days, j.days_open, j.repost_count, j.freshness_tier, j.ghost_reason,
+    j.age_days, j.days_open, j.date_known, j.repost_count, j.freshness_tier, j.ghost_reason,
     j.work_mode, j.fit_reasons, j.salary_text, j.department, j.description_snippet,
     c.domain, c.comp_band, c.conns, c.recs, c.tracker_status,
     c.health_ok AS source_health_ok, c.last_checked_at AS source_last_checked_at
@@ -69,8 +70,8 @@ def xml_text(value: Any) -> str:
     return _XML_ILLEGAL.sub("", "" if value is None else str(value))
 
 
-def read_snapshot(conn: sqlite3.Connection) -> dict[str, Any]:
-    """Read up to 1,000 most recently indexed visible listings from one consistent read transaction."""
+def read_snapshot(conn: sqlite3.Connection, *, full: bool = False) -> dict[str, Any]:
+    """Read the full index for account checks; cap browser and RSS snapshots."""
     scope = f"FROM jobs j JOIN companies c ON c.name = j.company_name WHERE {visible_jobs_sql('j')} AND j.status = ?"
     with conn:
         # Pin the count, rows and source health to the same WAL read snapshot.
@@ -78,14 +79,15 @@ def read_snapshot(conn: sqlite3.Connection) -> dict[str, Any]:
         total = conn.execute(f"SELECT COUNT(*) {scope}", ["NEW"]).fetchone()[0]
         observed_at = datetime.now(UTC)
         rows = conn.execute(
-            f"SELECT {SNAPSHOT_COLUMNS} {scope} ORDER BY j.first_seen_at DESC, j.job_hash ASC LIMIT {SNAPSHOT_LIMIT}",
-            ["NEW"],
+            f"SELECT {SNAPSHOT_COLUMNS} {scope} ORDER BY j.first_seen_at DESC, j.job_hash ASC LIMIT ?",
+            ["NEW", -1 if full else SNAPSHOT_LIMIT],
         ).fetchall()
     items = []
     for row in rows:
         item = dict(row)
+        item["url"] = _safe_http_url(xml_text(item["url"]))
         first_seen = parse_timestamp(item["first_seen_at"], observed_at)
-        item["scout_source_verified"] = source_verified(item, observed_at)
+        item["scout_source_verified"] = bool(item["url"]) and source_verified(item, observed_at)
         item["scout_first_seen_at"] = first_seen.isoformat() if first_seen else None
         item["work_mode"] = None  # The legacy scanner value is inferred, not employer evidence.
         items.append(item)
@@ -208,13 +210,10 @@ def _match_job(job: dict[str, Any], required: list[str], preferred: list[str], e
 
 def freshness_allows(job: dict[str, Any], freshness: str) -> bool:
     tier = job.get("freshness_tier")
-    age = job.get("age_days")
-    age = 999 if age is None else age
-    days_open = job.get("days_open") or 0
     if freshness in ("no_ghost", "hide_ghosts"):
-        return tier != "GHOST" and (age < 30 or age >= 900 or days_open <= 45)
+        return tier != "GHOST"
     if freshness in ("fresh_72h", "fresh", "3d"):
-        return tier == "FRESH"
+        return tier == "FRESH" and job.get("date_known", 1) == 1
     if freshness == "active":
         return tier in ("FRESH", "ACTIVE")
     if freshness in ("all", ""):

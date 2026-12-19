@@ -33,6 +33,15 @@ from test_accounts import (
 provider, env, server = fixtures.provider, fixtures.env, fixtures.server
 empty_db, db = fixtures.empty_db, fixtures.db
 
+
+@pytest.fixture
+def commerce(env, db, monkeypatch):
+    monkeypatch.setenv("SAAS_DATABASE_URL", db._url)
+    with browser() as client:
+        assert RUNTIME.ready
+        yield client
+
+
 PRICES = {"stripe": "price_demo", "razorpay": "plan_demo", "paddle": "pri_demo"}
 KEYS = {"stripe": "sk_test_demo", "razorpay": "synthetic", "paddle": "pdl_sdbx_apikey_demo"}
 WEBHOOK = "whsec_synthetic"
@@ -130,7 +139,8 @@ def test_fail_closed_configuration_and_disabled_routes(server, provider, monkeyp
 
 
 @pytest.mark.parametrize("name", PRICES)
-def test_signed_subscription_checkout_management_and_replay(server, provider, name, monkeypatch):
+def test_signed_subscription_checkout_management_and_replay(commerce, provider, name, monkeypatch):
+    server = commerce
     database = RUNTIME.db
     database.billing = configure(monkeypatch, name)
     other = browser()
@@ -262,22 +272,32 @@ def test_webhook_and_checkout_are_serialized_per_account(db, monkeypatch):
         assert can_check(db, tx, account_id, last["id"])
         tx.run("UPDATE subscriptions SET status = 'past_due' WHERE account_id = ?", (account_id,))
         assert not can_check(db, tx, account_id, last["id"])
+    with pytest.raises(billing.BillingError, match="Cancel"):
+        data.delete_account(db, account_id)
+    with db.tx() as tx:
+        tx.run("UPDATE subscriptions SET status='canceled' WHERE account_id=?", (account_id,))
     data.delete_account(db, account_id)
     with db.tx() as tx:
         assert not tx.one("SELECT * FROM subscriptions")
 
 
 @pytest.mark.parametrize("code,body", [(502, {"error": "private provider message"}), (200, {"url": "javascript:x"})])
-def test_checkout_rejects_provider_errors_and_unsafe_links(server, provider, monkeypatch, code, body):
+def test_checkout_rejects_provider_errors_and_unsafe_links(commerce, provider, monkeypatch, code, body):
+    server = commerce
     RUNTIME.db.billing = configure(monkeypatch, "stripe")
     sign_in(server, provider, "customer")
     transport(monkeypatch, lambda _: httpx.Response(code, json=body))
     res = write(server, "POST", "/api/me/billing/checkout")
     assert res.status_code == 502 and "private" not in res.text and "javascript" not in res.text
     assert account(server)["billing"]["plan"] == "free"
+    with RUNTIME.db.read_tx() as tx:
+        assert tx.one("SELECT * FROM subscriptions") is None
+    monkeypatch.setattr(billing, "_start", lambda *args: (CHECKOUT, None))
+    assert write(server, "POST", "/api/me/billing/checkout").json() == {"url": CHECKOUT}
 
 
-def test_free_pro_limits_and_expiry_preserve_edits(server, provider, monkeypatch):
+def test_free_pro_limits_and_expiry_preserve_edits(commerce, provider, monkeypatch):
+    server = commerce
     database = RUNTIME.db
     database.billing = configure(monkeypatch, "stripe")
     sign_in(server, provider, "limits")
@@ -315,11 +335,135 @@ def test_free_pro_limits_and_expiry_preserve_edits(server, provider, monkeypatch
     assert write(server, "POST", f"/api/me/scouts/{saved[3]['id']}/check").status_code == 200
     assert write(server, "PUT", "/api/me/tracked/last-500", json={"base_version": 1, "note": "retained"}).status_code == 200
     assert account(server)["counts"]["tracked"] == 500
+    assert account(server)["billing"]["can_checkout"] and not account(server)["billing"]["can_cancel"]
+    assert write(server, "POST", "/api/me/billing/checkout").status_code == 200
+
+
+@pytest.mark.parametrize("name", ["stripe", "razorpay"])
+def test_billing_incomplete_same_second_cancel_race_and_delete_guard(commerce, provider, monkeypatch, name):
+    sign_in(commerce, provider, "pending")
+    database = RUNTIME.db
+    database.billing = configure(monkeypatch, name)
+    monkeypatch.setattr(billing, "_start", lambda *args: (CHECKOUT, None))
+    url = "/api/me/billing/checkout"
+    assert write(commerce, "POST", url).status_code == 200
+    with database.read_tx() as tx:
+        ref = tx.one("SELECT checkout_ref FROM subscriptions")["checkout_ref"]
+    stamp = int(time.time())
+
+    def notify(status, eid, at=stamp, sparse=False):
+        obj = json.loads(event(name, ref, at=at, event_id=eid, status=status))
+        if sparse:
+            if name == "stripe":
+                obj["data"]["object"]["metadata"] = None
+            else:
+                entity = obj["payload"]["subscription"]["entity"]
+                entity["customer_id"] = ""
+                entity["notes"] = {"ghostless_ref": ""}
+        raw = json.dumps(obj).encode()
+        return commerce.post(f"/api/billing/webhook/{name}", content=raw, headers=signed(name, raw, event_id=eid)).json()
+
+    assert notify("incomplete", "evt_first") == {"ok": True}
+    with database.read_tx() as tx:
+        assert tx.one("SELECT checkout_expires_at FROM subscriptions")["checkout_expires_at"]
+    assert write(commerce, "POST", url).json()["url"] == CHECKOUT
+    assert notify("active", "evt_paid") == {"ok": True}
+    assert notify("incomplete", "evt_late", sparse=True) == {"ignored": True}
+    assert account(commerce)["billing"]["plan"] == "pro"
+    assert write(commerce, "POST", "/api/me/delete", json={"confirm": "delete my ghostless data"}).status_code == 409
+
+    def cancel(*args):
+        assert notify("active", "evt_race", stamp + 1, sparse=True) == {"ok": True}
+        return {"id": "sub_demo"}
+
+    monkeypatch.setattr(billing, "_post", cancel)
+    assert write(commerce, "POST", "/api/me/billing/cancel").status_code == 200
+    assert account(commerce)["billing"]["cancel_at_period_end"] is True
+
+
+def test_paddle_checkout_ttl_and_rotation(commerce, provider, monkeypatch):
+    sign_in(commerce, provider, "rotation")
+    database = RUNTIME.db
+    configure(monkeypatch, "paddle")
+    monkeypatch.setenv("PADDLE_ENV", " sandbox ")
+    database.billing = billing.load()
+    assert database.billing.sandbox
+    starts = []
+    monkeypatch.setattr(billing, "_start", lambda *args: (CHECKOUT, starts.append(args[1])))
+    url = "/api/me/billing/checkout"
+    for _ in range(2):
+        assert write(commerce, "POST", url).status_code == 200
+    assert len(starts) == 1
+    with database.tx() as tx:
+        tx.run("UPDATE subscriptions SET checkout_expires_at='2000-01-01'")
+    assert write(commerce, "POST", url).status_code == 200 and len(starts) == 2
+    database.billing = configure(monkeypatch, "stripe")
+    assert write(commerce, "POST", url).status_code == 409
+    with database.tx() as tx:
+        tx.run("UPDATE subscriptions SET checkout_expires_at='2000-01-01'")
+    assert write(commerce, "POST", url).status_code == 200 and len(starts) == 3
+    with database.tx() as tx:
+        tx.run("UPDATE subscriptions SET status='canceled', price_id='price_old'")
+    assert write(commerce, "POST", url).status_code == 200 and len(starts) == 4
+    for control in ("\x00", "\x1f", "\x7f"):
+        with pytest.raises(billing.BillingError):
+            billing._link(CHECKOUT + control)
+
+
+def test_verified_address_reset_digest_window_and_coalescing(commerce, provider, monkeypatch):
+    sign_in(commerce, provider, "recipient")
+    database = RUNTIME.db
+    database.email = email.Config("resend", "from@example.test", key="re_fake")
+    with database.read_tx() as tx:
+        aid = tx.one("SELECT id FROM accounts")["id"]
+    sent = []
+    monkeypatch.setattr(email, "send", lambda *args, **kwargs: sent.append((args, kwargs)))
+    address = "one@example.test"
+    profile = data.update_profile(database, aid, 1, {"notification_email": address, "email_alerts_enabled": True,
+                                                     "inbox_enabled": True})
+    assert not profile["email_alerts_enabled"]
+    email.confirm_primary(database, aid, address)
+    data.update_profile(database, aid, profile["version"], {"email_alerts_enabled": True})
+    for term in ("alpha", "beta"):
+        assert write(commerce, "POST", "/api/me/scouts", json={"required": term}).status_code == 201
+    add_listing("a1", "Alpha Engineer")
+    add_listing("b1", "Beta Engineer")
+    run_checks()
+    assert len(sent) == 1 and all(name in sent[0][0][3] for name in ("Alpha Engineer", "Beta Engineer"))
+    job = [{"company_name": "A", "title": "One"}]
+    for _ in range(12):
+        email.digest(database, aid, job)
+    assert len(sent) == 10 and sent[0][1] == {"origin": ORIGIN}
+    with database.tx() as tx:
+        tx.run("UPDATE digest_deliveries SET sent_at='2000-01-01'")
+    email.digest(database, aid, job)
+    assert len(sent) == 11
+    updated = data.update_profile(database, aid, account(commerce)["profile"]["version"],
+                                  {"notification_email": "two@example.test", "email_alerts_enabled": True})
+    assert not updated["notification_email_verified_at"] and not updated["email_alerts_enabled"]
+    assert email.send_test(database, aid)[0] == 403
+    email.digest(database, aid, job)
+    assert len(sent) == 11
+
+
+def test_mail_destinations_reject_nonpublic_addresses(monkeypatch):
+    import socket
+    monkeypatch.setenv("EMAIL_PROVIDER", "acs")
+    monkeypatch.setenv("EMAIL_FROM", "ghostless@example.test")
+    for endpoint in ("https://localhost", "https://communication.azure.com.invalid", "https://169.254.169.254"):
+        monkeypatch.setenv("ACS_EMAIL_CONNECTION_STRING", f"Endpoint={endpoint};AccessKey=YWNz")
+        assert email.load() is None
+    for ip in ("127.0.0.1", "169.254.169.254", "192.168.1.1"):
+        monkeypatch.setattr(socket, "getaddrinfo", lambda *a, ip=ip, **kw: [(socket.AF_INET, 1, 6, "", (ip, 443))])
+        with pytest.raises(ValueError):
+            email._public_ip("demo.communication.azure.com", 443)
+        with pytest.raises(ValueError):
+            email._public_ip("smtp.example.test", 587)
 
 
 @pytest.mark.parametrize("name,settings", [
     ("resend", {"RESEND_API_KEY": "re_synthetic"}),
-    ("acs", {"ACS_EMAIL_CONNECTION_STRING": "endpoint=https://demo.communication.azure.com/;accesskey=YWNz"}),
+    ("acs", {"ACS_EMAIL_CONNECTION_STRING": " Endpoint = https://demo.communication.azure.com/ ; AccessKey = YWNz "}),
     ("smtp", {"SMTP_HOST": "mail.example.test", "SMTP_USERNAME": "user", "SMTP_PASSWORD": "synthetic"}),
 ])
 def test_transactional_mail_contract(monkeypatch, name, settings, caplog):
@@ -337,20 +481,28 @@ def test_transactional_mail_contract(monkeypatch, name, settings, caplog):
     transport(monkeypatch, lambda req: captured.append(req) or httpx.Response(202))
     smtp = MagicMock()
     monkeypatch.setattr(email.smtplib, "SMTP", smtp)
-    email.send(cfg, "recipient@example.test", "Scout test", "One new match")
+    monkeypatch.setattr(email, "resolve_pinned", lambda host, port: [(2, ("8.8.8.8", port))])
+    email.send(cfg, "recipient@example.test", "Scout test", "One new match", origin=ORIGIN)
+    unsubscribe = f"<{ORIGIN}/?workspace=profile>"
     if name == "smtp":
-        smtp.assert_called_once_with("mail.example.test", 587, timeout=10)
-        assert [call[0] for call in smtp.return_value.method_calls] == ["starttls", "login", "send_message"]
+        smtp.assert_called_once_with(timeout=4)
+        smtp.return_value.connect.assert_called_once_with("8.8.8.8", 587)
+        assert smtp.return_value._host == "mail.example.test"
+        assert [call[0] for call in smtp.return_value.method_calls] == ["connect", "starttls", "login", "send_message"]
         msg = smtp.return_value.send_message.call_args.args[0]
+        assert msg["List-Unsubscribe"] == unsubscribe
         assert msg["To"] == "recipient@example.test" and "One new match" in msg.get_content()
         monkeypatch.setenv("SMTP_TLS", "0")
         assert email.load() is None
     else:
         [req] = captured
         obj = json.loads(req.content)
+        assert obj["headers"] == {"List-Unsubscribe": unsubscribe}
         if name == "acs":
             path = "/emails:send?api-version=2023-03-31"
-            assert str(req.url) == "https://demo.communication.azure.com" + path
+            assert str(req.url) == "https://8.8.8.8" + path
+            assert req.headers["host"] == req.extensions["sni_hostname"] == "demo.communication.azure.com"
+            assert req.extensions["timeout"]["read"] == 4
             digest = base64.b64encode(hashlib.sha256(req.content).digest()).decode()
             assert req.headers["x-ms-content-sha256"] == digest
             string = f"POST\n{path}\n{req.headers['x-ms-date']};demo.communication.azure.com;{digest}"
@@ -366,7 +518,7 @@ def test_transactional_mail_contract(monkeypatch, name, settings, caplog):
             assert str(req.url) == "https://api.resend.com/emails"
             assert req.headers["authorization"] == "Bearer re_synthetic"
             assert obj == {"from": cfg.sender, "to": ["recipient@example.test"], "subject": "Scout test",
-                           "text": "One new match"}
+                           "text": "One new match", "headers": {"List-Unsubscribe": unsubscribe}}
     assert "synthetic" not in caplog.text and "private" not in caplog.text
 
 
@@ -381,16 +533,25 @@ def test_digest_consent_delivery_failures_rate_limit_and_privacy(server, provide
     def save(**kwargs):
         return write(server, "PUT", "/api/me/profile", json={"base_version": account(server)["profile"]["version"], **kwargs})
 
-    def send(cfg, to, subject, text):
+    def send(cfg, to, subject, text, **kwargs):
         with database.tx() as tx:  # A separate SQLite writer can run only after the inbox commits.
             if "Scout match" in subject:
                 assert tx.one("SELECT COUNT(*) AS n FROM inbox_items")["n"] > 0
+                assert kwargs["origin"] == ORIGIN
         sent.append((to, subject, text))
 
     monkeypatch.setattr(email, "send", send)
     assert save(email_alerts_enabled=True).status_code == 422
     assert save(notification_email="x@test.example\nBcc: y@test.example").status_code == 422
     assert save(notification_email="x@test.example", inbox_enabled=True).status_code == 200
+    assert write(server, "POST", "/api/me/email/test").status_code == 403
+    assert save(email_alerts_enabled=True).status_code == 422
+    assert write(server, "POST", "/api/me/email/request-verification").status_code == 200
+    assert write(server, "POST", "/api/me/email/request-verification").status_code == 429
+    proof = sent.pop()[2].split("#verify=")[1].splitlines()[0]
+    assert write(server, "POST", "/api/me/email/verify", json={"token": "wrong"}).status_code == 400
+    assert write(server, "POST", "/api/me/email/verify", json={"token": proof}).status_code == 200
+    assert write(server, "POST", "/api/me/email/verify", json={"token": proof}).status_code == 400
     assert write(server, "POST", "/api/me/email/test").status_code == 200
     assert write(server, "POST", "/api/me/email/test").status_code == 429
     assert len(sent) == 1 and sent.pop()[0] == "x@test.example"
@@ -425,7 +586,7 @@ def test_digest_consent_delivery_failures_rate_limit_and_privacy(server, provide
     assert len(sent) == 1
     database.billing = billing.Config()
 
-    def fail(*args):
+    def fail(*args, **kwargs):
         raise OSError("sensitive details: x@test.example")
 
     monkeypatch.setattr(email, "send", fail)
@@ -436,6 +597,9 @@ def test_digest_consent_delivery_failures_rate_limit_and_privacy(server, provide
     assert "Engineer Offline" in server.get("/api/me/inbox").text
     assert save(notification_email="").json()["profile"]["email_alerts_enabled"] is False
     assert save(notification_email=to).status_code == 200
+    assert write(server, "POST", "/api/me/delete", json={"confirm": "delete my ghostless data"}).status_code == 409
+    with database.tx() as tx:
+        tx.run("UPDATE subscriptions SET cancel_at_period_end=1")
     assert write(server, "POST", "/api/me/delete", json={"confirm": "delete my ghostless data"}).status_code == 200
     with database.tx() as tx:
         assert not tx.one("SELECT * FROM profiles")

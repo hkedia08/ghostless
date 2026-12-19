@@ -156,6 +156,32 @@ MIGRATIONS: list[list[str]] = [
             UNIQUE (provider, payload_hash)
         )""",
     ],
+    [
+        "ALTER TABLE profiles ADD COLUMN notification_email_verified_at TEXT",
+        "ALTER TABLE profiles ADD COLUMN verification_key TEXT",
+        "ALTER TABLE profiles ADD COLUMN verification_sent_at TEXT",
+        "UPDATE profiles SET email_alerts_enabled=0 WHERE email_alerts_enabled=1",
+        "ALTER TABLE login_states ADD COLUMN next_path TEXT",
+        "ALTER TABLE scouts ADD COLUMN pending_matches INTEGER NOT NULL DEFAULT 0",
+        """CREATE TABLE digest_deliveries (
+            account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, sent_at TEXT NOT NULL
+        )""",
+        "CREATE INDEX digest_window_idx ON digest_deliveries(account_id, sent_at)",
+        "CREATE INDEX inbox_scout_idx ON inbox_items(scout_id)",
+        "CREATE INDEX inbox_account_created_id_idx ON inbox_items(account_id, created_at DESC, id)",
+        "CREATE INDEX inbox_account_unread_idx ON inbox_items(account_id) WHERE read_at IS NULL",
+        "CREATE INDEX sessions_expires_idx ON sessions(expires_at)",
+        "CREATE INDEX sessions_last_seen_idx ON sessions(last_seen_at)",
+        "CREATE INDEX login_states_expires_idx ON login_states(expires_at)",
+        "CREATE INDEX scouts_account_rank_idx ON scouts(account_id, created_at, id) WHERE enabled=1",
+        "CREATE INDEX scouts_due_nulls_first_idx ON scouts(last_checked_at ASC NULLS FIRST) WHERE enabled=1",
+        "CREATE INDEX profiles_inbox_enabled_idx ON profiles(account_id) WHERE inbox_enabled=1",
+        "CREATE INDEX tracked_roles_account_updated_idx ON tracked_roles(account_id, updated_at DESC)",
+        "CREATE INDEX feedback_account_created_idx ON feedback(account_id, created_at DESC)",
+        "CREATE INDEX feedback_created_idx ON feedback(created_at DESC)",
+        "CREATE INDEX activity_days_day_account_idx ON activity_days(day, account_id)",
+        "CREATE INDEX billing_events_received_idx ON billing_events(received_at)",
+    ],
 ]
 
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -179,7 +205,7 @@ class Tx:
         self._postgres = postgres
 
     def _sql(self, sql: str) -> str:
-        return sql.replace("?", "%s") if self._postgres else sql
+        return sql.replace("%", "%%").replace("?", "%s") if self._postgres else sql
 
     def lock_account(self, account_id: str) -> bool:
         """Serialize this transaction with every other write for the same account.
@@ -210,52 +236,66 @@ class Tx:
 
 
 class Database:
-    def __init__(self, url: str):
+    def __init__(self, url: str, *, public_origin: str = ""):
         from . import billing, email
 
         self.billing = billing.load()
         self.email = email.load()
+        self.public_origin = public_origin
         lowered = url.lower()
         self.postgres = lowered.startswith(("postgresql://", "postgres://"))
         self._url = url
         self._path: Path | None = None
-        if not self.postgres:
+        self.pool = None
+        if self.postgres:
+            from psycopg.rows import dict_row
+            from psycopg_pool import ConnectionPool
+
+            self.pool = ConnectionPool(
+                url, min_size=2, max_size=12, timeout=10, max_lifetime=1800, max_idle=300,
+                check=ConnectionPool.check_connection, open=True,
+                kwargs={"row_factory": dict_row, "connect_timeout": 10,
+                        "options": "-c statement_timeout=10000 -c lock_timeout=3000 -c idle_in_transaction_session_timeout=15000"},
+            )
+        else:
             self._path = Path(url[len("sqlite:///"):])
+            self._path.parent.mkdir(parents=True, exist_ok=True)
 
     @property
     def kind(self) -> str:
         return "postgres" if self.postgres else "sqlite"
 
-    def _connect(self):
-        if self.postgres:
-            import psycopg
-            from psycopg.rows import dict_row
+    def close(self) -> None:
+        if self.pool:
+            self.pool.close()
 
-            return psycopg.connect(self._url, row_factory=dict_row, connect_timeout=10)
+    def _connect(self):
         assert self._path is not None
-        self._path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(self._path), timeout=15.0, isolation_level=None, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA busy_timeout=15000")
         return conn
 
+    def read_tx(self):
+        return self.tx(read_only=True)
+
     @contextmanager
-    def tx(self) -> Iterator[Tx]:
+    def tx(self, *, read_only: bool = False) -> Iterator[Tx]:
         """One short read/write transaction; commits on success, rolls back on any error."""
+        if self.pool:
+            with self.pool.connection() as conn, conn.transaction():
+                if read_only:
+                    conn.execute("SET TRANSACTION READ ONLY")
+                yield Tx(conn, True)
+            return
         conn = self._connect()
         try:
-            if self.postgres:
-                with conn.transaction():
-                    yield Tx(conn, True)
-            else:
-                conn.execute("BEGIN IMMEDIATE")
-                try:
-                    yield Tx(conn, False)
-                except BaseException:
-                    conn.execute("ROLLBACK")
-                    raise
-                conn.execute("COMMIT")
+            if read_only:
+                conn.execute("PRAGMA query_only=ON")
+            conn.execute("BEGIN" if read_only else "BEGIN IMMEDIATE")
+            with conn:
+                yield Tx(conn, False)
         finally:
             conn.close()
 
@@ -277,6 +317,9 @@ class Database:
                 raise RuntimeError("Account database schema is newer than this Ghostless build")
             for version in range(current + 1, SCHEMA_VERSION + 1):
                 for statement in MIGRATIONS[version - 1]:
+                    if not self.postgres:
+                        # SQLite ascending indexes already store NULL first.
+                        statement = statement.replace(" ASC NULLS FIRST", " ASC")
                     tx.run(statement)
                 tx.run("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)", (version, iso_now()))
         return SCHEMA_VERSION

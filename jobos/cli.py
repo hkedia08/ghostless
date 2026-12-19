@@ -22,13 +22,15 @@ def _accounts_report(days: int, feedback: int) -> None:
         from .saas import data
         from .saas.storage import Database
 
-        db = Database(url)
-        db.migrate()
+        from contextlib import closing
+
+        with closing(Database(url)) as db:
+            db.migrate()
+            report = data.metrics_report(db, days)
+            report["recent_feedback"] = data.list_feedback(db, feedback) if feedback else []
     except ImportError as exc:
         print("ERROR: account dependencies are missing (pip install 'ghostless[saas]').", file=sys.stderr)
         raise SystemExit(1) from exc
-    report = data.metrics_report(db, days)
-    report["recent_feedback"] = data.list_feedback(db, feedback) if feedback else []
     print(json.dumps(report, indent=2, default=str))
 
 

@@ -670,7 +670,7 @@ def test_ghost_xray_tiers_hidden_repost_and_repost_increment() -> None:
     assert hidden_repost["freshness_tier"] == "GHOST"
     assert hidden_repost["is_hidden_repost"] is True
     assert hidden_repost["repost_count"] == 1
-    assert "Hidden repost" in hidden_repost["ghost_reason"]
+    assert "Updated +27d after publish" in hidden_repost["ghost_reason"]
 
 
 def test_ats_ssrf_allowlist_and_public_catalog() -> None:

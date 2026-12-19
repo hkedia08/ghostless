@@ -7,7 +7,7 @@ import json
 import logging
 import statistics
 import time
-from datetime import datetime, UTC
+from datetime import datetime, UTC, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +17,7 @@ from .bootstrap import norm_name
 from .db import ROOT_DIR, get_conn, init_db, utc_now, visible_jobs_sql
 from .ghost_xray import (
     ALLOWED_ATS_HOSTS,
+    _safe_http_url,
     compute_company_grade,
     compute_ghost_xray,
     validate_ats_url,
@@ -72,21 +73,26 @@ def load_public_catalog(catalog_path: Path | None = None) -> list[dict[str, Any]
 
 def ensure_catalog_companies(boards: list[dict[str, Any]]) -> int:
     """Upsert catalog companies into SQLite so directory & stats are populated immediately."""
+    from .seo import canonical_slug
+
     init_db()
     conn = get_conn()
     now = utc_now()
     try:
         for b in boards:
             name = str(b["name"]).strip()
+            slug = canonical_slug(name)
+            raw_slug = str(b.get("slug") or "")
             ats_type = str(b["ats_type"]).strip().lower()
             cfg = [{"type": ats_type, "slug": b.get("slug", ""), "url": b["url"], "region": "Global"}]
             conn.execute(
                 """
                 INSERT INTO companies (
                     name, norm_name, tier, domain, comp_band, market, career_url,
-                    ats_type, ats_configs_json, regions, tracker_status, health_ok, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Not Applied', 1, ?)
+                    ats_type, ats_configs_json, regions, tracker_status, health_ok, updated_at, slug, ats_slug
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Not Applied', 1, ?, ?, ?)
                 ON CONFLICT(name) DO UPDATE SET
+                    slug=excluded.slug, ats_slug=excluded.ats_slug,
                     tier=excluded.tier,
                     domain=excluded.domain,
                     comp_band=excluded.comp_band,
@@ -104,13 +110,19 @@ def ensure_catalog_companies(boards: list[dict[str, Any]]) -> int:
                     b.get("domain", "Technology"),
                     b.get("comp_band", ""),
                     b.get("market", "Global"),
-                    b.get("career_url", ""),
+                    _safe_http_url(b.get("career_url")),
                     ats_type,
                     json.dumps(cfg),
                     b.get("regions", "Global"),
                     now,
+                    slug,
+                    raw_slug,
                 ),
             )
+            if raw_slug and raw_slug != slug:
+                conn.execute("INSERT INTO company_slug_aliases VALUES (?, ?, ?) ON CONFLICT(alias)"
+                             " DO UPDATE SET company_slug=excluded.company_slug, source=excluded.source",
+                             (raw_slug, slug, ats_type))
         conn.commit()
     finally:
         conn.close()
@@ -188,14 +200,19 @@ def _persist_batch_results(
 
             ok_boards += 1
             comp_matched = 0
+            previous = {r["job_hash"]: r for r in cur.execute(
+                "SELECT job_hash, first_seen_at, first_published_at, updated_at, repost_count"
+                " FROM jobs WHERE company_name = ?", (cname,))}
+            processed = set()
+            cur.execute("UPDATE jobs SET is_new_this_run=0 WHERE company_name=? AND is_new_this_run=1", (cname,))
             for j in raw_jobs:
                 title = str(j.get("title") or "").strip()
-                url = str(j.get("url") or "").strip()
+                url = _safe_http_url(j.get("url"))
                 if not title or not url:
                     continue
                 loc = str(j.get("location") or "").strip()
                 posted = str(j.get("posted_at") or "").strip()
-                first_pub = str(j.get("first_published_at") or posted).strip()
+                first_pub = str(j.get("first_published_at", posted) or "").strip()
                 upd_at = str(j.get("updated_at") or first_pub).strip()
                 sal = str(j.get("salary_text") or "").strip()
                 dept = str(j.get("department") or "").strip()
@@ -203,10 +220,10 @@ def _persist_batch_results(
 
                 age_fallback = parse_age_days(posted)
                 jhash = make_job_hash(cname, title, url)
-                existing = cur.execute(
-                    "SELECT first_seen_at, first_published_at, updated_at, repost_count FROM jobs WHERE job_hash = ?",
-                    (jhash,),
-                ).fetchone()
+                if jhash in processed:
+                    continue
+                processed.add(jhash)
+                existing = previous.get(jhash)
 
                 if existing is None:
                     xray = compute_ghost_xray(first_pub, upd_at, now, age_days_fallback=age_fallback, now=ref_now)
@@ -246,9 +263,9 @@ def _persist_batch_results(
                             job_hash, company_name, tier, ats_type, title, location, region, url,
                             posted_at, first_published_at, updated_at, first_seen_at, last_seen_at,
                             fit_score, fit_label, apply_lane, status, is_new_this_run,
-                            age_days, days_open, repost_count, freshness_tier, ghost_reason,
+                            age_days, days_open, date_known, repost_count, freshness_tier, ghost_reason,
                             work_mode, fit_reasons, salary_text, department, description_snippet
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             jhash,
@@ -269,6 +286,7 @@ def _persist_batch_results(
                             lane,
                             xray["days_open"],
                             xray["days_open"],
+                            xray["date_known"],
                             xray["repost_count"],
                             xray["freshness_tier"],
                             xray["ghost_reason"],
@@ -284,7 +302,7 @@ def _persist_batch_results(
                         """
                         UPDATE jobs
                         SET last_seen_at=?, location=?, region=?, posted_at=?,
-                            first_published_at=?, updated_at=?, age_days=?, days_open=?,
+                            first_published_at=?, updated_at=?, age_days=?, days_open=?, date_known=?,
                             repost_count=?, freshness_tier=?, ghost_reason=?,
                             fit_score=?, fit_label=?, apply_lane=?, work_mode=?,
                             fit_reasons=?, salary_text=?, department=?, description_snippet=?,
@@ -300,6 +318,7 @@ def _persist_batch_results(
                             xray["updated_at"],
                             xray["days_open"],
                             xray["days_open"],
+                            xray["date_known"],
                             xray["repost_count"],
                             xray["freshness_tier"],
                             xray["ghost_reason"],
@@ -342,7 +361,8 @@ async def refresh_live_index(
     if max_boards is not None:
         boards = boards[: max(0, max_boards)]
 
-    ensure_catalog_companies(boards)
+    await asyncio.to_thread(ensure_catalog_companies, boards)
+    await asyncio.to_thread(_prune_closed)
     t0 = time.time()
     started = utc_now()
     bounded = max(1, min(12, int(concurrency)))
@@ -383,7 +403,7 @@ async def refresh_live_index(
         for idx in range(0, len(boards), batch_size):
             batch = boards[idx : idx + batch_size]
             batch_res = await asyncio.gather(*(_fetch_single_board(client, sem, b) for b in batch))
-            ok_b, err_b, upserted, new_j = _persist_batch_results(batch_res)
+            ok_b, err_b, upserted, new_j = await asyncio.to_thread(_persist_batch_results, batch_res)
             total_ok += ok_b
             total_err += err_b
             total_jobs += upserted
@@ -392,6 +412,10 @@ async def refresh_live_index(
             LIVE_INDEX_STATE["boards_ok"] = total_ok
             LIVE_INDEX_STATE["boards_err"] = total_err
             LIVE_INDEX_STATE["live_jobs_indexed"] = total_jobs
+        from .seo import rebuild_seo_snapshot
+
+        await asyncio.to_thread(_finish_crawl, started, t0, len(boards), total_ok, total_err, total_new)
+        await asyncio.to_thread(rebuild_seo_snapshot)
     except Exception as exc:
         LIVE_INDEX_STATE["last_error"] = str(exc)
         raise
@@ -404,6 +428,28 @@ async def refresh_live_index(
         LIVE_INDEX_STATE["last_finished_at"] = finished
         LIVE_INDEX_STATE["last_duration_sec"] = duration
 
+    return {
+        "boards_total": len(boards),
+        "boards_ok": total_ok,
+        "boards_err": total_err,
+        "jobs_indexed": total_jobs,
+        "new_jobs": total_new,
+        "duration_sec": duration,
+        "finished_at": finished,
+    }
+
+
+def _prune_closed():
+    conn = get_conn()
+    try:
+        cutoff = (datetime.now(UTC) - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        conn.execute("DELETE FROM jobs WHERE status='CLOSED' AND last_seen_at < ?", (cutoff,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _finish_crawl(started, t0, count, total_ok, total_err, total_new):
     conn = get_conn()
     try:
         active_total = conn.execute(f"SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND {visible_jobs_sql()}").fetchone()[0]
@@ -415,22 +461,11 @@ async def refresh_live_index(
                 companies_scanned, feeds_ok, feeds_err, total_jobs, new_jobs, hot_jobs
             ) VALUES ('live_index', ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (started, finished, duration, len(boards), total_ok, total_err, active_total, total_new, hot_total),
+            (started, utc_now(), round(time.time() - t0, 2), count, total_ok, total_err, active_total, total_new, hot_total),
         )
         conn.commit()
     finally:
         conn.close()
-
-    return {
-        "boards_total": len(boards),
-        "boards_ok": total_ok,
-        "boards_err": total_err,
-        "jobs_indexed": total_jobs,
-        "new_jobs": total_new,
-        "duration_sec": duration,
-        "finished_at": finished,
-    }
-
 
 async def live_index_background_loop(interval_hours: float = DEFAULT_REFRESH_INTERVAL_HOURS) -> None:
     """Non-blocking background ATS refresh loop (starts on boot, refreshes every 6h)."""
@@ -449,42 +484,18 @@ async def live_index_background_loop(interval_hours: float = DEFAULT_REFRESH_INT
         return
 
 
-def query_ghost_index(
-    *,
-    q: str = "",
-    sort: str = "ghost_pct",
-    min_jobs: int = 1,
-    limit: int = 100,
-) -> dict[str, Any]:
-    """Compute the public Ghost Index company leaderboard directly from SQLite."""
-    conn = get_conn()
-    try:
-        params: list[Any] = []
-        where = ["j.status = 'NEW'", visible_jobs_sql("j")]
-        if q.strip():
-            like = f"%{q.strip().lower()}%"
-            where.append("(LOWER(j.company_name) LIKE ? OR LOWER(c.domain) LIKE ?)")
-            params.extend([like, like])
-
-        rows = conn.execute(
-            f"""
-            SELECT j.company_name, j.days_open, j.age_days, j.freshness_tier, j.repost_count,
+def company_summaries(conn, *, public: bool = False) -> list[dict[str, Any]]:
+    visible = "j.is_synthetic=0" if public else visible_jobs_sql("j")
+    rows = conn.execute(
+        f"""SELECT j.company_name, j.days_open, j.date_known, j.freshness_tier, j.repost_count,
                    c.tier, c.ats_type, c.domain, c.career_url, c.comp_band
-            FROM jobs j
-            JOIN companies c ON c.name = j.company_name
-            WHERE {" AND ".join(where)}
-            """,
-            params,
-        ).fetchall()
-    finally:
-        conn.close()
-
+            FROM jobs j JOIN companies c ON c.name = j.company_name
+            WHERE j.status='NEW' AND {visible}"""
+    )
     grouped: dict[str, dict[str, Any]] = {}
     for r in rows:
         cname = r["company_name"]
-        days = int(r["days_open"] if r["days_open"] is not None else (r["age_days"] or 0))
-        if days >= 900:
-            days = 0
+        days = r["days_open"] if r["date_known"] else None
         tier_val = str(r["freshness_tier"] or "ACTIVE").upper()
         reposts = int(r["repost_count"] or 0)
 
@@ -495,9 +506,12 @@ def query_ghost_index(
                 "tier": r["tier"] or "",
                 "ats_type": r["ats_type"] or "",
                 "domain": r["domain"] or "",
-                "career_url": r["career_url"] or "",
+                "career_url": _safe_http_url(r["career_url"]),
                 "comp_band": r["comp_band"] or "",
                 "days_list": [],
+                "total_open": 0,
+                "active_count": 0,
+                "aging_count": 0,
                 "fresh_7d": 0,
                 "fresh_72h": 0,
                 "ghost_count": 0,
@@ -505,10 +519,15 @@ def query_ghost_index(
             }
             grouped[cname] = entry
 
+        entry["total_open"] += 1
+        if days is None:
+            continue
         entry["days_list"].append(days)
+        entry["active_count"] += int(tier_val == "ACTIVE")
+        entry["aging_count"] += int(tier_val == "AGING")
         if tier_val == "GHOST":
             entry["ghost_count"] += 1
-        elif days <= 7:
+        elif tier_val in ("FRESH", "ACTIVE") and days <= 7:
             entry["fresh_7d"] += 1
             if days <= 3:
                 entry["fresh_72h"] += 1
@@ -516,23 +535,13 @@ def query_ghost_index(
             entry["reposted_jobs"] += 1
 
     leaderboard: list[dict[str, Any]] = []
-    total_open_all = 0
-    total_fresh_all = 0
-    total_ghost_all = 0
-
     for entry in grouped.values():
-        total_open = len(entry["days_list"])
-        if total_open < max(1, int(min_jobs)):
-            continue
+        total_open = entry["total_open"]
         fresh_pct = round((entry["fresh_7d"] / total_open) * 100.0, 1)
         fresh_72h_pct = round((entry["fresh_72h"] / total_open) * 100.0, 1)
         ghost_pct = round((entry["ghost_count"] / total_open) * 100.0, 1)
-        median_days = round(float(statistics.median(entry["days_list"])), 1)
+        median_days = round(float(statistics.median(entry["days_list"])), 1) if entry["days_list"] else None
         grade = compute_company_grade(fresh_pct, ghost_pct, median_days)
-
-        total_open_all += total_open
-        total_fresh_all += entry["fresh_7d"]
-        total_ghost_all += entry["ghost_count"]
 
         leaderboard.append(
             {
@@ -543,6 +552,8 @@ def query_ghost_index(
                 "career_url": entry["career_url"],
                 "comp_band": entry["comp_band"],
                 "total_open": total_open,
+                "active_count": entry["active_count"],
+                "aging_count": entry["aging_count"],
                 "fresh_count": entry["fresh_7d"],
                 "fresh_72h_count": entry["fresh_72h"],
                 "fresh_pct": fresh_pct,
@@ -555,12 +566,32 @@ def query_ghost_index(
             }
         )
 
+    return leaderboard
+
+
+def query_ghost_index(
+    *, q: str = "", sort: str = "ghost_pct", min_jobs: int = 1, limit: int = 100,
+) -> dict[str, Any]:
+    conn = get_conn()
+    try:
+        if visible_jobs_sql() == "1=1" or conn.execute("SELECT dirty FROM index_cache WHERE id=1").fetchone()[0]:
+            summaries = company_summaries(conn)
+        else:
+            summaries = [json.loads(r[0]) for r in conn.execute("SELECT summary FROM company_ghost_stats")]
+    finally:
+        conn.close()
+    term = q.strip().lower()
+    leaderboard = [r for r in summaries if r["total_open"] >= max(1, min_jobs)
+                   and (term in r["company_name"].lower() or term in r["domain"].lower())]
+    total_open_all = sum(r["total_open"] for r in leaderboard)
+    total_fresh_all = sum(r["fresh_count"] for r in leaderboard)
+    total_ghost_all = sum(r["ghost_count"] for r in leaderboard)
     sort_key = {
         "ghost_pct": lambda x: (-x["ghost_pct"], -x["ghost_count"], -x["total_open"], x["company_name"]),
-        "fresh_pct": lambda x: (-x["fresh_pct"], -x["fresh_count"], x["median_days_open"], x["company_name"]),
+        "fresh_pct": lambda x: (-x["fresh_pct"], -x["fresh_count"], x["median_days_open"] is None, x["median_days_open"], x["company_name"]),
         "total_open": lambda x: (-x["total_open"], x["ghost_pct"], x["company_name"]),
-        "median_days_open": lambda x: (-x["median_days_open"], -x["ghost_pct"], x["company_name"]),
-        "cleanest": lambda x: (x["ghost_pct"], -x["fresh_pct"], x["median_days_open"], -x["total_open"]),
+        "median_days_open": lambda x: (x["median_days_open"] is None, -(x["median_days_open"] or 0), -x["ghost_pct"], x["company_name"]),
+        "cleanest": lambda x: (x["ghost_pct"], -x["fresh_pct"], x["median_days_open"] is None, x["median_days_open"], -x["total_open"]),
     }.get(sort, lambda x: (-x["ghost_pct"], -x["total_open"], x["company_name"]))
 
     leaderboard.sort(key=sort_key)

@@ -15,6 +15,7 @@ from datetime import timedelta
 from typing import Any
 
 from .. import scout
+from ..ghost_xray import _safe_http_url
 from . import billing, email
 from .config import PRODUCT
 from .storage import Database, Tx, iso, iso_now, now
@@ -78,15 +79,16 @@ def _clean_text(value: Any, limit: int, *, field: str, allow_newlines: bool = Fa
 # ---------------------------------------------------------------- sign-in state and sessions
 
 
-def save_login_state(db: Database, state: str, nonce: str, code_verifier: str) -> None:
+def save_login_state(db: Database, state: str, nonce: str, code_verifier: str, next_path: str | None = None) -> None:
     with db.tx() as tx:
         tx.run("DELETE FROM login_states WHERE expires_at < ?", (iso_now(),))
         pending = tx.one("SELECT COUNT(*) AS n FROM login_states")
         if pending and int(pending["n"]) >= MAX_PENDING_LOGINS:
             raise Limited("too many pending sign-ins")
         tx.run(
-            "INSERT INTO login_states (state_hash, nonce, code_verifier, created_at, expires_at) VALUES (?, ?, ?, ?, ?)",
-            (token_hash(state), nonce, code_verifier, iso_now(), iso_now(LOGIN_STATE_TTL)),
+            "INSERT INTO login_states (state_hash, nonce, code_verifier, created_at, expires_at, next_path)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (token_hash(state), nonce, code_verifier, iso_now(), iso_now(LOGIN_STATE_TTL), next_path),
         )
 
 
@@ -94,12 +96,12 @@ def consume_login_state(db: Database, state: str) -> dict[str, str] | None:
     """Atomically remove a state so it can be used exactly once; expired states never validate."""
     with db.tx() as tx:
         row = tx.one(
-            "DELETE FROM login_states WHERE state_hash = ? RETURNING nonce, code_verifier, expires_at",
+            "DELETE FROM login_states WHERE state_hash = ? RETURNING nonce, code_verifier, expires_at, next_path",
             (token_hash(state),),
         )
     if not row or row["expires_at"] < iso_now():
         return None
-    return {"nonce": row["nonce"], "code_verifier": row["code_verifier"]}
+    return {key: row[key] for key in ("nonce", "code_verifier", "next_path") if row[key] is not None}
 
 
 def sign_in(db: Database, issuer: str, subject: str, replaced_token: str | None = None) -> dict[str, Any]:
@@ -140,20 +142,19 @@ def sign_in(db: Database, issuer: str, subject: str, replaced_token: str | None 
 
 def load_session(db: Database, token: str) -> dict[str, Any] | None:
     stamp = now()
-    with db.tx() as tx:
+    with db.read_tx() as tx:
         row = tx.one(
             "SELECT s.account_id, s.csrf_token, s.last_seen_at, s.expires_at, a.created_at AS account_created_at"
             " FROM sessions s JOIN accounts a ON a.id = s.account_id"
             " WHERE s.token_hash = ? AND a.product = ?",
             (token_hash(token), PRODUCT),
         )
-        if not row:
-            return None
-        if row["expires_at"] < iso(stamp) or row["last_seen_at"] < iso(stamp - SESSION_IDLE):
-            tx.run("DELETE FROM sessions WHERE token_hash = ?", (token_hash(token),))
-            return None
-        if row["last_seen_at"] < iso(stamp - SESSION_TOUCH):
-            tx.run("UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?", (iso(stamp), token_hash(token)))
+    if not row or row["expires_at"] < iso(stamp) or row["last_seen_at"] < iso(stamp - SESSION_IDLE):
+        return None
+    if row["last_seen_at"] < iso(stamp - SESSION_TOUCH):
+        with db.tx() as tx:
+            tx.run("UPDATE sessions SET last_seen_at = ? WHERE token_hash = ? AND last_seen_at < ?",
+                   (iso(stamp), token_hash(token), iso(stamp)))
     return row
 
 
@@ -196,7 +197,7 @@ def metrics_report(db: Database, days: int = 28) -> dict[str, Any]:
     """Aggregate counts only: distinct active and returning opted-in accounts, and action totals."""
     since = iso_now(-timedelta(days=days - 1))[:10]
     week = iso_now(-timedelta(days=6))[:10]
-    with db.tx() as tx:
+    with db.read_tx() as tx:
         daily = tx.all(
             "SELECT day, COUNT(*) AS active_accounts FROM activity_days WHERE day >= ? GROUP BY day ORDER BY day",
             (since,),
@@ -228,7 +229,7 @@ def metrics_report(db: Database, days: int = 28) -> dict[str, Any]:
 
 
 def list_feedback(db: Database, limit: int = 50) -> list[dict[str, Any]]:
-    with db.tx() as tx:
+    with db.read_tx() as tx:
         return tx.all("SELECT kind, message, created_at FROM feedback ORDER BY created_at DESC LIMIT ?", (limit,))
 
 
@@ -238,7 +239,7 @@ def list_feedback(db: Database, limit: int = 50) -> list[dict[str, Any]]:
 def _profile(tx: Tx, account_id: str) -> dict[str, Any]:
     row = tx.one(
         "SELECT display_name, onboarded, metrics_opt_in, inbox_enabled, notification_email,"
-        " email_alerts_enabled, version, updated_at FROM profiles"
+        " email_alerts_enabled, notification_email_verified_at, version, updated_at FROM profiles"
         " WHERE account_id = ?",
         (account_id,),
     )
@@ -250,7 +251,7 @@ def _profile(tx: Tx, account_id: str) -> dict[str, Any]:
 
 
 def account_summary(db: Database, account_id: str) -> dict[str, Any]:
-    with db.tx() as tx:
+    with db.read_tx() as tx:
         profile = _profile(tx, account_id)
         plan = billing.entitlements(db, tx, account_id)
         counts = tx.one(
@@ -285,12 +286,14 @@ def update_profile(db: Database, account_id: str, base_version: int, changes: di
         if current["version"] != base_version:
             raise Conflict(current)
         if "notification_email" in clean and clean["notification_email"] != current["notification_email"]:
-            clean.setdefault("email_alerts_enabled", 0)
+            clean.update(email_alerts_enabled=0, notification_email_verified_at=None, verification_key=None)
         if clean.get("email_alerts_enabled"):
             if not clean.get("notification_email", current["notification_email"]):
                 raise Invalid("Enter a notification email to turn on Scout digests.")
             if not email.allowed(db, tx, account_id):
                 raise Invalid("Email digests are not available on this plan or deployment.")
+            if not current["notification_email_verified_at"]:
+                raise Invalid("Verify your notification email before enabling digests.")
         if clean:
             assignments = ", ".join(f"{key} = ?" for key in clean)
             changed = tx.run(
@@ -359,7 +362,7 @@ def _duplicate_scout(tx: Tx, account_id: str, criteria: tuple[str, str, str, str
 
 
 def list_scouts(db: Database, account_id: str) -> list[dict[str, Any]]:
-    with db.tx() as tx:
+    with db.read_tx() as tx:
         rows = tx.all(f"SELECT {SCOUT_COLUMNS} FROM scouts WHERE account_id = ? ORDER BY created_at, id", (account_id,))
     return [_scout_out(r) for r in rows]
 
@@ -448,10 +451,15 @@ TRACK_COLUMNS = "job_hash, company_name, title, location, url, status, note, ver
 
 
 def list_tracked(db: Database, account_id: str) -> list[dict[str, Any]]:
-    with db.tx() as tx:
-        return tx.all(
+    with db.read_tx() as tx:
+        rows = tx.all(
             f"SELECT {TRACK_COLUMNS} FROM tracked_roles WHERE account_id = ? ORDER BY updated_at DESC", (account_id,)
         )
+    return [_safe_listing(row) for row in rows]
+
+
+def _safe_listing(row: dict) -> dict:
+    return {**row, "url": _safe_http_url(row["url"])}
 
 
 def put_tracked(
@@ -472,7 +480,7 @@ def put_tracked(
         if base_version is None:
             if current:
                 raise Conflict(current)
-            if listing is None:
+            if listing is None or not _safe_http_url(listing["url"]):
                 raise NotFound("This role is not in the current index, so it cannot be tracked.")
             count = tx.one("SELECT COUNT(*) AS n FROM tracked_roles WHERE account_id = ?", (account_id,))
             limit = billing.entitlements(db, tx, account_id)["limits"]["tracked"]
@@ -499,9 +507,9 @@ def put_tracked(
                     (account_id, job_hash),
                 ))
             record_action(tx, account_id, "role_updated")
-        return tx.one(
+        return _safe_listing(tx.one(
             f"SELECT {TRACK_COLUMNS} FROM tracked_roles WHERE account_id = ? AND job_hash = ?", (account_id, job_hash)
-        )
+        ))
 
 
 def delete_tracked(db: Database, account_id: str, job_hash: str, base_version: int) -> None:
@@ -532,13 +540,13 @@ INBOX_COLUMNS = (
 
 
 def _inbox_out(row: dict[str, Any]) -> dict[str, Any]:
-    out = dict(row)
+    out = _safe_listing(row)
     out["evidence"] = json.loads(row["evidence"] or "[]")
     return out
 
 
 def list_inbox(db: Database, account_id: str, limit: int = 100) -> dict[str, Any]:
-    with db.tx() as tx:
+    with db.read_tx() as tx:
         rows = tx.all(
             f"SELECT {INBOX_COLUMNS} FROM inbox_items WHERE account_id = ? ORDER BY created_at DESC, id LIMIT ?",
             (account_id, limit),
@@ -558,12 +566,11 @@ def mark_inbox_read(db: Database, account_id: str, ids: list[str] | None) -> int
                 "UPDATE inbox_items SET read_at = ? WHERE account_id = ? AND read_at IS NULL", (stamp, account_id)
             )
         else:
-            changed = 0
-            for item_id in ids[:200]:
-                changed += tx.run(
-                    "UPDATE inbox_items SET read_at = ? WHERE account_id = ? AND id = ? AND read_at IS NULL",
-                    (stamp, account_id, item_id),
-                )
+            ids = ids[:200]
+            changed = tx.run(
+                "UPDATE inbox_items SET read_at = ? WHERE account_id = ? AND read_at IS NULL"
+                f" AND id IN ({','.join('?' * len(ids))})", (stamp, account_id, *ids),
+            ) if ids else 0
         if changed:
             record_action(tx, account_id, "inbox_reviewed")
         return changed
@@ -600,7 +607,7 @@ def add_feedback(db: Database, account_id: str, kind: Any, message: Any) -> None
 
 
 def export_account(db: Database, account_id: str) -> dict[str, Any]:
-    with db.tx() as tx:
+    with db.read_tx() as tx:
         account = tx.one("SELECT created_at, last_login_at FROM accounts WHERE id = ?", (account_id,))
         profile = _profile(tx, account_id)
         plan = billing.entitlements(db, tx, account_id)
@@ -629,7 +636,7 @@ def export_account(db: Database, account_id: str) -> dict[str, Any]:
         "billing": plan,
         "profile": profile,
         "scouts": scouts,
-        "tracked_roles": tracked,
+        "tracked_roles": [_safe_listing(r) for r in tracked],
         "inbox": inbox,
         "feedback": feedback,
         "metrics_activity_days": [r["day"] for r in activity],
@@ -640,6 +647,10 @@ def delete_account(db: Database, account_id: str) -> None:
     """Remove the account and all Ghostless data for it (sessions included) in one transaction."""
     with db.tx() as tx:
         tx.lock_account(account_id)
+        subscription = tx.one("SELECT * FROM subscriptions WHERE account_id=?", (account_id,))
+        if (subscription and not subscription["cancel_at_period_end"]
+                and subscription["status"] not in {"pending", "incomplete"} and not billing._can_replace(subscription)):
+            raise billing.BillingError(409, "Cancel your paid renewal before deleting your Ghostless data.")
         for table in ("sessions", "inbox_items", "tracked_roles", "activity_days", "feedback", "subscriptions", "profiles"):
             tx.run(f"DELETE FROM {table} WHERE account_id = ?", (account_id,))
         tx.run("DELETE FROM scout_seen WHERE scout_id IN (SELECT id FROM scouts WHERE account_id = ?)", (account_id,))

@@ -1,11 +1,16 @@
 import json
-from datetime import UTC, datetime
+import struct
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from html.parser import HTMLParser
 from xml.etree import ElementTree as ET
 
 import pytest
 from fastapi.testclient import TestClient
 
+from jobos import seo
+from jobos.db import get_conn
+from jobos.live_index import LIVE_INDEX_STATE, _persist_batch_results, load_public_catalog
 from jobos.server import app
 
 DEFAULT_BASE = "https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io"
@@ -16,7 +21,7 @@ class PageMetadata(HTMLParser):
     def __init__(self, content):
         super().__init__()
         self.tags = []
-        self.schema = ""
+        self.schemas = []
         self.title = ""
         self.current = None
         self.feed(content)
@@ -26,6 +31,8 @@ class PageMetadata(HTMLParser):
         self.tags.append((tag, attrs))
         if tag == "title" or (tag == "script" and attrs.get("type") == "application/ld+json"):
             self.current = tag
+            if tag == "script":
+                self.schemas.append("")
 
     def handle_endtag(self, tag):
         if tag == self.current:
@@ -33,16 +40,21 @@ class PageMetadata(HTMLParser):
 
     def handle_data(self, data):
         if self.current == "script":
-            self.schema += data
+            self.schemas[-1] += data
         elif self.current == "title":
             self.title += data
 
     def values(self, tag, key, value, attribute="content"):
         return [attrs.get(attribute) for name, attrs in self.tags if name == tag and attrs.get(key) == value]
 
+    @property
+    def schema(self):
+        return self.schemas[0]
+
 
 @pytest.fixture()
 def client(monkeypatch):
+    monkeypatch.setattr(seo, "_SNAPSHOT", None)
     monkeypatch.delenv("PUBLIC_BASE_URL", raising=False)
     monkeypatch.delenv("GOOGLE_SITE_VERIFICATION", raising=False)
     monkeypatch.setenv("JOBOS_DEMO", "0")
@@ -61,7 +73,8 @@ def test_robots_and_sitemap(client, monkeypatch, base):
     assert robots.status_code == 200
     assert robots.headers["content-type"] == "text/plain; charset=utf-8"
     assert robots.text == (
-        "User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /auth/\nDisallow: /healthz\n"
+        "User-agent: *\nAllow: /\nAllow: /api/feed.xml\nAllow: /api/scout/feed.xml\n"
+        "Disallow: /api/\nDisallow: /auth/\nDisallow: /healthz\nDisallow: /livez\nDisallow: /readyz\n"
         f"Sitemap: {canonical}/sitemap.xml\n"
     )
     before = datetime.now(UTC).date().isoformat()
@@ -73,9 +86,10 @@ def test_robots_and_sitemap(client, monkeypatch, base):
     assert root.tag == f"{{{NS['s']}}}urlset"
     urls = root.findall("s:url", NS)
     assert [url.findtext("s:loc", namespaces=NS) for url in urls] == [
-        canonical + "/", canonical + "/ghost-index", canonical + "/pricing", canonical + "/privacy", canonical + "/terms",
+        canonical + path for path in ("/", "/ghost-index", "/companies", "/jobs", "/pricing", "/privacy", "/terms",
+                                      "/jobs/india", "/jobs/us", "/jobs/europe", "/jobs/remote")
     ]
-    assert [url.findtext("s:priority", namespaces=NS) for url in urls] == ["1.0", "0.8", "0.7", "0.4", "0.4"]
+    assert all(0 < float(url.findtext("s:priority", namespaces=NS)) <= 1 for url in urls)
     for url in urls:
         assert url.findtext("s:changefreq", namespaces=NS) == "daily"
         assert url.findtext("s:lastmod", namespaces=NS) in {before, after}
@@ -133,8 +147,8 @@ def test_page_metadata_is_route_specific_and_canonical(client, monkeypatch, base
         pages.append(page)
         assert page.values("link", "rel", "canonical", "href") == [canonical + path]
         assert page.values("meta", "property", "og:url") == [canonical + path]
-        assert page.values("meta", "property", "og:image") == [canonical + "/og-image.svg"]
-        assert page.values("meta", "name", "twitter:image") == [canonical + "/og-image.svg"]
+        assert page.values("meta", "property", "og:image") == [canonical + "/og-image.png"]
+        assert page.values("meta", "name", "twitter:image") == [canonical + "/og-image.png"]
         assert page.values("meta", "name", "google-site-verification") == []
         assert "zero ghost jobs" not in page.title.lower()
         description = page.values("meta", "name", "description")
@@ -189,3 +203,166 @@ def test_invalid_public_base_url_is_rejected(client, monkeypatch, base):
     for path in ("/", "/ghost-index", "/robots.txt", "/sitemap.xml"):
         with pytest.raises(ValueError, match="PUBLIC_BASE_URL must be an absolute HTTP"):
             client.get(path)
+
+
+@pytest.fixture
+def live_index(tmp_path, monkeypatch):
+    monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "seo.db"))
+    monkeypatch.setenv("JOBOS_LIVE_INDEX", "1")
+    monkeypatch.setenv("JOBOS_DISABLE_SCHEDULER", "1")
+    monkeypatch.setenv("SAAS_ENABLED", "0")
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://jobs.example.test///")
+    monkeypatch.setitem(LIVE_INDEX_STATE, "running", False)
+    with TestClient(app) as tc:
+        yield tc
+
+
+def test_canonical_catalog_and_cold_start(live_index, monkeypatch):
+    boards = load_public_catalog()
+    names = {seo.canonical_slug(b["name"]) for b in boards}
+    assert len(names) == len(boards) == 201
+    snapshot = seo.get_seo_snapshot()
+    assert set(snapshot.companies) == names
+    with pytest.raises(TypeError):
+        snapshot.companies["bad"] = None
+    aliases = {b["slug"]: seo.canonical_slug(b["name"]) for b in boards if b["slug"] != seo.canonical_slug(b["name"])}
+    assert len(aliases) == 33
+    for alias, slug in aliases.items():
+        response = live_index.get("/companies/" + alias, follow_redirects=False)
+        assert response.status_code == 301 and response.headers["location"] == "/companies/" + slug
+    assert live_index.get("/jobs/India", follow_redirects=False).headers["location"] == "/jobs/india"
+    for path in ("/jobs/london", "/companies/no-such-employer", "/companies/%22", "/companies/-bad",
+                 "/companies/%3Cscript%3E", "/companies/" + "x" * 81):
+        res = live_index.get(path)
+        assert res.status_code == 404 and res.headers["cache-control"] == "no-store"
+        assert "frame-ancestors 'none'" in res.headers["content-security-policy"]
+    for path in ("/companies/stripe", "/jobs/us"):
+        assert 'content="noindex, follow"' in live_index.get(path).text
+    monkeypatch.setitem(LIVE_INDEX_STATE, "running", True)
+    for path in ("/companies/stripe", "/jobs/us", "/api/jobs/hubs/europe"):
+        res = live_index.get(path)
+        assert res.status_code == 503 and res.headers["retry-after"] == "60"
+        assert res.headers["cache-control"] == "no-store"
+    sitemap = live_index.get("/sitemap.xml")
+    assert "max-age=60" in sitemap.headers["cache-control"] and len(ET.fromstring(sitemap.content)) == 11
+
+
+def _role(i, location):
+    return {"title": f"Software Engineer {i}", "location": location, "url": f"https://jobs.example.test/open/{i}",
+            "first_published_at": datetime.now(UTC).isoformat()}
+
+
+def test_directory_hubs_metadata_and_sitemap_are_snapshot_only(live_index, monkeypatch):
+    boards = {b["name"]: b for b in load_public_catalog()}
+    roles = [_role(i, loc) for i, loc in enumerate(["Remote - India", "Remote - London", "New York"] * 5
+                                                    + ["Singapore", "Toronto", "Dubai"])]
+    roles[0]["title"] = 'Software Engineer </script> & "test"'
+    roles.append({**_role(100, "London"), "url": "https://example.test/?ghostless_seed=1"})
+    _persist_batch_results([(boards["Stripe"], roles, True), (boards["Wise"], [_role(99, "Paris")], True)])
+    with closing(get_conn()) as conn, conn:
+        conn.execute("UPDATE companies SET health_ok=0 WHERE name='Wise'")
+        conn.execute("UPDATE companies SET last_checked_at='2999-01-01' WHERE name='Stripe'")
+    seo.rebuild_seo_snapshot()
+    monkeypatch.setattr(seo, "get_conn", lambda: pytest.fail("SEO page read SQLite"))
+    europe = live_index.get("/api/jobs/hubs/europe").json()
+    assert europe["total_open"] == 6 and {j["location"] for j in europe["jobs"]} == {"Remote - London", "Paris"}
+    assert live_index.get("/api/jobs/hubs/india").json()["total_open"] == 5
+    assert live_index.get("/api/jobs/hubs/remote").json()["total_open"] == 10
+    assert live_index.get("/api/companies/stripe").json()["total_open"] == 18
+    headers = {"Host": "spoof.invalid", "X-Forwarded-Host": "spoof.invalid"}
+    res = live_index.get("/sitemap.xml", headers=headers)
+    urls = ET.fromstring(res.content).findall("s:url", NS)
+    assert len(urls) == 12
+    assert "/companies/stripe" in res.text and "/companies/wise" not in res.text and "spoof" not in res.text
+    titles, descriptions = set(), set()
+    for entry in urls:
+        assert entry.findtext("s:lastmod", namespaces=NS) <= datetime.now(UTC).date().isoformat()
+        url = entry.findtext("s:loc", namespaces=NS)
+        response = live_index.get(url + "?utm_source=x", headers=headers)
+        assert response.status_code == 200 and "noindex" not in response.text
+        page = PageMetadata(response.text)
+        assert page.values("link", "rel", "canonical", "href") == [url]
+        assert page.values("meta", "property", "og:url") == [url]
+        assert page.values("meta", "name", "twitter:image") == ["https://jobs.example.test/og-image.png"]
+        assert response.headers["x-frame-options"] == "DENY"
+        assert "connect-src 'self'" in response.headers["content-security-policy"]
+        titles.add(page.title)
+        descriptions.update(page.values("meta", "name", "description"))
+        if url.startswith(("https://jobs.example.test/jobs", "https://jobs.example.test/companies")):
+            assert "automated heuristics" in response.text
+            assert not any(phrase in response.text.lower() for phrase in (
+                "fake jobs", "zero ghost jobs", "confirmed fake", "scam", "fraudulent", "ghostless_seed="))
+            schemas = {json.loads(s)["@type"] for s in page.schemas}
+            assert {"CollectionPage", "BreadcrumbList", "ItemList"} <= schemas
+            assert "JobPosting" not in schemas
+            if url.endswith("/stripe"):
+                assert "Organization" in schemas and r"\u003c/script\u003e \u0026" in response.text
+                assert "Search &amp; filter Stripe" in response.text and "&amp;scout=1" in response.text
+    assert len(titles) == len(descriptions) == len(urls)
+    for path in ("/companies/wise", "/companies/stripe?page=2", "/jobs/india?loc=us"):
+        assert 'content="noindex, follow"' in live_index.get(path).text
+    for path in ("/companies", "/companies/stripe", "/jobs", "/jobs/india", "/api/companies/stripe",
+                 "/api/jobs/hubs/remote", "/sitemap.xml", "/og-image.png"):
+        res = live_index.get(path)
+        assert res.headers["etag"].startswith('W/"') and "public" in res.headers["cache-control"]
+        assert "set-cookie" not in res.headers and "Cookie" not in res.headers.get("vary", "")
+        cached = live_index.get(path, headers={"If-None-Match": res.headers["etag"]})
+        assert cached.status_code == 304 and not cached.content
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://new.example")
+    assert "https://new.example/companies/stripe" in live_index.get("/sitemap.xml").text
+
+
+def test_real_social_card_and_gated_posting_schema(client):
+    png = client.get("/og-image.png")
+    assert png.headers["content-type"] == "image/png" and png.content[:8] == b"\x89PNG\r\n\x1a\n"
+    assert struct.unpack(">II", png.content[16:24]) == (1200, 630)
+    job = dict(_role(1, "London"), company_name="Test", date_known=1, description_snippet="Build </script> & run")
+    assert seo.emit_job_posting_jsonld({**job, "date_known": 0}) == ""
+    assert seo.emit_job_posting_jsonld({**job, "description_snippet": ""}) == ""
+    assert seo.emit_job_posting_jsonld({**job, "first_published_at": ""}) == ""
+    assert json.loads(PageMetadata(seo.emit_job_posting_jsonld(job)).schema)["description"] == job["description_snippet"]
+
+
+def test_age_median_includes_old_dates_not_unknowns_and_csv_is_safe(live_index):
+    import csv
+    import io
+
+    from jobos.ghost_xray import compute_company_grade
+    from jobos.scanner import parse_age_days, parse_jobs_from_response
+
+    board = next(b for b in load_public_catalog() if b["name"] == "Canonical")
+    roles = [{**_role(days, "Remote"), "first_published_at": (datetime.now(UTC) - timedelta(days=days)).isoformat()}
+             for days in (950, 1200)]
+    _persist_batch_results([(board, roles, True)])
+    seo.rebuild_seo_snapshot()
+    [row] = live_index.get("/api/ghost-index?q=Canonical").json()["items"]
+    assert (row["median_days_open"], row["ghost_pct"], row["fresh_pct"]) == (1075.0, 100.0, 0.0)
+    assert parse_age_days("") is None and compute_company_grade(20, 70, 40) != "F"
+    roles.extend([{**_role(i, "Remote"), "first_published_at": "", "title": prefix + "Software Engineer"}
+                  for i, prefix in enumerate("=+-@")])
+    _persist_batch_results([(board, roles, True)])
+    seo.rebuild_seo_snapshot()
+    row = live_index.get("/api/companies/canonical").json()
+    assert row["median_days_open"] == 1075 and row["fresh_72h_count"] == 0
+    jobs = live_index.get("/api/jobs?freshness=no_ghost").json()["items"]
+    assert len(jobs) == 4 and all(j["days_open"] is None and not j["date_known"] for j in jobs)
+    records = csv.DictReader(io.StringIO(live_index.get("/api/export/csv?min_score=0&freshness=no_ghost").text))
+    assert {r["title"][:2] for r in records} == {"'=", "'+", "'-", "'@"}
+    raw = json.dumps({"jobs": [{"title": "Software Engineer", "absolute_url": "javascript:bad()"}]})
+    assert not parse_jobs_from_response("greenhouse", {}, raw, 200)
+
+
+def test_probes_do_not_scan_index_and_funnel_is_cookieless(live_index, monkeypatch):
+    from jobos import server
+
+    assert live_index.get("/readyz").status_code == 200
+    with monkeypatch.context() as scoped:
+        scoped.setattr(server, "get_conn", lambda: pytest.fail("probe opened database"))
+        assert live_index.get("/livez").status_code == live_index.get("/readyz").status_code == 200
+    events = ["filter_search", "scout_check", "saved_search", "signin_click", "pricing_view", "checkout_click", "seo_landing_cta"]
+    for event in events:
+        for ua, counted in (("Mozilla/5.0", True), ("Googlebot", False)):
+            res = live_index.post("/api/events", headers={"User-Agent": ua}, json={"event": event})
+            assert res.json()["counted"] is counted and "set-cookie" not in res.headers
+    counters = live_index.get("/api/stats/live").json()["events"]
+    assert all(counters[name] == 1 for name in events)

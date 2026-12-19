@@ -70,7 +70,7 @@ def _seed_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider):
     _seed_index(tmp_path, monkeypatch)
     for key in list(os.environ):
-        if key.startswith("SAAS_"):
+        if key.startswith("SAAS_") and key != "SAAS_TEST_POSTGRES_URL":
             monkeypatch.delenv(key)
     monkeypatch.setenv("SAAS_ENABLED", "1")
     monkeypatch.setenv("SAAS_OIDC_ISSUER", provider.state.issuer)
@@ -801,11 +801,12 @@ def empty_db(request, tmp_path: Path, monkeypatch) -> Database:
     database = Database(url)
     if database.postgres:
         with database.tx() as tx:  # Disposable database only: start from an empty schema.
-            for table in ("billing_events", "subscriptions", "feedback", "action_counts", "activity_days", "tracked_roles", "inbox_items",
+            for table in ("digest_deliveries", "billing_events", "subscriptions", "feedback", "action_counts", "activity_days", "tracked_roles", "inbox_items",
                           "scout_seen", "scouts", "profiles", "login_states", "sessions", "accounts",
                           "schema_migrations"):
                 tx.run(f"DROP TABLE IF EXISTS {table} CASCADE")
-    return database
+    yield database
+    database.close()
 
 
 @pytest.fixture()
@@ -823,7 +824,7 @@ def test_upgrade_real_v1_database_preserves_existing_preferences(empty_db, monke
         aid = data.sign_in(empty_db, "https://idp", "legacy")["account_id"]
         with empty_db.tx() as tx:
             tx.run("UPDATE profiles SET display_name = 'Legacy', inbox_enabled = 1 WHERE account_id = ?", (aid,))
-    assert empty_db.migrate() == empty_db.migrate() == 2
+    assert empty_db.migrate() == empty_db.migrate() == 3
     summary = data.account_summary(empty_db, aid)
     assert summary["profile"]["display_name"] == "Legacy" and summary["profile"]["inbox_enabled"]
     assert not summary["profile"]["email_alerts_enabled"] and summary["profile"]["notification_email"] == ""
@@ -833,7 +834,7 @@ def test_upgrade_real_v1_database_preserves_existing_preferences(empty_db, monke
 
 
 def test_storage_migrations_are_idempotent_and_scope_by_product(db):
-    assert db.migrate() == db.migrate() == 2
+    assert db.migrate() == db.migrate() == 3
     a = data.sign_in(db, "https://idp", "same-subject")
     b = data.sign_in(db, "https://other-idp", "same-subject")
     assert a["account_id"] != b["account_id"] and a["created"] and b["created"]
@@ -848,6 +849,131 @@ def test_storage_migrations_are_idempotent_and_scope_by_product(db):
     with db.tx() as tx:
         assert tx.one("SELECT COUNT(*) AS n FROM scouts")["n"] == 0
         assert tx.one("SELECT COUNT(*) AS n FROM accounts")["n"] == 1
+
+
+def test_upgrade_real_v2_database_to_v3(empty_db, monkeypatch):
+    from jobos.saas import storage
+
+    with monkeypatch.context() as old:
+        old.setattr(storage, "SCHEMA_VERSION", 2)
+        assert empty_db.migrate() == 2
+        aid = data.sign_in(empty_db, "https://idp", "existing")["account_id"]
+        with empty_db.tx() as tx:
+            tx.run("UPDATE profiles SET notification_email='customer@example.test', email_alerts_enabled=1")
+    assert empty_db.migrate() == empty_db.migrate() == 3
+    profile = data.account_summary(empty_db, aid)["profile"]
+    assert profile["notification_email"] == "customer@example.test" and not profile["notification_email_verified_at"]
+    with empty_db.read_tx() as tx:
+        assert tx.one("SELECT ? AS value, '100%' AS label", (5,)) == {"value": 5, "label": "100%"}
+        names = {row["name"] for row in tx.all(
+            "SELECT indexname AS name FROM pg_indexes WHERE schemaname=current_schema()" if empty_db.postgres
+            else "SELECT name FROM sqlite_master WHERE type='index'"
+        )}
+    assert {"inbox_scout_idx", "inbox_account_created_id_idx", "inbox_account_unread_idx",
+            "sessions_expires_idx", "sessions_last_seen_idx", "login_states_expires_idx",
+            "scouts_account_rank_idx", "scouts_due_nulls_first_idx", "profiles_inbox_enabled_idx",
+            "tracked_roles_account_updated_idx", "feedback_account_created_idx", "feedback_created_idx",
+            "activity_days_day_account_idx", "billing_events_received_idx"} <= names
+
+
+@pytest.mark.parametrize("next_path", ["/pricing", "/?workspace=scouts", "/companies/stripe", "/jobs/europe",
+                                       "//outside.test", "/%2foutside.test", "/jobs/abc", "/\\outside.test"])
+def test_login_continuation_and_long_code(server, monkeypatch, next_path):
+    async def exchange(*, code, **kwargs):
+        assert len(code) == 3000
+        return {"iss": "https://idp.test", "sub": "long-code"}
+
+    monkeypatch.setattr(RUNTIME.provider, "exchange_code", exchange)
+    res = server.get("/auth/login", params={"next": next_path}, follow_redirects=False)
+    state = parse_qs(urlsplit(res.headers["location"]).query)["state"][0]
+    callback = server.get("/auth/callback", params={"state": state, "code": "a"*3000, "next": "//wrong.test"},
+                          follow_redirects=False)
+    expected = {"/pricing": "/pricing", "/?workspace=scouts": "/?workspace=scouts&signin=welcome",
+                "/companies/stripe": "/companies/stripe", "/jobs/europe": "/jobs/europe"}
+    assert callback.headers["location"] == expected.get(next_path, "/?signin=welcome")
+
+
+def test_auth_throttle_and_no_login_states_on_failed_discovery(server, monkeypatch):
+    from jobos.saas.oidc import OidcError
+
+    async def unavailable(**kwargs):
+        raise OidcError("issuer unavailable")
+
+    monkeypatch.setattr(RUNTIME.provider, "authorization_url", unavailable)
+    for _ in range(15):
+        res = server.get("/auth/login", follow_redirects=False)
+        assert res.headers["location"] == "/?signin=unavailable"
+    assert server.get("/auth/login", headers={"X-Forwarded-For": "different"}).status_code == 429
+    with RUNTIME.db.read_tx() as tx:
+        assert tx.one("SELECT COUNT(*) AS n FROM login_states")["n"] == 0
+
+
+def test_body_size_limit_export_throttle_and_disappearing_account(server, provider, monkeypatch):
+    sign_in(server, provider, "limits")
+    assert write(server, "POST", "/api/me/feedback", content=b"x"*65537).status_code == 413
+    assert server.get("/api/me/export").status_code == 200
+    monkeypatch.setattr(data, "export_account", lambda *args: (_ for _ in ()).throw(data.NotFound("profile")))
+    assert server.get("/api/me/export").status_code == 404
+    assert server.get("/api/me/export").status_code == 429
+    monkeypatch.setattr(data, "account_summary", lambda *args: (_ for _ in ()).throw(data.NotFound("profile")))
+    assert server.get("/api/account").status_code == 401
+
+
+def test_account_routes_pool_and_atomic_manual_checks(env, db, provider, monkeypatch):
+    from jobos.saas import routes
+
+    monkeypatch.setenv("SAAS_DATABASE_URL", db._url)
+    with browser() as signed:
+        sign_in(signed, provider, "pool")
+        original = routes._check_now
+        with monkeypatch.context() as disabled:
+            disabled.setattr(routes, "_check_now", lambda *a, **kw: pytest.fail("inbox is disabled"))
+            created = write(signed, "POST", "/api/me/scouts", json={"required": "engineer"}).json()["scout"]
+        enable_inbox(signed)
+        me = account(signed)
+        url = f"/api/me/scouts/{created['id']}/check"
+        headers = {"Origin": ORIGIN, "X-CSRF-Token": me["csrf_token"]}
+        assert _race(30, lambda i: signed.get("/api/account" if i % 2 else "/api/me/scouts").status_code) == [200]*30
+        if db.postgres:
+            assert RUNTIME.db.pool.get_stats()["pool_size"] <= 12
+        barrier = threading.Barrier(3)
+
+        def overlap(*args, **kwargs):
+            barrier.wait(timeout=10)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(routes, "_check_now", overlap)
+        results = _race(3, lambda i: signed.post(url, headers=headers).status_code)
+        assert sorted(results) == [200, 429, 429], results
+        with RUNTIME.db.tx() as tx:
+            tx.run("UPDATE scouts SET last_checked_at=NULL")
+        monkeypatch.setattr(routes, "_check_now", lambda *a, **kw: None)
+        assert signed.post(url, headers=headers).status_code == 404
+        monkeypatch.setattr(inbox, "read_index_snapshot", lambda: (_ for _ in ()).throw(OSError()))
+        assert signed.get(url.replace("/check", "/matches")).status_code == 503
+        pool = RUNTIME.db.pool
+    assert not pool or pool.closed
+
+
+def test_saved_scout_checks_older_than_browser_window(server, provider):
+    sign_in(server, provider, "complete")
+    enable_inbox(server)
+    with get_conn() as conn:
+        conn.executemany("INSERT INTO jobs(job_hash,company_name,tier,title,url,first_seen_at,last_seen_at)"
+                         " VALUES (?, 'Stripe','Test','Engineer',?, '2025-01-01T00:00:00Z','2025-01-01T00:00:00Z')",
+                         [(str(i), f"https://example.test/{i}") for i in range(1005)])
+    conn.close()
+    scout = write(server, "POST", "/api/me/scouts", json={"required": "rareword", "freshness": "all"}).json()["scout"]
+    add_listing("old-rare", "Rareword Engineer")
+    with get_conn() as conn:
+        conn.execute("UPDATE jobs SET first_seen_at='2020-01-01T00:00:00Z' WHERE job_hash='old-rare'")
+    conn.close()
+    public = server.get("/api/scout/snapshot").json()
+    assert len(public["items"]) == 1000 and not any(j["job_hash"] == "old-rare" for j in public["items"])
+    run_checks()
+    assert server.get("/api/me/inbox").json()["items"][0]["job_hash"] == "old-rare"
+    assert server.get(f"/api/me/scouts/{scout['id']}/matches").json()["total"] == 1
+    assert inbox.run_due_checks(RUNTIME.db, interval=inbox.timedelta(), index_last_finished_at="2020-01-01T00:00:00Z")["checked"] == 0
 
 
 # ---------------------------------------------------------------- concurrent devices (SQLite always; Postgres opt-in)

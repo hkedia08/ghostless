@@ -142,19 +142,28 @@ def test_trust_pages_theme_guest_and_signed_in_workspace(live, width, monkeypatc
     page.get_by_label("Ghostless home").click()
     monkeypatch.setattr(RUNTIME.db, "email", email.Config("resend", "from@example.com", key="re_example"))
     sent = []
-    monkeypatch.setattr(email, "send", lambda cfg, to, subject, body: sent.append(to))
+    monkeypatch.setattr(email, "send", lambda cfg, to, subject, body: sent.append((to, body)))
     sign_in(page, "plan-ui")
     onboard(page, "Sam")
     page.locator("#accountBtn").click()
     expect(page.get_by_role("heading", name="Free plan")).to_be_visible()
     page.get_by_label("Notification email").fill("sam@example.com")
     expect(page.get_by_label("Email me a digest")).not_to_be_checked()
+    expect(page.get_by_label("Email me a digest")).to_be_disabled()
+    page.get_by_role("button", name="Save preferences").click()
+    page.get_by_role("button", name="Verify email").click()
+    expect(page.locator("[data-wsform=profile]")).to_contain_text("verification link")
+    recipient, body = sent.pop()
+    assert recipient == "sam@example.com"
+    page.goto(body.splitlines()[1])
+    expect(page.locator("#toast")).to_contain_text("Email verified")
+    assert "#verify" not in page.url
     page.get_by_label("Email me a digest").check()
     page.get_by_role("button", name="Save preferences").click()
     expect(page.locator("[data-wsform=profile]")).to_contain_text("Preferences saved")
     page.get_by_role("button", name="Send test email").click()
     expect(page.locator("[data-wsform=profile]")).to_contain_text("accepted for delivery")
-    assert sent == ["sam@example.com"]
+    assert [recipient for recipient, _ in sent] == ["sam@example.com"]
     no_horizontal_overflow(page)
     monkeypatch.setattr(RUNTIME.db, "billing", billing.Config(True, "stripe", "sk_test_demo", "whsec_demo", "price_demo"))
     page.goto(origin + "/pricing")

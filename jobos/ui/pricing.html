@@ -1,9 +1,12 @@
 <p>Search job boards for free. Sign in to keep your shortlist in sync, or choose Pro to follow more roles.</p>
+<p id="notice" role="status">{{notice}}</p>
+<div id="actions">{{signup}}</div>
 <div class="plans">
   <article>
     <h2>Free</h2>
     <strong class="price">₹0 / US$0</strong>
     <span>per month</span>
+    <p>{{preview}}</p>
     <ul>
       <li>3 saved Scouts</li>
       <li>50 tracked roles with private notes</li>
@@ -19,13 +22,20 @@
     <ul>
       <li>25 saved Scouts</li>
       <li>500 tracked roles with private notes</li>
-      <li>In-app inbox and opt-in Scout email digests where configured</li>
+      <li id="digestFeature">In-app inbox and optional Scout email digests where configured</li>
       <li>Priority JSON export</li>
     </ul>
-    <p id="notice" role="status">{{notice}}</p>
-    <div id="actions"></div>
   </article>
 </div>
+<script>countEvent('pricing_view');</script>
+<table aria-label="Monthly plan comparison">
+  <thead><tr><th>After launch</th><th>Free</th><th>Pro</th></tr></thead>
+  <tbody>
+    <tr><th>Saved Scouts</th><td>3</td><td>25</td></tr>
+    <tr><th>Tracked roles</th><td>50</td><td>500</td></tr>
+    <tr><th>JSON export</th><td>Standard</td><td>Priority</td></tr>
+  </tbody>
+</table>
 <p>Prices are shown in INR and USD. Checkout confirms the available currency, taxes and total before you pay. Pro renews monthly until canceled or the displayed subscription term ends.</p>
 <h2>Frequently asked questions</h2>
 <details><summary>Can I search without signing in?</summary><p>Yes. Search and your local tracker work in this browser. Saved Scouts, synced roles and the inbox require an account on a deployment with sign-in enabled.</p></details>
@@ -45,9 +55,11 @@
       if (!plan.enabled) { notice.textContent = 'Pro billing is currently unavailable.'; return; }
       if (!me.authenticated) {
         notice.textContent = 'Sign in to choose a plan.';
-        actions.innerHTML = '<a class="action primary" href="/auth/login">Sign in</a>';
+        actions.innerHTML = '<a class="action primary" href="/auth/login?next=/pricing">Sign in</a>';
         return;
       }
+      document.getElementById('digestFeature').textContent = me.email_available ?
+        'In-app inbox and opt-in Scout email digests' : 'In-app inbox · email delivery unavailable';
       notice.textContent = plan.plan === 'pro' ? 'Your current plan is Pro.' :
         plan.status === 'pending' ? 'Awaiting confirmation. Refresh after payment.' : 'Your current plan is Free.';
       if (!me.email_available) notice.textContent += ' Email delivery is not configured on this server.';
@@ -61,6 +73,7 @@
       button.className = 'primary';
       button.textContent = checkout ? (plan.status === 'pending' ? 'Resume checkout' : 'Upgrade to Pro') : 'Manage billing';
       button.onclick = async () => {
+        if (checkout) countEvent('checkout_click');
         button.disabled = true;
         notice.textContent = 'Opening secure billing…';
         try {

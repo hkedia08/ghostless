@@ -242,7 +242,9 @@ def test_planner_review_exclusions_and_private_prep(browser_app, width):
     state = page.evaluate("JSON.stringify([localStorage, sessionStorage])")
     for secret in ("Private-goal", "private-skill", "private-draft"):
         assert secret not in state and secret not in str(traffic)
-    assert all("ghostless.test/" in url and not body for url, body in traffic)
+    assert all("ghostless.test/" in url and (not body or (
+        url == "https://ghostless.test/api/events" and json.loads(body) == {"event": "scout_check"}
+    )) for url, body in traffic)
     page.reload()
     page.get_by_role("button", name="Career scout").click()
     expect(page.get_by_label("Excluded phrases")).to_have_value("databricks")
@@ -1266,7 +1268,7 @@ def test_nonmatch_recovery_retains_query_and_explains_older_updates(browser_app)
     page.get_by_role("button", name="Keep query, clear filters").click()
     playwright.expect(page.locator("#main .card")).to_have_count(1)
     playwright.expect(page.get_by_role("textbox", name="Search openings")).to_have_value("Archives Hyderabad")
-    playwright.expect(page.locator("#main")).to_contain_text("Possible repost")
+    playwright.expect(page.locator("#main")).to_contain_text("Updated +48d after publish")
     page.get_by_role("button", name="Date evidence").click()
     playwright.expect(page.locator("#s-body")).to_contain_text("Older than 45 days or updated 21+ days")
     playwright.expect(page.locator("#s-body")).to_contain_text("not proof")
