@@ -64,7 +64,7 @@ def load() -> Config | None:
             )}
             host = clean_url(fields["endpoint"], allow_path=False)
             key = fields["accesskey"]
-            if (not host or not re.fullmatch(r"https://[a-zA-Z0-9-]+\.communication\.azure\.com", host)
+            if (not host or not re.fullmatch(r"https://[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)?\.communication\.azure\.com", host)
                     or not base64.b64decode(key, validate=True)):
                 raise ValueError
             config = Config(provider, sender, host=host, key=key)

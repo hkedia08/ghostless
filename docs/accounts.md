@@ -92,7 +92,7 @@ Set a verified plain address in `EMAIL_FROM`, then configure **one** `EMAIL_PROV
 
 | Provider | Settings |
 |---|---|
-| `acs` | `ACS_EMAIL_CONNECTION_STRING` in the form `endpoint=https://<resource>.communication.azure.com;accesskey=<base64>`; connect a verified sending domain. Requests use the 2023-03-31 Email API and HMAC-SHA256. |
+| `acs` | `ACS_EMAIL_CONNECTION_STRING` in the form `endpoint=https://<resource>.communication.azure.com;accesskey=<base64>`. Regional endpoints such as `https://<resource>.india.communication.azure.com/` are also supported. Connect a verified sending domain. Requests use the 2023-03-31 Email API and HMAC-SHA256. |
 | `resend` | `RESEND_API_KEY` with sending access to the verified domain. |
 | `smtp` | `SMTP_HOST`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_PORT` (587 by default), `SMTP_TLS=1` (required, STARTTLS; implicit TLS on port 465). Only public addresses are allowed for SMTP and ACS. |
 

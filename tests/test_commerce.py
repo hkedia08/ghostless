@@ -446,11 +446,23 @@ def test_verified_address_reset_digest_window_and_coalescing(commerce, provider,
     assert len(sent) == 11
 
 
+def test_acs_accepts_regional_endpoint(monkeypatch):
+    endpoint = "https://ghostless-acs-hk08.india.communication.azure.com"
+    monkeypatch.setenv("EMAIL_PROVIDER", "acs")
+    monkeypatch.setenv("EMAIL_FROM", "ghostless@example.test")
+    monkeypatch.setenv("ACS_EMAIL_CONNECTION_STRING", f"Endpoint={endpoint}/;AccessKey=YWNz")
+    cfg = email.load()
+    assert cfg and cfg.provider == "acs" and cfg.host == endpoint
+
+
 def test_mail_destinations_reject_nonpublic_addresses(monkeypatch):
     import socket
     monkeypatch.setenv("EMAIL_PROVIDER", "acs")
     monkeypatch.setenv("EMAIL_FROM", "ghostless@example.test")
-    for endpoint in ("https://localhost", "https://communication.azure.com.invalid", "https://169.254.169.254"):
+    for endpoint in (
+        "https://localhost", "https://communication.azure.com.invalid", "https://169.254.169.254",
+        "https://evil.communication.azure.com.attacker.test", "https://extra.demo.india.communication.azure.com",
+    ):
         monkeypatch.setenv("ACS_EMAIL_CONNECTION_STRING", f"Endpoint={endpoint};AccessKey=YWNz")
         assert email.load() is None
     for ip in ("127.0.0.1", "169.254.169.254", "192.168.1.1"):
