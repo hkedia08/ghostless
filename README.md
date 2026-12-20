@@ -40,6 +40,7 @@ The guest Scout reviews up to 1,000 recent listings. Saved Workspace Scouts chec
    - **`UNKNOWN`** (no usable ATS date). An update can supply an age signal, but first indexing is not a publication date. Undated roles do not contribute to fresh counts or the median. These heuristics cannot confirm hiring or prove a repost.
    - The Ghost Index grades listing dates, not employers. Its score is `90 − 0.7 × older/flagged % + 0.9 × min(recent %, 30) − 0.35 × max(median days − 14, 0)`. Recent means up to seven days and not flagged. A+ requires 92 points and at most 5% flagged, A requires 82 and at most 15%, then B/C/D require 68/52/35. Lower scores receive F; no dated jobs yields N/A.
    - `/ghost-index` starts at **10+ roles**. Change the minimum to see smaller feeds. The spotlights compare employers with at least 10 roles in the filtered results. Company names open their listing pages; **Fresh roles** appears only for feeds with recent openings. Use **Copy Shareable Ghost Report** to share the comparison.
+   - **Report** (`/report`) compares all active public feeds from the latest published crawl snapshot. Flagged listings fall into two non-overlapping groups: **open >45 days** (even if updated) and **refreshed at ≤45 days** (update at least 21 days after publication). Both percentages use all indexed listings in the group, including undated roles. An edit or an evergreen posting is not evidence of a fake job. The study and downloads work without JavaScript; copying a summary is optional.
 3. **100% Client-Side Resume Matcher** — Open **Tools → Resume (optional)**, then drag & drop `.pdf`, `.md`, or `.txt` (or paste text) to score & rank loaded jobs via pure-JS TF-IDF + skill overlap with **Matched Skills** and **Missing Keywords** chips — never uploaded to any server.
 4. **One-Click Referrer Finder & Custom RSS Alerts** — Non-example cards link to the employer's ATS listing; **More actions** includes a targeted LinkedIn people search for engineers/recruiters at that company & city, plus applied/hidden status. Confirm availability and compensation on the employer's page. Copy the filtered RSS feed from **Tools**, or subscribe via `/api/feed.xml?q=...&loc=india&freshness=no_ghost`.
 5. **Ghostless MCP Server (`ghostless-mcp`)** — Give your AI assistant read-only access to openings and listing date signals.
@@ -158,6 +159,9 @@ Available MCP tools:
 |---|---|
 | `GET /api/jobs` | Search & filter live openings (`q`, `loc`, `company`, `freshness`, `one_per_company`, `sort`). Search, RSS and CSV accept at most 160 characters and 10 terms in `q`. |
 | `GET /api/ghost-index` | Public company ghost & freshness leaderboard (`sort`, `min_jobs`, `q`) |
+| `GET /report`, `GET /api/report` | Listing-age study, platform comparisons and top-ten employer lists (10+ roles and known dates). |
+| `GET /api/ghost-index.csv` | Full company-level report CSV, including both flagged counts and shares, without role-level or account data. |
+| `GET /report/card.png`, `GET /companies/{slug}/card.png` | 1200×630 share cards rendered locally, cached per snapshot and reusable by social previews. |
 | `GET /api/feed.xml` | Valid RSS 2.0 XML feed honoring active query/location/company/freshness filters |
 | `GET /api/scout/snapshot` | One consistent snapshot of up to 1,000 recently indexed listings with source health for browser Scout |
 | `GET /api/scout/feed.xml` | Stateless Scout RSS 2.0 feed (`required`, `preferred`, `excluded`, `freshness`, `limit`) |
@@ -170,7 +174,6 @@ Available MCP tools:
 | `GET /livez`, `GET /readyz` | Database-free liveness and cached SQLite readiness. Use these for container probes. |
 | `GET /og-image.png`, `GET /og-image.svg` | 1200×630 raster preview and legacy vector image |
 | `GET /robots.txt` | Crawler rules and canonical sitemap location |
-| `GET /sitemap.xml` | Canonical home and Ghost Index URLs with daily refresh hints and UTC dates |
 
 The **Tools → Export matching openings** link exports the active Openings query, location, company,
 freshness, grouping and listing sort (not just the current page), capped at **500 rows**.

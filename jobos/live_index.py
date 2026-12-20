@@ -17,6 +17,7 @@ from .bootstrap import norm_name
 from .db import ROOT_DIR, get_conn, init_db, utc_now, visible_jobs_sql
 from .ghost_xray import (
     ALLOWED_ATS_HOSTS,
+    GHOST_AGE_THRESHOLD_DAYS,
     _safe_http_url,
     compute_company_grade,
     compute_ghost_xray,
@@ -499,6 +500,17 @@ async def live_index_background_loop(interval_hours: float = DEFAULT_REFRESH_INT
         return
 
 
+def flagged_split(total: int, ghost_count: int, stale: int) -> dict[str, int | float]:
+    # Ghost X-Ray flags by age OR update gap. Count overlaps only in the older bucket.
+    refreshed = ghost_count - stale
+    return {
+        "stale_over45_count": stale,
+        "stale_over45_pct": round(100 * stale / total, 1) if total else 0.0,
+        "refreshed_under45_count": refreshed,
+        "refreshed_under45_pct": round(100 * refreshed / total, 1) if total else 0.0,
+    }
+
+
 def company_summaries(conn, *, public: bool = False) -> list[dict[str, Any]]:
     visible = "j.is_synthetic=0" if public else visible_jobs_sql("j")
     rows = conn.execute(
@@ -531,6 +543,7 @@ def company_summaries(conn, *, public: bool = False) -> list[dict[str, Any]]:
                 "fresh_7d": 0,
                 "fresh_72h": 0,
                 "ghost_count": 0,
+                "stale_over45_count": 0,
                 "reposted_jobs": 0,
             }
             grouped[cname] = entry
@@ -545,6 +558,7 @@ def company_summaries(conn, *, public: bool = False) -> list[dict[str, Any]]:
         entry["aging_count"] += int(tier_val == "AGING")
         if tier_val == "GHOST":
             entry["ghost_count"] += 1
+            entry["stale_over45_count"] += int(days > GHOST_AGE_THRESHOLD_DAYS)
         elif tier_val in ("FRESH", "ACTIVE") and days <= 7:
             entry["fresh_7d"] += 1
             if days <= 3:
@@ -579,6 +593,7 @@ def company_summaries(conn, *, public: bool = False) -> list[dict[str, Any]]:
                 "fresh_72h_pct": fresh_72h_pct,
                 "ghost_count": entry["ghost_count"],
                 "ghost_pct": ghost_pct,
+                **flagged_split(total_open, entry["ghost_count"], entry["stale_over45_count"]),
                 "reposted_jobs": entry["reposted_jobs"],
                 "median_days_open": median_days,
                 "health_grade": grade,
@@ -597,6 +612,8 @@ def query_ghost_index(
             summaries = company_summaries(conn)
         else:
             summaries = [json.loads(r[0]) for r in conn.execute("SELECT summary FROM company_ghost_stats")]
+            if summaries and "stale_over45_count" not in summaries[0]:
+                summaries = company_summaries(conn)
     finally:
         conn.close()
     term = q.strip().lower()
@@ -605,6 +622,7 @@ def query_ghost_index(
     total_open_all = sum(r["total_open"] for r in leaderboard)
     total_fresh_all = sum(r["fresh_count"] for r in leaderboard)
     total_ghost_all = sum(r["ghost_count"] for r in leaderboard)
+    total_stale = sum(r["stale_over45_count"] for r in leaderboard)
     sort_key = {
         "ghost_pct": lambda x: (-x["ghost_pct"], -x["ghost_count"], -x["total_open"], x["company_name"]),
         "fresh_pct": lambda x: (-x["fresh_pct"], -x["fresh_count"], x["median_days_open"] is None, x["median_days_open"], x["company_name"]),
@@ -620,6 +638,8 @@ def query_ghost_index(
         "generated_at": utc_now(),
         "total_companies": len(leaderboard),
         "total_open_roles": total_open_all,
+        "ghost_count": total_ghost_all,
+        **flagged_split(total_open_all, total_ghost_all, total_stale),
         "overall_fresh_pct": round((total_fresh_all / total_open_all) * 100.0, 1) if total_open_all else 0.0,
         "overall_ghost_pct": round((total_ghost_all / total_open_all) * 100.0, 1) if total_open_all else 0.0,
         "allowed_ats_hosts": sorted(ALLOWED_ATS_HOSTS),

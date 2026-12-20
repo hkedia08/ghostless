@@ -415,7 +415,7 @@
   .brand-title { font-size: 19px; letter-spacing: -.7px; }
   .brand-wrap .live-pill { display: none; }
   .seg-nav { background: transparent; border-radius: 10px; padding: 0; gap: 4px; overflow: visible; }
-  .seg-tab { min-height: 44px; padding: 8px 13px; font-size: 13px; border-radius: 999px; justify-content: center; }
+  .seg-tab { min-height: 44px; padding: 8px 13px; font-size: 13px; border-radius: 999px; justify-content: center; text-decoration:none; }
   .seg-tab.active { color: var(--blue); background: var(--blue-soft); box-shadow: none; }
   .seg-tab .n { display: none; }
   #cnt-tracker:not(:empty) { display: inline; }
@@ -548,6 +548,11 @@
   .bento-card { border: 0; border-radius: 0; background: transparent; box-shadow: none; padding: 18px; }
   .bento-card .v { font-size: 24px; }
   .bento-card .k { color: var(--text-2); font-size: 10px; }
+  .flag-split { grid-column:1 / -1; border-top:1px solid var(--hairline); display:flex; align-items:center; gap:6px 24px; flex-wrap:wrap; padding:12px 18px; color:var(--text-2); font-size:13px; }
+  .flag-split span { display:inline-flex; gap:7px; align-items:center; }
+  .flag-split strong { color:var(--text); }
+  .flag-split small { flex-basis:100%; font-size:12px; }
+  .company-split span { display:block; font-size:11px; color:var(--text-2); }
   .table-wrap { box-shadow: none; }
   .spotlights { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; margin-bottom:20px; }
   .spotlight { border-radius:15px; padding:18px; background:var(--surface); border:1px solid var(--hairline); }
@@ -591,8 +596,8 @@
   }
   @media (max-width: 600px) {
     header.nav { padding: 6px 16px 0; }
-    header.nav > .seg-nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; width: 100%; padding-bottom: 6px; }
-    header.nav > .seg-nav .seg-tab { font-size: 11px; padding: 8px 4px; gap: 4px; min-width: 0; }
+    header.nav > .seg-nav { display:flex; justify-content:space-between; gap:0; width:100%; padding-bottom:6px; }
+    header.nav > .seg-nav .seg-tab { font-size:clamp(10px,2.85vw,12px); padding:8px clamp(2px,calc(6vw - 17px),12px); gap:3px; min-width:0; }
     .brand-title { font-size: 18px; }
     .nav-right { gap: 2px; }
     .tool-menu { position: fixed; top: 56px; right: 16px; }
@@ -690,8 +695,7 @@
   .pill-btn.danger { color: var(--red); border-color: var(--red); background: transparent; }
   .ws-section-title { font-size: 15px; font-weight: 700; margin: 0 0 8px; }
   @media (max-width: 600px) {
-    header.nav > .seg-nav:has(#wsTab:not([hidden])) { grid-template-columns: repeat(5, minmax(0, 1fr)); }
-    header.nav > .seg-nav:has(#wsTab:not([hidden])) .seg-tab { font-size:10.5px; padding-inline:1px; white-space:normal; overflow-wrap:anywhere; }
+    header.nav > .seg-nav:has(#wsTab:not([hidden])) .seg-tab { font-size:clamp(9.5px,2.65vw,12px); padding-inline:2px; white-space:normal; flex-shrink:1; }
     #wsTab { position:relative }
     #cnt-inbox:not(:empty) { position:absolute; top:-5px; right:0; }
     #accountBtn { max-width: 96px; padding: 9px 10px; }
@@ -722,6 +726,7 @@
     <nav class="seg-nav" aria-label="Primary sections">
       <button class="seg-tab active" data-view="jobs" onclick="switchView('jobs')" aria-current="page">Openings <span class="n" id="cnt-jobs">–</span></button>
       <button class="seg-tab" data-view="ghost-index" onclick="switchView('ghost-index')">Ghost Index <span class="n" id="cnt-ghost">–</span></button>
+      <a class="seg-tab" href="/report">Report</a>
       <button class="seg-tab" data-view="tracker" onclick="switchView('tracker')">Tracker <span class="n" id="cnt-tracker">0</span></button>
       <button class="seg-tab" data-view="companies" onclick="switchView('companies')">Companies <span class="n" id="cnt-comps">–</span></button>
       <button class="seg-tab" id="wsTab" onclick="switchView('workspace')" hidden>Workspace <span class="n" id="cnt-inbox"></span></button>
@@ -2594,7 +2599,12 @@ async function renderMain() {
         <div class="bento-card"><div class="k">Companies Ranked</div><div class="v">${data.total_companies}</div><div class="sub">Direct ATS feeds</div></div>
         <div class="bento-card"><div class="k">Listings Indexed</div><div class="v">${(data.total_open_roles || 0).toLocaleString()}</div><div class="sub">Availability may change between crawls</div></div>
         <div class="bento-card"><div class="k">Fresh (≤7 Days)</div><div class="v" style="color:var(--green)">${data.overall_fresh_pct}%</div><div class="sub">Recent listing age signals</div></div>
-        <div class="bento-card"><div class="k">Older / Flagged Rate</div><div class="v" style="color:var(--red)">${data.overall_ghost_pct}%</div><div class="sub">Age &gt;45d or update gap ≥21d; not proof</div></div>
+        <div class="bento-card"><div class="k">Older / Flagged Rate</div><div class="v" style="color:var(--red)">${data.overall_ghost_pct}%</div><div class="sub">${data.ghost_count.toLocaleString()} flagged listings</div></div>
+        <div class="flag-split tnum">
+          <span class="signal fx-ghost">Open &gt;45d <strong>${data.stale_over45_count.toLocaleString()} (${data.stale_over45_pct}%)</strong></span>
+          <span class="signal fx-refreshed">Refreshed ≤45d <strong>${data.refreshed_under45_count.toLocaleString()} (${data.refreshed_under45_pct}%)</strong></span>
+          <small>Shares of all listings in this view. Refreshed means updated ≥21 days after publication, not proof of a repost.</small>
+        </div>
       </div>`;
 
     if (!data.items.length) {
@@ -2620,6 +2630,10 @@ async function renderMain() {
           <span class="bar-track"><span class="bar-fill" style="width:${Math.min(100, c.ghost_pct)}%;background:var(--red)"></span></span>
           <span style="color:${c.ghost_pct > 25 ? 'var(--red)' : 'var(--text)'};font-weight:650">${c.ghost_pct}%</span>
         </td>
+        <td class="tnum company-split">
+          <span>Open &gt;45d: ${c.stale_over45_count} (${c.stale_over45_pct}%)</span>
+          <span>Refreshed ≤45d: ${c.refreshed_under45_count} (${c.refreshed_under45_pct}%)</span>
+        </td>
         <td class="tnum">${c.reposted_jobs}</td>
         <td class="tnum" style="font-weight:600">${medianLabel(c)}</td>
       </tr>`).join('');
@@ -2630,7 +2644,7 @@ async function renderMain() {
           <thead>
             <tr>
               <th>Rank</th><th>Company</th><th>Grade</th><th>Open Roles</th>
-              <th>Fresh (≤7d)</th><th>Older / Flagged (%)</th><th>Updates</th><th>Median Age</th>
+              <th>Fresh (≤7d)</th><th>Older / Flagged (%)</th><th>Flagged breakdown</th><th>Updates</th><th>Median Age</th>
             </tr>
           </thead>
           <tbody>${rows}</tbody>
@@ -2852,8 +2866,9 @@ async function copyShareableGhostReport() {
   const lines = [
     `# Ghostless Ghost Index Report (${dateStr})`,
     `Indexed **${(data.total_open_roles || 0).toLocaleString()}** listings across **${data.total_companies}** companies.`,
-    `Recent age signals (<7d): **${data.overall_fresh_pct}%** | Older / flagged (>45d or update gap >=21d): **${data.overall_ghost_pct}%**`,
-    `Heuristics only, not proof of ghost jobs or active hiring. ATS dates can change or fall back to first-indexed dates. The index may include labeled illustrative examples.`,
+    `Recent age signals (≤7d): **${data.overall_fresh_pct}%** | Older / flagged: **${data.overall_ghost_pct}%**`,
+    `Open >45d: ${data.stale_over45_count} (${data.stale_over45_pct}%) · Refreshed ≤45d (≥21d update gap): ${data.refreshed_under45_count} (${data.refreshed_under45_pct}%)`,
+    `ATS date heuristics only, not proof of ghost jobs or active hiring. The index may include labeled illustrative examples.`,
     ``,
     `### Most Recent Date Signals`,
     ...cleanest.map((c, i) => `${i + 1}. **${c.company_name}** (${c.health_grade}) — ${c.total_open} listings · ${c.fresh_pct}% recent · ${c.ghost_pct}% older / flagged · ${medianLabel(c)} median`),

@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 import pytest
 
 import test_accounts_browser as accounts
+from jobos import seo
 from jobos.db import get_conn
 from jobos.saas import billing
 from jobos.saas.routes import RUNTIME
@@ -56,10 +57,11 @@ def test_company_to_workspace_handoff(live, width, height, theme):
     expect(page.locator("html")).to_have_attribute("data-theme", "dark")
     if theme == "light":
         page.locator("#themeBtn").click()
-    for path in ("/", "/ghost-index", "/companies", "/jobs", "/privacy", "/terms"):
+    for path in ("/", "/report", "/ghost-index", "/companies", "/jobs", "/privacy", "/terms"):
         page.goto(origin + path)
         expect(page.locator("html")).to_have_attribute("data-theme", theme)
         if path == "/":
+            expect(page.locator("header").get_by_role("link", name="Report")).to_have_attribute("href", "/report")
             expect(page.locator("#heroStrip h1")).to_have_text("See how old a job really is before you apply.")
             expect(page.locator(".index-context")).to_contain_text("ATS feeds")
             expect(page.locator("#main .apply-link").first).to_be_visible()
@@ -67,6 +69,13 @@ def test_company_to_workspace_handoff(live, width, height, theme):
                 box = page.locator("#main .apply-link").first.bounding_box()
                 print("Guest Apply bottom", theme, box["y"] + box["height"])
                 assert box["y"] + box["height"] <= 760
+        elif path == "/report":
+            expect(page.get_by_role("heading", level=1)).to_have_text("2026 Tech ATS Listing-Age Report")
+            expect(page.locator(".study-kpis .stat")).to_have_count(4)
+            expect(page.locator(".platforms tbody tr")).to_have_count(4)
+            expect(page.locator(".study-distribution")).to_contain_text("Refreshed ≤45d")
+            expect(page.locator(".share-bar a[download]")).to_have_count(2)
+            expect(page.locator("header a[aria-current]")).to_have_text("Report")
         elif path == "/ghost-index":
             expect(page.get_by_label("Minimum open roles")).to_have_value("10")
         elif path in ("/companies", "/jobs"):
@@ -88,6 +97,10 @@ def test_company_to_workspace_handoff(live, width, height, theme):
             expect(page.locator("#actions button")).to_have_count(0)
             expect(action).to_have_attribute("href", "/auth/login?next=/?workspace=scouts")
         else:
+            if path.startswith("/companies/"):
+                expect(page.locator(".split-note")).to_contain_text("open >45d")
+                expect(page.locator(".split-note")).to_contain_text("refreshed at ≤45d")
+                expect(page.get_by_role("link", name="Share Card (PNG)")).to_have_attribute("href", path + "/card.png")
             expect(page.locator(".stats .stat")).to_have_count(4)
             expect(page.locator(".stack")).to_be_visible()
             expect(page.locator(".source-meta")).to_contain_text("Date grade")
@@ -146,8 +159,33 @@ def test_ghost_index_spotlights_and_fresh_actions(live, width):
         conn.execute("UPDATE jobs SET days_open=65, freshness_tier='GHOST' WHERE company_name='Databricks'")
         conn.execute("UPDATE jobs SET days_open=6, freshness_tier='ACTIVE' WHERE company_name='Confluent'")
         conn.execute("UPDATE jobs SET days_open=2, repost_count=1 WHERE job_hash='Confluent-0'")
+    seo.rebuild_seo_snapshot()
     page, errors = accounts.new_page(browser, origin, width=width)
+    page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+    page.on("request", lambda req: errors.append(req.url) if urlsplit(req.url).hostname != "localhost" else None)
+    page.locator("header").get_by_role("link", name="Report").click()
+    expect(page.locator(".recent li a").first).to_have_attribute("href", "/companies/stripe")
+    expect(page.locator(".oldest li a").first).to_have_attribute("href", "/companies/databricks")
+    accounts.no_horizontal_overflow(page)
+    page.locator("#themeBtn").click()
+    accounts.no_horizontal_overflow(page)
+    page.evaluate("() => { navigator.clipboard.writeText = async text => { window.copied = text; }; }")
+    page.get_by_role("button", name="Copy Report Summary").click()
+    expect(page.get_by_role("button", name="Copied!")).to_be_visible()
+    assert page.evaluate("window.copied").endswith("/report")
+    with page.expect_download() as png:
+        page.get_by_role("link", name="Download Report Card (PNG)").click()
+    assert png.value.path().read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    page.locator(".oldest li a").first.click()
+    page.evaluate("() => { navigator.clipboard.writeText = async () => { throw Error('Clipboard blocked'); }; }")
+    page.get_by_role("button", name="Copy summary").click()
+    summary = page.get_by_label("Copy this summary manually")
+    expect(summary).to_be_focused()
+    assert "12 (100.0%) open >45d" in summary.input_value() and summary.input_value().endswith("/companies/databricks")
+    accounts.no_horizontal_overflow(page)
     page.goto(origin + "/ghost-index")
+    expect(page.locator(".flag-split")).to_contain_text("Open >45d 12")
+    expect(page.locator(".flag-split")).to_contain_text("Refreshed ≤45d 0")
     expect(page.locator(".spotlight.fresh a").first).to_have_attribute("href", "/companies/stripe")
     expect(page.locator(".spotlight.older a").first).to_have_attribute("href", "/companies/databricks")
     rows = page.locator(".ghost-tbl tbody tr")
@@ -160,6 +198,19 @@ def test_ghost_index_spotlights_and_fresh_actions(live, width):
     expect(page.locator("#activeCriteria")).to_contain_text("Fresh ≤7d")
     expect(page.locator(".job-card").nth(9)).to_be_visible()
     assert not errors, errors
+
+
+def test_study_works_without_javascript(live):
+    browser, origin = live
+    page = browser.new_page(java_script_enabled=False, viewport={"width": 390, "height": 844})
+    page.goto(origin + "/report")
+    expect(page.locator("h1")).to_have_text("2026 Tech ATS Listing-Age Report")
+    expect(page.locator(".study-lead")).to_contain_text("14 active roles")
+    expect(page.get_by_role("link", name="Download Full CSV")).to_have_attribute("href", "/api/ghost-index.csv")
+    expect(page.locator("button[data-copy-summary]")).to_be_hidden()
+    expect(page.locator("#methodology")).to_contain_text("evergreen")
+    accounts.no_horizontal_overflow(page)
+    assert not page.context.cookies()
 
 
 def test_untrusted_listing_text_is_inert_and_checkout_wall_is_actionable(live, monkeypatch):

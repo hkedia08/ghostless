@@ -1,3 +1,5 @@
+import csv
+import io
 import json
 import struct
 from contextlib import closing
@@ -86,7 +88,7 @@ def test_robots_and_sitemap(client, monkeypatch, base):
     assert root.tag == f"{{{NS['s']}}}urlset"
     urls = root.findall("s:url", NS)
     assert [url.findtext("s:loc", namespaces=NS) for url in urls] == [
-        canonical + path for path in ("/", "/ghost-index", "/companies", "/jobs", "/pricing", "/privacy", "/terms",
+        canonical + path for path in ("/", "/ghost-index", "/report", "/companies", "/jobs", "/pricing", "/privacy", "/terms",
                                       "/jobs/india", "/jobs/us", "/jobs/europe", "/jobs/remote")
     ]
     assert all(0 < float(url.findtext("s:priority", namespaces=NS)) <= 1 for url in urls)
@@ -295,21 +297,25 @@ def test_canonical_catalog_and_cold_start(live_index, monkeypatch):
     for alias, slug in aliases.items():
         response = live_index.get("/companies/" + alias, follow_redirects=False)
         assert response.status_code == 301 and response.headers["location"] == "/companies/" + slug
+        card = live_index.get(f"/companies/{alias}/card.png", follow_redirects=False)
+        assert card.status_code == 301 and card.headers["location"] == f"/companies/{slug}/card.png"
     assert live_index.get("/jobs/India", follow_redirects=False).headers["location"] == "/jobs/india"
     for path in ("/jobs/london", "/companies/no-such-employer", "/companies/%22", "/companies/-bad",
-                 "/companies/%3Cscript%3E", "/companies/" + "x" * 81):
+                 "/companies/%3Cscript%3E", "/companies/" + "x" * 81,
+                 "/companies/no-such-employer/card.png", "/companies/-bad/card.png", "/companies/%22/card.png"):
         res = live_index.get(path)
         assert res.status_code == 404 and res.headers["cache-control"] == "no-store"
         assert "frame-ancestors 'none'" in res.headers["content-security-policy"]
     for path in ("/companies/stripe", "/jobs/us"):
         assert 'content="noindex, follow"' in live_index.get(path).text
     monkeypatch.setitem(LIVE_INDEX_STATE, "running", True)
-    for path in ("/companies/stripe", "/jobs/us", "/api/jobs/hubs/europe"):
+    for path in ("/companies/stripe", "/jobs/us", "/api/jobs/hubs/europe", "/report", "/report/card.png",
+                 "/api/report", "/api/ghost-index.csv", "/companies/stripe/card.png"):
         res = live_index.get(path)
         assert res.status_code == 503 and res.headers["retry-after"] == "60"
         assert res.headers["cache-control"] == "no-store"
     sitemap = live_index.get("/sitemap.xml")
-    assert "max-age=60" in sitemap.headers["cache-control"] and len(ET.fromstring(sitemap.content)) == 11
+    assert "max-age=60" in sitemap.headers["cache-control"] and len(ET.fromstring(sitemap.content)) == 12
 
 
 def _role(i, location):
@@ -337,7 +343,8 @@ def test_directory_hubs_metadata_and_sitemap_are_snapshot_only(live_index, monke
     headers = {"Host": "spoof.invalid", "X-Forwarded-Host": "spoof.invalid"}
     res = live_index.get("/sitemap.xml", headers=headers)
     urls = ET.fromstring(res.content).findall("s:url", NS)
-    assert len(urls) == 12
+    assert len(urls) == 13
+    assert "https://jobs.example.test/report</loc>" in res.text
     assert "/companies/stripe" in res.text and "/companies/wise" not in res.text and "spoof" not in res.text
     titles, descriptions = set(), set()
     for entry in urls:
@@ -348,7 +355,9 @@ def test_directory_hubs_metadata_and_sitemap_are_snapshot_only(live_index, monke
         page = PageMetadata(response.text)
         assert page.values("link", "rel", "canonical", "href") == [url]
         assert page.values("meta", "property", "og:url") == [url]
-        assert page.values("meta", "name", "twitter:image") == ["https://jobs.example.test/og-image.png"]
+        image = url + "/card.png" if url.endswith(("/report", "/companies/stripe")) else "https://jobs.example.test/og-image.png"
+        assert page.values("meta", "name", "twitter:image") == [image]
+        assert page.values("meta", "property", "og:image") == [image]
         assert response.headers["x-frame-options"] == "DENY"
         assert "connect-src 'self'" in response.headers["content-security-policy"]
         titles.add(page.title)
@@ -367,14 +376,103 @@ def test_directory_hubs_metadata_and_sitemap_are_snapshot_only(live_index, monke
     for path in ("/companies/wise", "/companies/stripe?page=2", "/jobs/india?loc=us"):
         assert 'content="noindex, follow"' in live_index.get(path).text
     for path in ("/companies", "/companies/stripe", "/jobs", "/jobs/india", "/api/companies/stripe",
-                 "/api/jobs/hubs/remote", "/sitemap.xml", "/og-image.png"):
+                 "/api/jobs/hubs/remote", "/sitemap.xml", "/og-image.png", "/report", "/api/report",
+                 "/report/card.png", "/companies/stripe/card.png", "/api/ghost-index.csv"):
         res = live_index.get(path)
         assert res.headers["etag"].startswith('W/"') and "public" in res.headers["cache-control"]
         assert "set-cookie" not in res.headers and "Cookie" not in res.headers.get("vary", "")
+        if path != "/og-image.png":
+            assert res.headers["cache-control"] == "public, max-age=900, stale-while-revalidate=3600"
         cached = live_index.get(path, headers={"If-None-Match": res.headers["etag"]})
         assert cached.status_code == 304 and not cached.content
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://new.example")
     assert "https://new.example/companies/stripe" in live_index.get("/sitemap.xml").text
+
+
+def test_report_age_boundaries_platform_medians_and_full_csv(live_index):
+    boards = {b["name"]: b for b in load_public_catalog()}
+    now = datetime.now(UTC)
+    jobs = []
+    for i, (days, gap) in enumerate([(0, 0), (3, 0), (4, 0), (7, 0), (21, 0), (22, 0),
+                                     (45, 20), (45, 21), (46, 21), (1051, 0)]):
+        published = now - timedelta(days=days)
+        jobs.append({**_role(i, "Remote"), "first_published_at": published.isoformat(),
+                     "updated_at": (published + timedelta(days=gap)).isoformat()})
+    jobs.append({**_role(30, "Remote"), "first_published_at": ""})
+    jobs.append({**_role(31, "Remote"), "url": "https://example.test/?ghostless_seed=1"})
+    other = next(b for b in boards.values() if b["ats_type"] == boards["Stripe"]["ats_type"] and b["name"] != "Stripe")
+    _persist_batch_results([(boards["Stripe"], jobs, True), (other, [_role(99, "Paris")], True)])
+    snap = seo.rebuild_seo_snapshot()
+    report = live_index.get("/api/report").json()
+    assert (report["total_roles"], report["active_companies"]) == (12, 2)
+    assert [report[k] for k in ("fresh_72h_count", "active_count", "aging_count", "refreshed_under45_count",
+                               "stale_over45_count", "unknown_count")] == [3, 3, 2, 1, 2, 1]
+    assert report["fresh_count"] == 5 and report["fresh_pct"] == 41.7
+    assert report["stale_over45_pct"] == 16.7 and report["refreshed_under45_pct"] == 8.3
+    assert report["ghost_count"] == snap.report.ghost_count == 3
+    assert [row["slug"] for row in report["freshest"]] == ["stripe"]
+    assert [row["slug"] for row in report["longest_sitting"]] == ["stripe"]
+    platform = next(p for p in report["platforms"] if p["ats_type"] == boards["Stripe"]["ats_type"])
+    assert len(report["platforms"]) == 4
+    assert (platform["board_count"], platform["total_roles"], platform["median_days_open"]) == (2, 12, 21)
+    assert (platform["fresh_pct"], platform["stale_over45_pct"]) == (41.7, 16.7)
+    company = live_index.get("/api/companies/stripe").json()
+    assert company["stale_over45_count"] + company["refreshed_under45_count"] == company["ghost_count"] == 3
+    assert company["stale_over45_pct"] == 18.2 and company["refreshed_under45_pct"] == 9.1
+    page = live_index.get("/report").text
+    assert "12 active roles audited directly across 2 public company ATS feeds" in page
+    assert "evergreen" in page and "HRIS" in page and "automated ATS timestamp heuristics" in page
+    assert "onclick=" not in page and "onclick=" not in live_index.get("/companies/stripe").text
+    csv_response = live_index.get("/api/ghost-index.csv")
+    assert csv_response.headers["content-type"].startswith("text/csv")
+    records = list(csv.DictReader(io.StringIO(csv_response.text)))
+    assert len(records) == 2 and sum(int(r["total_open"]) for r in records) == report["total_roles"]
+    assert next(r for r in records if r["slug"] == "stripe")["refreshed_under45_count"] == "1"
+
+
+def test_report_and_company_cards_follow_only_published_snapshots(live_index, monkeypatch):
+    board = next(b for b in load_public_catalog() if b["name"] == "Stripe")
+    _persist_batch_results([(board, [_role(1, "Paris")], True)])
+    seo.rebuild_seo_snapshot()
+    paths = ["/companies/stripe/card.png", "/report/card.png"]
+    originals = [live_index.get(path) for path in paths]
+    for png in originals:
+        assert png.status_code == 200 and png.headers["content-type"] == "image/png"
+        assert png.content[:8] == b"\x89PNG\r\n\x1a\n" and png.content[12:16] == b"IHDR"
+        assert struct.unpack(">II", png.content[16:24]) == (1200, 630)
+    assert originals[0].content != originals[1].content
+    _persist_batch_results([(board, [_role(1, "Paris"), _role(2, "Hyderabad")], True)])
+    with monkeypatch.context() as cached:
+        cached.setattr(seo.cards, "encode_png", lambda rows: pytest.fail("card re-rendered within one snapshot"))
+        for path, original in zip(paths, originals, strict=True):
+            assert live_index.get(path).content == original.content
+        assert live_index.get("/api/report").json()["total_roles"] == 1
+    seo.rebuild_seo_snapshot()
+    assert live_index.get("/api/report").json()["total_roles"] == 2
+    for path, original in zip(paths, originals, strict=True):
+        updated = live_index.get(path, headers={"If-None-Match": original.headers["etag"]})
+        assert updated.status_code == 200 and updated.content != original.content
+
+
+def test_report_limits_rankings_but_not_download_and_keeps_undated_roles(live_index):
+    boards = load_public_catalog()[:12]
+    now = datetime.now(UTC)
+    batch = []
+    for i, board in enumerate(boards):
+        roles = []
+        for j in range(10):
+            stamp = (now - timedelta(days=i * 100 + j)).isoformat() if i != 11 else ""
+            roles.append({**_role(10 * i + j, "London"), "first_published_at": stamp})
+        batch.append((board, roles, True))
+    _persist_batch_results(batch)
+    seo.rebuild_seo_snapshot()
+    report = live_index.get("/api/report").json()
+    assert report["unknown_count"] == 10 and report["active_companies"] == 12
+    assert len(report["freshest"]) == len(report["longest_sitting"]) == 10
+    assert report["freshest"][0]["name"] == boards[0]["name"]
+    assert [r["name"] for r in report["longest_sitting"]] == [b["name"] for b in boards[10:0:-1]]
+    assert "1,004.5d" in live_index.get("/report").text
+    assert len(list(csv.DictReader(io.StringIO(live_index.get("/api/ghost-index.csv").text)))) == 12
 
 
 def test_real_social_card_and_gated_posting_schema(client):
@@ -389,9 +487,6 @@ def test_real_social_card_and_gated_posting_schema(client):
 
 
 def test_age_median_includes_old_dates_not_unknowns_and_csv_is_safe(live_index):
-    import csv
-    import io
-
     from jobos.ghost_xray import compute_company_grade
     from jobos.scanner import parse_age_days, parse_jobs_from_response
 
@@ -412,7 +507,7 @@ def test_age_median_includes_old_dates_not_unknowns_and_csv_is_safe(live_index):
     for path in ("/companies/canonical", "/jobs/remote"):
         html = live_index.get(path).text
         assert 'aria-label="Fresh: 0, Active: 0, Aging: 0, Older / flagged: 2, Undated: 4"' in html
-        assert "<dd>33.3%</dd>" in html and "<dd>1075d</dd>" in html
+        assert "<dd>33.3%</dd>" in html and "<dd>1,075d</dd>" in html
         assert html.count("AGE UNKNOWN") == 4
         assert html.count('class="job-listing"') == (6 if path.startswith("/companies") else 4)
     jobs = live_index.get("/api/jobs?freshness=no_ghost").json()["items"]

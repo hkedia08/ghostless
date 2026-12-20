@@ -7,8 +7,6 @@ import json
 import os
 import re
 import statistics
-import struct
-import zlib
 from collections import Counter, defaultdict
 from collections.abc import Mapping
 from contextlib import closing
@@ -23,9 +21,10 @@ from xml.sax.saxutils import escape as xml_escape
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
+from . import cards
 from .db import active_db_path, get_conn, utc_now
 from .ghost_xray import _safe_http_url, compute_company_grade, parse_iso_datetime
-from .live_index import LIVE_INDEX_STATE, company_summaries
+from .live_index import LIVE_INDEX_STATE, company_summaries, flagged_split
 from .scanner import EUROPE_LOC_RE, INDIA_LOC_RE, REMOTE_LOC_RE, US_ONLY_RE
 
 router = APIRouter()
@@ -65,7 +64,7 @@ def theme_head() -> str:
     return _PUBLIC.with_name("theme.html").read_text(encoding="utf-8")
 
 
-THEME_BUTTON = """<button id="themeBtn" type="button" aria-label="Toggle Light or Dark theme" onclick="toggleTheme()">
+THEME_BUTTON = """<button id="themeBtn" type="button" aria-label="Toggle Light or Dark theme">
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
     <g class="theme-sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/></g>
     <path class="theme-moon" d="M21 13a9 9 0 0 1-10-10 9 9 0 1 0 10 10Z"/>
@@ -80,9 +79,11 @@ def _monogram(name: str) -> str:
     return f'<span aria-hidden="true" class="monogram hue-{value % 6}">{initials or "•"}</span>'
 
 
+PLATFORMS = {"greenhouse": "Greenhouse", "ashby": "Ashby", "lever": "Lever", "smartrecruiters": "SmartRecruiters"}
+
+
 def _source(ats: str) -> str:
-    names = {"greenhouse": "Greenhouse", "ashby": "Ashby", "lever": "Lever", "smartrecruiters": "SmartRecruiters"}
-    return names.get(ats.lower(), "Company ATS")
+    return PLATFORMS.get(ats.lower(), "Company ATS")
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +120,12 @@ class CompanySeoRecord:
     health_grade: str
     jobs: tuple[JobCard, ...]
     fresh_tier_count: int
+    fresh_count: int
+    fresh_pct: float
+    stale_over45_count: int
+    stale_over45_pct: float
+    refreshed_under45_count: int
+    refreshed_under45_pct: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,6 +144,35 @@ class RegionSeoRecord:
     health_grade: str
 
 
+@dataclass(frozen=True, slots=True)
+class PlatformStats:
+    ats_type: str
+    board_count: int
+    total_roles: int
+    fresh_pct: float
+    stale_over45_pct: float
+    median_days_open: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class Report:
+    total_roles: int
+    active_companies: int
+    fresh_72h_count: int
+    fresh_72h_pct: float
+    fresh_count: int
+    fresh_pct: float
+    active_count: int
+    aging_count: int
+    unknown_count: int
+    ghost_count: int
+    stale_over45_count: int
+    stale_over45_pct: float
+    refreshed_under45_count: int
+    refreshed_under45_pct: float
+    platforms: tuple[PlatformStats, ...]
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class SeoSnapshot:
     database: Path
@@ -145,6 +181,9 @@ class SeoSnapshot:
     companies: Mapping[str, CompanySeoRecord]
     aliases: Mapping[str, str]
     regions: Mapping[str, RegionSeoRecord]
+    report: Report
+    freshest: tuple[CompanySeoRecord, ...]
+    longest_sitting: tuple[CompanySeoRecord, ...]
 
 
 _SNAPSHOT: SeoSnapshot | None = None
@@ -155,6 +194,35 @@ def get_seo_snapshot() -> SeoSnapshot | None:
     return snap if snap and snap.database == active_db_path() else None
 
 
+def _report(companies: list[CompanySeoRecord], ages: dict[str, list[int]]) -> Report:
+    platforms = []
+    for ats in PLATFORMS:
+        group = [c for c in companies if c.ats_type == ats]
+        total = sum(c.total_open for c in group)
+        dated = ages.get(ats)
+        platforms.append(PlatformStats(
+            ats, len(group), total,
+            round(100 * sum(c.fresh_count for c in group) / total, 1) if total else 0.0,
+            round(100 * sum(c.stale_over45_count for c in group) / total, 1) if total else 0.0,
+            statistics.median(dated) if dated else None,
+        ))
+    total = sum(c.total_open for c in companies)
+    fresh_3 = sum(c.fresh_72h_count for c in companies)
+    fresh_7 = sum(c.fresh_count for c in companies)
+    # This chart uses age intervals. ACTIVE can also contain recently edited <=3d listings.
+    active = sum(c.active_count + c.fresh_tier_count for c in companies) - fresh_3
+    aging = sum(c.aging_count for c in companies)
+    flagged = sum(c.ghost_count for c in companies)
+    return Report(
+        total_roles=total, active_companies=len(companies),
+        fresh_72h_count=fresh_3, fresh_72h_pct=round(100 * fresh_3 / total, 1) if total else 0.0,
+        fresh_count=fresh_7, fresh_pct=round(100 * fresh_7 / total, 1) if total else 0.0,
+        active_count=active, aging_count=aging, unknown_count=total - fresh_3 - active - aging - flagged,
+        ghost_count=flagged, **flagged_split(total, flagged, sum(c.stale_over45_count for c in companies)),
+        platforms=tuple(platforms),
+    )
+
+
 def rebuild_seo_snapshot() -> SeoSnapshot:
     global _SNAPSHOT
     by_company = defaultdict(list)
@@ -163,12 +231,14 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
     recent = defaultdict(Counter)
     tiers = defaultdict(Counter)
     ages = defaultdict(list)
+    platform_ages = defaultdict(list)
     with closing(get_conn()) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
         rows = conn.execute("SELECT name, slug, tier, domain, ats_type, career_url, health_ok, last_checked_at"
                             " FROM companies ORDER BY tier, name").fetchall()
         aliases = {r[0].lower(): r[1] for r in conn.execute("SELECT alias, company_slug FROM company_slug_aliases")}
         slugs = {r["name"]: r["slug"] or canonical_slug(r["name"]) for r in rows}
+        platforms = {r["name"]: (r["ats_type"] or "").lower() for r in rows}
         summaries = {r["company_name"]: r for r in company_summaries(conn, public=True)}
         for job in conn.execute("""
             SELECT company_name, title, location, region, work_mode, salary_text, ats_type, url, freshness_tier, days_open, date_known,
@@ -176,6 +246,8 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
             ORDER BY CASE freshness_tier WHEN 'FRESH' THEN 0 WHEN 'ACTIVE' THEN 1 WHEN 'AGING' THEN 2
                      WHEN 'GHOST' THEN 3 ELSE 4 END, days_open ASC NULLS LAST, fit_score DESC, job_hash"""):
             slug = slugs.get(job["company_name"])
+            if slug and job["date_known"] and job["days_open"] is not None:
+                platform_ages[platforms[job["company_name"]]].append(job["days_open"])
             url = _safe_http_url(job["url"])
             if not slug or not url:
                 continue
@@ -216,11 +288,14 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
             continue
         stats = summaries.get(name, {})
         companies[slug] = CompanySeoRecord(
-            name, slug, row["tier"], row["domain"] or "", row["ats_type"] or "", _safe_http_url(row["career_url"]),
+            name, slug, row["tier"], row["domain"] or "", platforms[name], _safe_http_url(row["career_url"]),
             row["health_ok"] == 1, row["last_checked_at"] or "", stats.get("total_open", 0),
             stats.get("fresh_72h_count", 0), stats.get("active_count", 0), stats.get("aging_count", 0),
             stats.get("ghost_count", 0), stats.get("median_days_open"), stats.get("reposted_jobs", 0),
             stats.get("health_grade", "N/A"), tuple(by_company[slug]), stats.get("fresh_tier_count", 0),
+            stats.get("fresh_count", 0), stats.get("fresh_pct", 0.0),
+            stats.get("stale_over45_count", 0), stats.get("stale_over45_pct", 0.0),
+            stats.get("refreshed_under45_count", 0), stats.get("refreshed_under45_pct", 0.0),
         )
     regions = {}
     for region, label in REGIONS.items():
@@ -236,8 +311,14 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
             label, total, recent[region].total(), flagged_pct, len(top), tuple(top[:20]), tuple(by_region[region]),
             bucket["ACTIVE"], bucket["AGING"], bucket["GHOST"], median, grade,
         )
-    snap = SeoSnapshot(active_db_path(), utc_now(), sum(c.total_open for c in companies.values()),
-                       MappingProxyType(companies), MappingProxyType(aliases), MappingProxyType(regions))
+    populated = [c for c in companies.values() if c.total_open]
+    report = _report(populated, platform_ages)
+    eligible = [c for c in populated if c.total_open >= 10 and c.median_days_open is not None]
+    freshest = sorted(eligible, key=lambda c: (-c.fresh_pct, -c.fresh_72h_count / c.total_open, -c.total_open, c.name))
+    longest = sorted(eligible, key=lambda c: (-c.median_days_open, -c.stale_over45_pct, c.name))
+    snap = SeoSnapshot(active_db_path(), utc_now(), report.total_roles,
+                       MappingProxyType(companies), MappingProxyType(aliases), MappingProxyType(regions),
+                       report, tuple(freshest[:10]), tuple(longest[:10]))
     _SNAPSHOT = snap
     return snap
 
@@ -277,9 +358,10 @@ def public_page(path: str, title: str, description: str, content: str, *, extra:
     url = base + path
     schema = {"@type": "CollectionPage" if path.startswith(("/companies", "/jobs")) else "WebPage",
               "url": url, "name": title, "description": description}
+    image = path + "/card.png" if path == "/report" or path.startswith("/companies/") else "/og-image.png"
     fields = {
         "theme_head": theme_head(), "theme_button": THEME_BUTTON,
-        "canonical": escape(url), "image": escape(base + "/og-image.png"), "description": escape(description),
+        "canonical": escape(url), "image": escape(base + image), "description": escape(description),
         "title": escape(title), "content": content, "support": escape(support), "mailto": mailto,
         "metadata": jsonld(schema) + extra + ('<meta name="robots" content="noindex, follow">' if noindex else ""),
     }
@@ -302,7 +384,7 @@ def _cold(snap: SeoSnapshot | None) -> bool:
 
 @lru_cache(maxsize=2)
 def _sitemap_xml(snap: SeoSnapshot | None, base: str, today: str, cold: bool) -> str:
-    paths = {"/": "1.0", "/ghost-index": "0.8", "/companies": "0.8", "/jobs": "0.8",
+    paths = {"/": "1.0", "/ghost-index": "0.8", "/report": "0.9", "/companies": "0.8", "/jobs": "0.8",
              "/pricing": "0.7", "/privacy": "0.4", "/terms": "0.4"}
     entries = {path: (priority, today) for path, priority in paths.items()}
     for region in REGIONS:
@@ -336,6 +418,29 @@ def _company_link(c: CompanySeoRecord) -> str:
     return f'<a href="/companies/{c.slug}">{escape(c.name)}</a>'
 
 
+REPORT_COLUMNS = (
+    "name", "slug", "ats_type", "total_open", "fresh_72h_count", "fresh_count", "fresh_pct", "median_days_open",
+    "ghost_count", "stale_over45_count", "stale_over45_pct", "refreshed_under45_count", "refreshed_under45_pct",
+    "health_grade", "health_ok", "last_checked_at",
+)
+
+
+def report_row(company: CompanySeoRecord) -> dict:
+    return {key: getattr(company, key) for key in REPORT_COLUMNS}
+
+
+@router.get("/api/report")
+def report_api(request: Request):
+    snap = get_seo_snapshot()
+    if not snap or _cold(snap):
+        return _error(True, cold=True)
+    return _cached(request, JSONResponse({
+        "generated_at": snap.generated_at, **asdict(snap.report),
+        "freshest": [report_row(c) for c in snap.freshest],
+        "longest_sitting": [report_row(c) for c in snap.longest_sitting],
+    }))
+
+
 def _signal_counts(record: CompanySeoRecord | RegionSeoRecord) -> tuple[int, int]:
     """Regional lists omit flagged roles; charts cover the whole index with disjoint tiers."""
     if isinstance(record, RegionSeoRecord):
@@ -343,13 +448,7 @@ def _signal_counts(record: CompanySeoRecord | RegionSeoRecord) -> tuple[int, int
     return record.total_open, record.fresh_tier_count
 
 
-def _distribution(record: CompanySeoRecord | RegionSeoRecord, *, legend: bool = False) -> str:
-    total, fresh = _signal_counts(record)
-    unknown = total - fresh - record.active_count - record.aging_count - record.ghost_count
-    buckets = [("fresh", "Fresh", fresh), ("active", "Active", record.active_count),
-               ("aging", "Aging", record.aging_count), ("ghost", "Older / flagged", record.ghost_count)]
-    if unknown > 0:
-        buckets.append(("unknown", "Undated", unknown))
+def _age_bar(buckets: list[tuple[str, str, int]], legend: bool) -> str:
     label = ", ".join(f"{name}: {count:,}" for _, name, count in buckets)
     segments = "".join(f'<span class="fx-{key}" style="flex:{count}"></span>' for key, _, count in buckets)
     html = f'<div class="stack" role="img" aria-label="{label}">{segments}</div>'
@@ -359,9 +458,132 @@ def _distribution(record: CompanySeoRecord | RegionSeoRecord, *, legend: bool = 
     return html
 
 
+def _distribution(record: CompanySeoRecord | RegionSeoRecord, *, legend: bool = False) -> str:
+    total, fresh = _signal_counts(record)
+    unknown = total - fresh - record.active_count - record.aging_count - record.ghost_count
+    buckets = [("fresh", "Fresh", fresh), ("active", "Active", record.active_count),
+               ("aging", "Aging", record.aging_count), ("ghost", "Older / flagged", record.ghost_count)]
+    if unknown > 0:
+        buckets.append(("unknown", "Undated", unknown))
+    return _age_bar(buckets, legend)
+
+
+def _share_links(path: str, label: str, summary: str, copy_label: str) -> str:
+    text = escape(f"{summary} {_public_base_url()}{path}")
+    return (f'<a class="action" href="{path}/card.png" download="ghostless-{path.split("/")[-1]}.png">{label}</a>'
+            f'<button type="button" hidden aria-live="polite" data-copy-summary="{text}">{copy_label}</button>'
+            f'<noscript><p>{text}</p></noscript>')
+
+
+def _split_text(record: CompanySeoRecord | Report) -> str:
+    return (f"{record.stale_over45_count:,} ({record.stale_over45_pct:.1f}%) open >45d; "
+            f"{record.refreshed_under45_count:,} ({record.refreshed_under45_pct:.1f}%) refreshed at ≤45d "
+            "with an update gap of ≥21 days.")
+
+
+def _days(age: float | None) -> str:
+    return f"{age:,.1f}".removesuffix(".0") + "d" if age is not None else "Unknown"
+
+
+def _ranking(rows: tuple[CompanySeoRecord, ...], *, fresh: bool) -> str:
+    title = "Top 10 Freshest Active Hirers" if fresh else "Top 10 Longest-Sitting Pipelines"
+    caption = "Share dated ≤7 days and unflagged" if fresh else "Median age of dated listings"
+    html = (f'<section class="ranking {"recent" if fresh else "oldest"}"><h2>{title}</h2>'
+            f'<p>{caption} · 10+ roles</p>')
+    if not rows:
+        return html + "<p>No feeds with enough roles and known dates yet.</p></section>"
+    maximum = max(1, rows[0].median_days_open or 0)
+    html += "<ol>"
+    for i, c in enumerate(rows, 1):
+        age = _days(c.median_days_open)
+        value = f"{c.fresh_pct:.1f}%" if fresh else age
+        width = c.fresh_pct if fresh else 100 * (c.median_days_open or 0) / maximum
+        detail = f"{age} median" if fresh else f"{c.stale_over45_pct:.1f}% open &gt;45d"
+        html += (f'<li><a href="/companies/{c.slug}"><span class="rank">{i:02}</span>'
+                 f'<span class="rank-name">{escape(c.name)}<small>{c.total_open:,} roles · {detail}</small></span>'
+                 f'<span class="meter" aria-hidden="true"><span style="width:{width:.2f}%"></span></span>'
+                 f'<strong>{value}</strong></a></li>')
+    return html + "</ol></section>"
+
+
+def _platform_table(report: Report) -> str:
+    rows = []
+    for p in report.platforms:
+        fresh = f"{p.fresh_pct:.1f}%" if p.total_roles else "—"
+        old = f"{p.stale_over45_pct:.1f}%" if p.total_roles else "—"
+        rows.append(f'<tr><th scope="row">{_source(p.ats_type)}</th><td>{p.board_count:,}</td>'
+                    f'<td>{p.total_roles:,}</td><td>{fresh}</td><td>{old}</td><td>{_days(p.median_days_open)}</td></tr>')
+    return ('<h2>ATS platform comparison</h2><table class="platforms"><caption>Active feeds by platform. '
+            'Medians use individual dated roles, not company averages.</caption><thead><tr>'
+            '<th>Platform</th><th>Boards</th><th>Roles</th><th>Fresh ≤7d</th><th>Open &gt;45d</th>'
+            '<th>Median age</th></tr></thead><tbody>' + "".join(rows) + "</tbody></table>")
+
+
+def _study(snap: SeoSnapshot) -> str:
+    r = snap.report
+    audited = f"{r.total_roles:,} active roles audited directly across {r.active_companies:,} public company ATS feeds"
+    summary = (f"Ghostless: {r.total_roles:,} roles across {r.active_companies:,} ATS feeds. "
+               f"{r.fresh_pct:.1f}% fresh within 7 days. {_split_text(r)} ATS dates, not hiring verdicts.")
+    buckets = [
+        ("fresh", "Fresh ≤3d", r.fresh_72h_count), ("active", "Active 4–21d", r.active_count),
+        ("aging", "Aging 22–45d", r.aging_count), ("refreshed", "Refreshed ≤45d (+21d gap)", r.refreshed_under45_count),
+        ("ghost", "Open &gt;45d", r.stale_over45_count),
+    ]
+    if r.unknown_count:
+        buckets.append(("unknown", "Undated", r.unknown_count))
+    metrics = [
+        ("Total indexed roles", f"{r.total_roles:,}", f"{r.active_companies:,} active feeds"),
+        ("Fresh ≤3d / ≤7d", f"{r.fresh_72h_count:,} / {r.fresh_count:,}", f"{r.fresh_72h_pct:.1f}% / {r.fresh_pct:.1f}% · unflagged"),
+        ("Open &gt;45d", f"{r.stale_over45_count:,}", f"{r.stale_over45_pct:.1f}% of all listings"),
+        ("Refreshed ≤45d", f"{r.refreshed_under45_count:,}", f"{r.refreshed_under45_pct:.1f}% · ≥21d update gap"),
+    ]
+    kpis = "".join(f'<div class="stat"><dt>{k}</dt><dd>{v}<small>{note}</small></dd></div>' for k, v, note in metrics)
+    stamp = parse_iso_datetime(snap.generated_at)
+    return f"""
+        <p class="study-lead">{audited}</p>
+        <p class="study-stamp">Snapshot · {stamp:%d %b %Y, %H:%M} UTC · <a href="#methodology">How we count</a></p>
+        <dl class="stats study-kpis">{kpis}</dl>
+        <div class="study-distribution">{_age_bar(buckets, True)}</div>
+        <div class="cta share-bar">
+          {_share_links("/report", "Download Report Card (PNG)", summary, "Copy Report Summary")}
+          <a class="action" href="/api/ghost-index.csv" download>Download Full CSV</a>
+          <a href="/ghost-index">Explore Ghost Index →</a>
+        </div>
+        <div class="rankings">{_ranking(snap.freshest, fresh=True)}{_ranking(snap.longest_sitting, fresh=False)}</div>
+        {_platform_table(r)}
+        <section id="methodology"><h2>How we count</h2>
+          <p>These automated ATS timestamp heuristics describe listing age, not hiring intent. An older
+          listing can be an evergreen pipeline. Edits and HRIS syncs can change timestamps. Neither
+          signal proves a role is fake, closed or still hiring. Check the employer’s site before applying.</p>
+          <p>Each listing in the public snapshot counts once. Age is measured in whole days since the first
+          published timestamp, falling back to the update date when publication is unavailable.
+          A listing over 45 days old counts only as open &gt;45d, even if updated. A newer listing counts
+          as refreshed only when its update is at least 21 days after publication.</p>
+          <p>Fresh counts exclude flagged roles; the 7-day figure includes the first 3 days.
+          Percentages use all listings in each group, including undated roles. Medians exclude unknown dates.
+          Rankings require at least 10 roles and one known date. Feeds can retain their last successful
+          listings when a refresh fails. The CSV includes every active company, not just the top ten.</p>
+        </section>"""
+
+
+@router.get("/report")
+def report_page(request: Request):
+    snap = get_seo_snapshot()
+    if _cold(snap):
+        return _error(False, cold=True)
+    if snap and snap.total_jobs:
+        content = _study(snap)
+    else:
+        content = '<p>No public listings to audit yet. Check back after the next index refresh.</p>'
+    html = public_page("/report", "2026 Tech ATS Listing-Age Report",
+                       "Compare recent listings, roles open over 45 days and timestamp refreshes across public tech ATS feeds.",
+                       content, noindex=not snap or not snap.total_jobs)
+    return _cached(request, HTMLResponse(html))
+
+
 def _stats(record: CompanySeoRecord | RegionSeoRecord, source: str, updated: str) -> str:
     total, fresh = _signal_counts(record)
-    median = f"{record.median_days_open:g}d" if record.median_days_open is not None else "Unknown"
+    median = _days(record.median_days_open)
     flagged = f"{100 * record.ghost_count / total:.1f}%" if total else "—"
     grade = record.health_grade
     color = {"A+": "g-a", "A": "g-a", "B": "g-b", "C": "g-c", "N/A": "fx-unknown"}.get(grade, "g-f")
@@ -374,9 +596,11 @@ def _stats(record: CompanySeoRecord | RegionSeoRecord, source: str, updated: str
         ("Median Listing Age", median),
     ]
     cards = "".join(f'<div class="stat"><dt>{label}</dt><dd>{value}</dd></div>' for label, value in metrics)
+    split = (f'<p class="split-note"><strong>Flagged listings:</strong> {escape(_split_text(record))}</p>'
+             if isinstance(record, CompanySeoRecord) and total else "")
     return (f'<div class="source-meta">{_monogram(record.name)}<span class="badge">{escape(source)}</span>'
             f'<span class="grade-pill {color}">Date grade {escape(grade)}</span><span>{stamp}</span></div>'
-            f'<dl class="stats">{cards}</dl>{_distribution(record, legend=True)}')
+            f'<dl class="stats">{cards}</dl>{_distribution(record, legend=True)}{split}')
 
 
 def _job_listing(job: JobCard) -> str:
@@ -479,6 +703,33 @@ def _error(api: bool, cold: bool = False):
             else HTMLResponse(f'<h1>{message}</h1><a href="/">Openings</a>', 503 if cold else 404, headers=headers))
 
 
+@lru_cache(maxsize=1)
+def _card_renderer(snap: SeoSnapshot):
+    # Scope the slug LRU to one immutable generation, without retaining older snapshots per card.
+    @lru_cache(maxsize=128)
+    def render(slug: str | None) -> bytes:
+        if slug is None:
+            return cards.report_card(snap)
+        c = snap.companies[slug]
+        return cards.company_card(c, snap.generated_at, _source(c.ats_type), _days(c.median_days_open))
+
+    return render
+
+
+def _card_response(request: Request, snap: SeoSnapshot, slug: str | None = None) -> Response:
+    png = _card_renderer(snap)(slug)
+    return _cached(request, Response(png, media_type="image/png"))
+
+
+@router.get("/report/card.png")
+def report_card(request: Request):
+    snap = get_seo_snapshot()
+    if not snap or _cold(snap):
+        return _error(False, cold=True)
+    return _card_response(request, snap)
+
+
+@router.get("/companies/{slug}/card.png")
 @router.get("/companies/{slug}")
 @router.get("/api/companies/{slug}")
 @router.get("/jobs/{slug}")
@@ -487,6 +738,7 @@ def listing_page(request: Request, slug: str):
     path = request.url.path
     api = path.startswith("/api/")
     company = "/companies/" in path
+    card = path.endswith("/card.png")
     snap = get_seo_snapshot()
     if not SLUG.fullmatch(slug):
         return _error(api)
@@ -496,14 +748,19 @@ def listing_page(request: Request, slug: str):
     if not snap or key not in (snap.companies if company else snap.regions):
         return _error(api)
     if key != slug:
+        if card:
+            return RedirectResponse(f"/companies/{key}/card.png", 301)
         return RedirectResponse(path.rsplit("/", 1)[0] + "/" + key, 301)
     if _cold(snap):
         return _error(api, True)
+    if card:
+        return _card_response(request, snap, key)
     record = snap.companies[key] if company else snap.regions[key]
     if api:
         return _cached(request, JSONResponse({**asdict(record), "generated_at": snap.generated_at}))
     name = escape(record.name)
     extra = ""
+    share = ""
     if isinstance(record, CompanySeoRecord):
         title = f"{record.name} tech jobs & listing dates"
         description = f"Explore {record.name} jobs, compare listing ages and recent updates, and follow openings directly from the employer’s career feed."
@@ -514,7 +771,10 @@ def listing_page(request: Request, slug: str):
             org["sameAs"] = record.career_url
         extra = jsonld(org)
         stats = _stats(record, _source(record.ats_type), record.last_checked_at)
-        details = f"{record.reposted_jobs:,} listings with observed updates. An edit does not prove a repost."
+        summary = (f"{record.name} · {record.total_open:,} indexed roles. {record.fresh_pct:.1f}% fresh within 7 days. "
+                   f"{_split_text(record)} ATS date signals, not hiring verdicts.")
+        share = _share_links(path, "Share Card (PNG)", summary, "Copy summary")
+        details = f"Updates observed between crawls: {record.reposted_jobs:,} listings. An edit does not prove a repost."
         if not record.health_ok:
             details = "Last source check failed. Listings may be out of date. " + details
         peers = [c for c in snap.companies.values() if c.slug != key and c.total_open
@@ -534,7 +794,7 @@ def listing_page(request: Request, slug: str):
     body = f"""{stats}
         <div class="cta"><a class="action primary" data-event="seo_landing_cta" href="/?{escape(query)}&amp;freshness=no_ghost">Search &amp; filter {name} in Openings →</a>
         <a class="action" data-event="seo_landing_cta" href="/?{escape(query)}&amp;scout=1">Watch {name} in Career Scout</a>
-        <a href="{rss}">RSS feed</a></div><p class="signal-summary">{details}</p><h2>Indexed roles</h2>"""
+        <a href="{rss}">RSS feed</a>{share}</div><p class="signal-summary">{details}</p><h2>Indexed roles</h2>"""
     items = []
     for job in record.jobs:
         items.append((job.title, job.url))
@@ -549,8 +809,7 @@ def listing_page(request: Request, slug: str):
 @lru_cache(maxsize=1)
 def _png() -> bytes:
     """Draw the Ghostless wordmark and a listing card without a font or imaging dependency."""
-    width, height = 1200, 630
-    rows = [bytearray(b"\x00" + bytes((12, 20, 34)) * width) for _ in range(height)]
+    rows = [bytearray(b"\x00" + bytes((12, 20, 34)) * cards.WIDTH) for _ in range(cards.HEIGHT)]
 
     def rect(x, y, w, h, color):
         for row in rows[y:y+h]:
@@ -572,11 +831,7 @@ def _png() -> bytes:
     rect(284, 427, 320, 16, (145, 181, 255))
     rect(850, 383, 180, 56, (64, 196, 142))
 
-    def chunk(kind, body):
-        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
-
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b""))
+    return cards.encode_png(rows)
 
 
 @router.get("/og-image.png")

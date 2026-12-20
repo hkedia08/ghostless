@@ -234,6 +234,7 @@ async def _security_headers(request: Request, call_next):
     new_sid = None
     if _is_demo() and request.url.path.startswith("/api/") and not (
         request.url.path.startswith(("/api/jobs/hubs/", "/api/account", "/api/events"))
+        or request.url.path in {"/api/report", "/api/ghost-index.csv"}
         or re.fullmatch(r"/api/companies/[^/]+", request.url.path)
     ):
         sid, db_file, is_new = _resolve_demo_session(request.cookies.get(_DEMO_COOKIE))
@@ -658,6 +659,27 @@ def api_ghost_index(
     return result
 
 
+def _csv_cell(value):
+    return "'" + value if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")) else value
+
+
+@app.get("/api/ghost-index.csv")
+def ghost_index_csv(request: Request):
+    snap = seo.get_seo_snapshot()
+    if not snap or seo._cold(snap):
+        return seo._error(True, cold=True)
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(seo.REPORT_COLUMNS)
+    for company in snap.companies.values():
+        if company.total_open:
+            writer.writerow([_csv_cell(value) for value in seo.report_row(company).values()])
+    return seo._cached(request, Response(
+        buf.getvalue(), media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="ghostless-listing-ages.csv"'},
+    ))
+
+
 def _feed_base_url(request: Request) -> str:
     public_url = request.base_url
     forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
@@ -841,8 +863,7 @@ def api_export_csv(
     )
     for r in rows:
         values = [r[column] if column != "url" else _safe_http_url(r[column]) for column in columns]
-        writer.writerow(["'" + v if isinstance(v, str) and v.lstrip().startswith(("=", "+", "-", "@")) else v
-                         for v in values])
+        writer.writerow([_csv_cell(v) for v in values])
     return PlainTextResponse(
         buf.getvalue(),
         media_type="text/csv; charset=utf-8",

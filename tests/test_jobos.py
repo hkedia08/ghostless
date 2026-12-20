@@ -905,6 +905,15 @@ def test_live_index_isolation_ghost_index_rss_events_and_ui(tmp_path: Path, monk
         assert gi["total_companies"] == 2
         assert gi["total_open_roles"] == 4
         assert gi["overall_ghost_pct"] == 50.0
+        assert gi["stale_over45_count"] == gi["refreshed_under45_count"] == 1
+        assert gi["stale_over45_pct"] == gi["refreshed_under45_pct"] == 25.0
+        for row in [gi, *gi["items"]]:
+            assert row["stale_over45_count"] + row["refreshed_under45_count"] == row["ghost_count"]
+        stripe = client.get("/api/ghost-index?q=Stripe").json()
+        assert stripe["stale_over45_pct"] == 50.0 and stripe["refreshed_under45_count"] == 0
+        assert stripe["items"][0]["stale_over45_count"] == 1  # Long open AND updated; count it only once.
+        limited = client.get("/api/ghost-index?limit=1").json()
+        assert len(limited["items"]) == 1 and limited["ghost_count"] == 2
         assert all("health_grade" in row and "median_days_open" in row for row in gi["items"])
 
         # /api/feed.xml valid RSS 2.0 XML honoring filters
