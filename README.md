@@ -5,7 +5,7 @@
 [![Optional OIDC accounts](https://img.shields.io/badge/OIDC-optional%20accounts-215bd7.svg)](docs/accounts.md)
 [![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-336791.svg)](docs/accounts.md#configuration)
 [![HSTS and CSP](https://img.shields.io/badge/security-HSTS%20%2B%20CSP-23734b.svg)](docs/accounts.md#custom-domain-and-branded-entra-external-id)
-[![PyPI](https://img.shields.io/badge/PyPI-3.2.0-0a84ff.svg)](https://pypi.org/project/ghostless/)
+[![PyPI](https://img.shields.io/badge/PyPI-3.2.1-0a84ff.svg)](https://pypi.org/project/ghostless/)
 [![Watch 54s Launch Demo](https://img.shields.io/badge/YouTube-54s%20Launch%20Demo-ff0000.svg)](https://youtu.be/4lV5uaWrlj0)
 [![License: MIT](https://img.shields.io/badge/license-MIT-30d158.svg)](LICENSE)
 
@@ -246,3 +246,4 @@ or scanned PDFs offer paste instead. Complex PDF encodings remain best-effort.
 Vercel rewrite deployment and real employer application availability require
 post-deployment checks; the suite never submits applications.
 
+<!-- mcp-name: io.github.hkedia08/ghostless -->
