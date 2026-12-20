@@ -1,6 +1,7 @@
 # Ghostless v3 — Job search without a login, with an optional synced Workspace
 
-[![Live App](https://img.shields.io/badge/live%20index-200%2B%20ATS%20boards-0a84ff.svg)](https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io)
+[![Live App](https://img.shields.io/badge/live%20index-200%2B%20ATS%20boards-0a84ff.svg)](https://getghostless.vercel.app)
+[![Live Freshness Report](https://getghostless.vercel.app/report/badge.svg)](https://getghostless.vercel.app/report)
 [![Optional OIDC accounts](https://img.shields.io/badge/OIDC-optional%20accounts-215bd7.svg)](docs/accounts.md)
 [![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-336791.svg)](docs/accounts.md#configuration)
 [![HSTS and CSP](https://img.shields.io/badge/security-HSTS%20%2B%20CSP-23734b.svg)](docs/accounts.md#custom-domain-and-branded-entra-external-id)
@@ -8,7 +9,7 @@
 [![Watch 54s Launch Demo](https://img.shields.io/badge/YouTube-54s%20Launch%20Demo-ff0000.svg)](https://youtu.be/4lV5uaWrlj0)
 [![License: MIT](https://img.shields.io/badge/license-MIT-30d158.svg)](LICENSE)
 
-**[Search live openings](https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io)** · [Pricing](https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/pricing) · [Privacy](https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/privacy) · [Terms](https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/terms)
+**[Search live openings](https://getghostless.vercel.app)** · [Check Any Job URL](https://getghostless.vercel.app/check) · [Internships Radar](https://getghostless.vercel.app/internships) · [Live Report](https://getghostless.vercel.app/report) · [Pricing](https://getghostless.vercel.app/pricing) · [Privacy](https://getghostless.vercel.app/privacy) · [Terms](https://getghostless.vercel.app/terms)
 
 **Search as a guest.** No sign-in, install or résumé required. Ghostless indexes 200+ employer boards across Greenhouse, Ashby, Lever and SmartRecruiters. Check listing dates with Ghost X-Ray, match résumé keywords locally and track roles in your browser. Coverage depends on successful refreshes. Date signals are heuristics, not proof of active hiring or a ghost job. **Direct Apply** opens the employer’s listing; Ghostless never submits applications.
 
@@ -22,8 +23,8 @@
 
 ## Why Ghostless v3?
 
-Browse the [company directory](https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/companies)
-or [regional job hubs](https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/jobs)
+Browse the [company directory](https://getghostless.vercel.app/companies)
+or [regional job hubs](https://getghostless.vercel.app/jobs)
 without JavaScript. Open a company or region in search, subscribe via RSS, or prefill Career Scout.
 The guest Scout reviews up to 1,000 recent listings. Saved Workspace Scouts check the full visible index.
 
