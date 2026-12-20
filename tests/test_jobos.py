@@ -157,7 +157,12 @@ def test_vercel_routes_every_path_to_fixed_persistent_live_origin():
     import json
 
     config = json.loads((Path(__file__).resolve().parents[1] / "vercel.json").read_text(encoding="utf-8"))
+    assert config["framework"] is None and "functions" not in config
+    assert "api/" in (Path(__file__).resolve().parents[1] / ".vercelignore").read_text().splitlines()
     assert config["rewrites"] == [{
+        "source": "/",
+        "destination": "https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/",
+    }, {
         "source": "/:path*",
         "destination": "https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/:path*",
     }]
@@ -286,10 +291,12 @@ def test_explicit_company_always_returns_all_matches_in_openings_and_export(demo
     assert {row["url"] for row in rows} == {job["url"] for job in jobs["items"]}
 
 
-def test_rss_uses_forwarded_https_and_keeps_all_dates_in_self_link(demo_client):
+def test_rss_uses_configured_origin_and_keeps_all_dates_in_self_link(demo_client, monkeypatch):
     import xml.etree.ElementTree as ET
     from urllib.parse import parse_qs, urlsplit
 
+    monkeypatch.delenv("PUBLIC_BASE_URL", raising=False)
+    monkeypatch.setenv("SAAS_PUBLIC_ORIGIN", "https://testserver")
     response = demo_client.get("/api/feed.xml?freshness=&q=engineer", headers={"X-Forwarded-Proto": "https"})
     root = ET.fromstring(response.text)
     assert root.findtext("./channel/link") == "https://testserver/"
@@ -297,14 +304,15 @@ def test_rss_uses_forwarded_https_and_keeps_all_dates_in_self_link(demo_client):
     assert self_url.startswith("https://testserver/")
     assert parse_qs(urlsplit(self_url).query, keep_blank_values=True)["freshness"] == [""]
     assert len(ET.fromstring(demo_client.get(self_url).text).findall("./channel/item")) == len(root.findall("./channel/item"))
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://jobs.example.test/")
     proxied = ET.fromstring(demo_client.get(
         "/api/feed.xml", headers={"X-Forwarded-Proto": "https", "X-Forwarded-Host": "ghostless-six.vercel.app"},
     ).text)
-    assert proxied.findtext("./channel/link") == "https://ghostless-six.vercel.app/"
+    assert proxied.findtext("./channel/link") == "https://jobs.example.test/"
     untrusted = ET.fromstring(demo_client.get(
         "/api/feed.xml", headers={"X-Forwarded-Proto": "https", "X-Forwarded-Host": "untrusted.example"},
     ).text)
-    assert untrusted.findtext("./channel/link") == "https://testserver/"
+    assert untrusted.findtext("./channel/link") == "https://jobs.example.test/"
 
 
 @pytest.mark.parametrize("failure", ["timeout", "server_error", "rate_limit", "exhausted", "bad_json"])

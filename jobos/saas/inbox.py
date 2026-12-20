@@ -284,6 +284,8 @@ async def inbox_loop(db: Database, index_state: dict[str, Any]) -> None:
 
 
 async def _run_loop(db: Database, index_state: dict[str, Any], dispatch) -> None:
+    from . import alerts
+
     minutes = float(os.environ.get("SAAS_INBOX_CHECK_MINUTES", "30") or "30")
     interval = timedelta(minutes=max(minutes, 5.0))
     await asyncio.sleep(float(os.environ.get("SAAS_INBOX_FIRST_DELAY_SECONDS", "60") or "60"))
@@ -294,6 +296,8 @@ async def _run_loop(db: Database, index_state: dict[str, Any], dispatch) -> None
                                                   index_last_finished_at=index_state.get("last_finished_at"))
                 if summary["checked"] or summary["failed"]:
                     logger.info("Scout inbox run: %s checked, %s failed", summary["checked"], summary["failed"])
+                if db.email:
+                    await asyncio.to_thread(alerts.dispatch, db)
         except asyncio.CancelledError:
             raise
         except Exception as exc:

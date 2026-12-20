@@ -85,13 +85,16 @@ def sign_in(page, subject: str):
     expect(page.locator("#wsTab")).to_be_visible()
 
 
-def onboard(page, name: str):
+def onboard(page, name: str, *, pause=False):
     sheet = page.locator("#sheet")
     expect(sheet.get_by_text("Welcome to your workspace")).to_be_visible()
     focused = "document.activeElement && (document.activeElement.id || document.activeElement.outerHTML.slice(0, 120))"
     assert page.evaluate("document.getElementById('sheet').contains(document.activeElement)"), page.evaluate(focused)
     sheet.get_by_label("Display name (optional)").fill(name)
-    expect(sheet.get_by_label("Yes, check my saved scouts in the background and add new matches to my inbox")).not_to_be_checked()
+    checks = sheet.get_by_label("Yes, check my saved scouts in the background and add new matches to my inbox")
+    expect(checks).to_be_checked()
+    if pause:
+        checks.uncheck()
     sheet.get_by_role("button", name="Get started").click()
     expect(page.locator("#heroStrip")).to_contain_text(f"Welcome back, {name}")
 
@@ -199,10 +202,10 @@ def test_account_journey_two_customers_sync_conflict_logout_and_delete(live):
     desktop.on("request", lambda r: uploads.append(r.post_data or "") if r.method != "GET" else None)
 
     sign_in(desktop, "alice")
-    onboard(desktop, "Alice")
+    onboard(desktop, "Alice", pause=True)
     expect(desktop.locator("#accountBtn")).to_have_text("Alice")
 
-    # Background checks are opt-in: onboarding leaves them off, so a saved scout states it is not checked.
+    # Alice explicitly paused checks during onboarding.
     expect(desktop.get_by_label("Turn on background checks so my scouts set a baseline and new verified matches reach my inbox")).not_to_be_checked()
     desktop.get_by_label("Required phrases").fill("engineer")
     desktop.get_by_label("Show ages").select_option("all")
@@ -275,7 +278,7 @@ def test_account_journey_two_customers_sync_conflict_logout_and_delete(live):
     # A second customer sees none of Alice's data.
     other, other_errors = new_page(browser, origin, width=390, height=844)
     sign_in(other, "bob")
-    onboard(other, "Bob")
+    onboard(other, "Bob", pause=True)
     other.locator('[data-ws="tab"][data-tab="inbox"]').click()
     expect(other.locator("#main")).to_contain_text("No scouts yet")
     other.locator('[data-ws="tab"][data-tab="tracked"]').click()

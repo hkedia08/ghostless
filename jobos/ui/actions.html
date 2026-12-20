@@ -1,0 +1,68 @@
+<style>
+  .alert-form, .check-form { min-width:0; font-size:14px; overflow-wrap:anywhere }
+  .alert-form { background:var(--surface); border:1px solid var(--hairline-strong); padding:18px; border-radius:14px; margin:18px 0; display:grid; gap:6px; grid-template-columns:minmax(0,1fr) minmax(300px,42%); align-items:center }
+  .alert-form small { font-size:12px; color:var(--text-2); grid-column:1 }
+  .alert-form .entry { grid-column:2; grid-row:1 / span 2 }
+  .alert-form [role=status] { grid-column:1 / -1; color:var(--text) }
+  .alert-form strong { min-width:0; overflow-wrap:anywhere }
+  .alert-form [role=status]:empty, .check-form [role=status]:empty { display:none }
+  .entry { display:flex; align-items:center; gap:6px; min-width:0 }
+  .entry input { flex:1; min-width:0; padding:10px 12px; background:var(--well); border-radius:10px; border:1px solid var(--hairline-strong); min-height:44px; font:inherit; color:var(--text) }
+  .entry button { cursor:pointer; color:white; background:var(--accent); border-radius:10px; min-height:44px; padding:8px 14px; font:inherit; font-weight:650; border:0; white-space:nowrap }
+  .entry button:hover { background:var(--accent-hover) }
+  .entry button:disabled { opacity:.65; cursor:wait }
+  .entry input:focus { outline:2px solid var(--blue); outline-offset:1px }
+  .check-form [role=status] { display:block; color:var(--text-2); margin:6px 0 }
+  .embed { margin:16px 0; font-size:14px; border-block:1px solid var(--hairline) }
+  .embed img { display:block; max-width:100%; margin-bottom:12px }
+  .embed .cta { padding-bottom:14px }
+  h2.badge.signal { font-size:clamp(18px,3vw,27px); margin:8px 0; padding:10px 14px; letter-spacing:-.02em }
+  @media(max-width:780px) {
+    .alert-form { grid-template-columns:minmax(0,1fr); padding:14px; gap:10px }
+    .alert-form .entry { grid-column:1; grid-row:auto }
+    .entry button { padding:8px 10px; font-size:13px }
+    .entry input { padding:8px; font-size:16px }
+  }
+</style>
+<script>
+  document.addEventListener('DOMContentLoaded', () => {
+    document.querySelectorAll('.alert-form button').forEach(button => { button.disabled = false; });
+  });
+  document.addEventListener('submit', async event => {
+    const form = event.target;
+    if (!form.matches('.check-form, .alert-form')) return;
+    event.preventDefault();
+    const check = form.matches('.check-form');
+    const status = form.querySelector('[role=status]');
+    const button = form.querySelector('button');
+    if (button.disabled) return;
+    const body = check ? {url: form.elements.url.value.trim()} : {
+      email: form.elements.email.value.trim(), scope_type: form.dataset.scope, scope_value: form.dataset.value,
+      company: form.dataset.company || '', loc: form.dataset.loc || '', freshness: 'fresh_72h'
+    };
+    button.disabled = true;
+    status.textContent = check ? 'Checking the official feed…' : 'Requesting confirmation…';
+    try {
+      const response = await fetch(check ? '/api/check-url' : '/api/alerts/subscribe', {
+        method:'POST', credentials:'omit', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)
+      });
+      const result = await response.json();
+      if (check && response.ok) {
+        location.assign(result.path);
+        return;
+      }
+      status.textContent = typeof result.detail === 'string' ? result.detail : 'Check the values and try again.';
+      if (response.status === 409 && result.workspace) {
+        const link = document.createElement('a');
+        link.href = result.workspace;
+        link.textContent = ' Open Workspace';
+        status.append(link);
+      }
+      if (response.ok) form.reset();
+    } catch {
+      status.textContent = 'Could not reach Ghostless. Please try again.';
+    } finally {
+      button.disabled = false;
+    }
+  });
+</script>

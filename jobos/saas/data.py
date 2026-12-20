@@ -126,9 +126,8 @@ def sign_in(db: Database, issuer: str, subject: str, replaced_token: str | None 
         account_id = account["id"]
         if not created:
             tx.run("UPDATE accounts SET last_login_at = ? WHERE id = ?", (stamp, account_id))
-        # Background inbox checks are opt-in for new accounts; an existing profile keeps its choice.
         tx.run(
-            "INSERT INTO profiles (account_id, inbox_enabled, updated_at) VALUES (?, 0, ?)"
+            "INSERT INTO profiles (account_id, inbox_enabled, updated_at) VALUES (?, 1, ?)"
             " ON CONFLICT (account_id) DO NOTHING",
             (account_id, stamp),
         )

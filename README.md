@@ -41,7 +41,7 @@ The guest Scout reviews up to 1,000 recent listings. Saved Workspace Scouts chec
    - The Ghost Index grades listing dates, not employers. Its score is `90 − 0.7 × older/flagged % + 0.9 × min(recent %, 30) − 0.35 × max(median days − 14, 0)`. Recent means up to seven days and not flagged. A+ requires 92 points and at most 5% flagged, A requires 82 and at most 15%, then B/C/D require 68/52/35. Lower scores receive F; no dated jobs yields N/A.
    - `/ghost-index` starts at **10+ roles**. Change the minimum to see smaller feeds. The spotlights compare employers with at least 10 roles in the filtered results. Company names open their listing pages; **Fresh roles** appears only for feeds with recent openings. Use **Copy Shareable Ghost Report** to share the comparison.
    - **Report** (`/report`) compares all active public feeds from the latest published crawl snapshot. Flagged listings fall into two non-overlapping groups: **open >45 days** (even if updated) and **refreshed at ≤45 days** (update at least 21 days after publication). Both percentages use all indexed listings in the group, including undated roles. An edit or an evergreen posting is not evidence of a fake job. The study and downloads work without JavaScript; copying a summary is optional.
-3. **100% Client-Side Resume Matcher** — Open **Tools → Resume (optional)**, then drag & drop `.pdf`, `.md`, or `.txt` (or paste text) to score & rank loaded jobs via pure-JS TF-IDF + skill overlap with **Matched Skills** and **Missing Keywords** chips — never uploaded to any server.
+3. **100% Client-Side Resume Matcher** — Select **Match Resume** in Openings, then drop `.pdf`, `.md`, or `.txt` (or paste text) to rank loaded jobs by keyword similarity and skill overlap. The readiness summary covers fresh roles on the current page. The résumé stays local; only subscribing to a skill alert sends the displayed skills and your address.
 4. **One-Click Referrer Finder & Custom RSS Alerts** — Non-example cards link to the employer's ATS listing; **More actions** includes a targeted LinkedIn people search for engineers/recruiters at that company & city, plus applied/hidden status. Confirm availability and compensation on the employer's page. Copy the filtered RSS feed from **Tools**, or subscribe via `/api/feed.xml?q=...&loc=india&freshness=no_ghost`.
 5. **Ghostless MCP Server (`ghostless-mcp`)** — Give your AI assistant read-only access to openings and listing date signals.
 6. **Browser-Local Saved Searches** — In Openings, enter a query and choose location, company, freshness, one-role-per-company, and sort filters, then click **Save this search**. Reopen any entry under **Saved searches** after a reload to fetch current matching jobs from page one, or remove it without affecting saved jobs or the tracker. Identical searches are not duplicated. Best Match uses your current browser-local resume, if present; it does not save a resume with the search. No account, resume upload, background alerts, or cross-device sync is required or provided. Searches stay in this browser on this site; clearing site data removes them. Storage failures are shown without claiming a successful save, and unavailable jobs can be retried without losing the restored filters.
@@ -74,7 +74,7 @@ After a check, **Copy RSS link for these criteria** copies `/api/scout/feed.xml?
 
 ### Optional accounts (synced workspace and Scout inbox)
 
-Guest use never needs an account. Operators can enable optional sign-in through their own OpenID Connect provider, using a Ghostless client registration, server-side host-only sessions and a dedicated account database. Signed-in users get saved scouts, an opt-in in-app inbox of new source-verified matches found by a bounded background check of the live index (off until the user turns it on), tracked roles with private notes synced across devices (with conflict handling), opt-in aggregate usage metrics, feedback, JSON export and confirmed deletion. Guest browser data (résumé, local tracker, notes, referral drafts) is never uploaded or copied. Accounts stay disabled unless `SAAS_ENABLED=1` and every `SAAS_*` setting is valid; the CLI, RSS and MCP are unaffected. See [docs/accounts.md](docs/accounts.md) for setup, security model, limits and local test instructions.
+Guest use never needs an account. Operators can enable optional sign-in through OpenID Connect, host-only sessions and a dedicated account database. Signed-in users get saved Scouts, an in-app inbox of new verified matches (on for new accounts, pausable at onboarding), synced tracked roles with private notes and conflict handling, opt-in aggregate usage metrics, feedback, JSON export and confirmed deletion. Signing in never imports guest browser data. Accounts stay disabled unless `SAAS_ENABLED=1` and every `SAAS_*` setting is valid. See [docs/accounts.md](docs/accounts.md) for setup, privacy and limits.
 
 Ghostless serves `/pricing`, `/privacy` and `/terms` without sign-in. Billing (Stripe, Razorpay or Paddle) and Scout email digests (Azure Communication Services, Resend or SMTP) are **off by default**. With billing on, Free includes 3 Scouts and 50 tracked roles; Pro includes 25 and 500, priority JSON export and optional digests. Billing-off installations keep 10 Scouts and 500 roles. See [operator setup](docs/accounts.md) for the custom domain, branded Entra External ID, provider keys, verified webhooks and delivery settings.
 
@@ -159,6 +159,10 @@ Available MCP tools:
 |---|---|
 | `GET /api/jobs` | Search & filter live openings (`q`, `loc`, `company`, `freshness`, `one_per_company`, `sort`). Search, RSS and CSV accept at most 160 characters and 10 terms in `q`. |
 | `GET /api/ghost-index` | Public company ghost & freshness leaderboard (`sort`, `min_jobs`, `q`) |
+| `GET /check`, `POST /api/check-url` | Paste a Greenhouse, Ashby, Lever or SmartRecruiters posting. Only the official ATS API is queried; checks are limited to 20/minute per IP. Returns a shareable `/check/{ats}/{slug}/{job_id}` path and verdict. Dates do not establish hiring intent. |
+| `GET /internships`, `GET /api/feed.xml?segment=internships&freshness=7d` | Student and new-grad radar and fresh-role RSS. The radar and URL receipts also support `/card.png`. |
+| `GET /companies/{slug}/badge.svg`, `/report/badge.svg`, `/internships/badge.svg` | Embeddable freshness summaries. Company metrics: `grade`, `fresh`, `age`. |
+| `POST /api/alerts/subscribe` | Guest alerts by email, confirmed separately from Workspace, with one-click unsubscribe. |
 | `GET /report`, `GET /api/report` | Listing-age study, platform comparisons and top-ten employer lists (10+ roles and known dates). |
 | `GET /api/ghost-index.csv` | Full company-level report CSV, including both flagged counts and shares, without role-level or account data. |
 | `GET /report/card.png`, `GET /companies/{slug}/card.png` | 1200×630 share cards rendered locally, cached per snapshot and reusable by social previews. |
@@ -186,8 +190,8 @@ Set `GHOSTLESS_WEBHOOK_URL` (HTTPS Slack, Discord, Telegram, or JSON webhook) fo
 
 ## Hosted live routing
 
-`PUBLIC_BASE_URL` sets the canonical HTTP(S) base URL for both HTML pages, social
-preview URLs, JSON-LD, and the sitemap. It defaults to
+`PUBLIC_BASE_URL` sets the canonical HTTP(S) base URL for HTML, social previews, badges,
+guest alerts, RSS, JSON-LD and the sitemap. It falls back to `SAAS_PUBLIC_ORIGIN`, then
 `https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io`.
 Trailing slashes are removed; invalid URLs, non-HTTP(S) schemes, credentials,
 queries, and fragments raise a configuration error. Set this on the backend to
@@ -196,7 +200,7 @@ the single preferred public origin, not separately to each mirror. Optional
 The sitemap's `lastmod` is the current UTC rendering date for these dynamic pages,
 not the last successful ATS crawl or a job publication date.
 
-`vercel.json` proxies all public paths (including `/ghost-index`, APIs, RSS and CSV)
+`vercel.json` disables framework detection and proxies `/` and all nested paths (including APIs, RSS and CSV)
 to the fixed persistent Azure index at
 `https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io`.
 This is a rewrite, not a redirect: browser-local searches, tracker and resume remain
@@ -205,7 +209,8 @@ deleted from another origin. An upstream failure stays a failure; no demo jobs o
 serverless cold-start crawl substitute for the live index. Deploy the backend changes
 to Azure as well as the routing configuration to Vercel.
 
-The serverless entrypoint disables its scheduler and defaults to an empty live-mode
+Set both origin variables to the same public host and register its `/auth/callback` with the identity provider. Login first redirects alternate hosts to `SAAS_PUBLIC_ORIGIN` so the login cookie and callback share a host. The proxy must replace untrusted forwarded host headers. Vercel excludes `api/` from deployment; the standalone
+serverless entrypoint disables its scheduler and defaults to an empty live-mode
 database if invoked directly, not a synthetic sandbox. Explicit `JOBOS_DEMO=1`
 still enables synthetic demo mode when `JOBOS_LIVE_INDEX=1` is not set; the local
 `ghostless demo` command is unchanged. The Vercel public rewrite always targets live

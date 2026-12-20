@@ -18,7 +18,7 @@ from .routes import NO_STORE, RUNTIME, router
 
 logger = logging.getLogger(__name__)
 
-_PRIVATE_PREFIXES = ("/auth/", "/api/account", "/api/me/", "/api/billing/")
+_PRIVATE_PREFIXES = ("/auth/", "/api/account", "/api/me/", "/api/billing/", "/api/alerts/", "/alerts/", "/api/check-url")
 
 
 def init_runtime() -> None:
@@ -67,7 +67,8 @@ class _AccountBodyLimit:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or not scope["path"].startswith("/api/me/") or scope["method"] in ("GET", "HEAD"):
+        if (scope["type"] != "http" or not scope["path"].startswith(("/api/me/", "/api/alerts/", "/api/check-url"))
+                or scope["method"] in ("GET", "HEAD")):
             await self.app(scope, receive, send)
             return
         body = bytearray()
@@ -96,7 +97,10 @@ class _AccountBodyLimit:
 
 
 def install(app: FastAPI) -> None:
+    from . import alerts
+
     app.include_router(router)
+    app.include_router(alerts.router)
     app.add_middleware(_AccountBodyLimit)
 
     @app.middleware("http")

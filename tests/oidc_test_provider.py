@@ -67,7 +67,7 @@ def build_app(state: ProviderState) -> FastAPI:
             "id_token_signing_alg_values_supported": ["RS256"],
             "code_challenge_methods_supported": ["S256"],
             "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
-            "scopes_supported": ["openid"],
+            "scopes_supported": ["openid", "email"],
         }
 
     @app.get("/jwks")
@@ -145,6 +145,8 @@ def build_app(state: ProviderState) -> FastAPI:
             "iat": now,
             "exp": now - 600 if "expired" in state.tamper else now + 300,
         }
+        if "email" in state.tamper:
+            claims.update(email="first@example.test", email_verified="verified" in state.tamper)
         if "azp" in state.tamper:
             claims["azp"] = "different-client"
         if "signature" in state.tamper:

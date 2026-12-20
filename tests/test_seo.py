@@ -88,7 +88,7 @@ def test_robots_and_sitemap(client, monkeypatch, base):
     assert root.tag == f"{{{NS['s']}}}urlset"
     urls = root.findall("s:url", NS)
     assert [url.findtext("s:loc", namespaces=NS) for url in urls] == [
-        canonical + path for path in ("/", "/ghost-index", "/report", "/companies", "/jobs", "/pricing", "/privacy", "/terms",
+        canonical + path for path in ("/", "/ghost-index", "/report", "/internships", "/check", "/companies", "/jobs", "/pricing", "/privacy", "/terms",
                                       "/jobs/india", "/jobs/us", "/jobs/europe", "/jobs/remote")
     ]
     assert all(0 < float(url.findtext("s:priority", namespaces=NS)) <= 1 for url in urls)
@@ -235,7 +235,7 @@ def test_page_metadata_is_route_specific_and_canonical(client, monkeypatch, base
     assert pages[0].values("meta", "name", "description") != pages[1].values("meta", "name", "description")
 
 
-@pytest.mark.parametrize("path", ["/", "/ghost-index"])
+@pytest.mark.parametrize("path", ["/", "/ghost-index", "/report"])
 def test_google_verification_is_html_escaped(client, monkeypatch, path):
     token = 'token"><script>alert("x")</script>&'
     monkeypatch.setenv("GOOGLE_SITE_VERIFICATION", token)
@@ -315,7 +315,7 @@ def test_canonical_catalog_and_cold_start(live_index, monkeypatch):
         assert res.status_code == 503 and res.headers["retry-after"] == "60"
         assert res.headers["cache-control"] == "no-store"
     sitemap = live_index.get("/sitemap.xml")
-    assert "max-age=60" in sitemap.headers["cache-control"] and len(ET.fromstring(sitemap.content)) == 12
+    assert "max-age=60" in sitemap.headers["cache-control"] and len(ET.fromstring(sitemap.content)) == 14
 
 
 def _role(i, location):
@@ -343,7 +343,7 @@ def test_directory_hubs_metadata_and_sitemap_are_snapshot_only(live_index, monke
     headers = {"Host": "spoof.invalid", "X-Forwarded-Host": "spoof.invalid"}
     res = live_index.get("/sitemap.xml", headers=headers)
     urls = ET.fromstring(res.content).findall("s:url", NS)
-    assert len(urls) == 13
+    assert len(urls) == 15
     assert "https://jobs.example.test/report</loc>" in res.text
     assert "/companies/stripe" in res.text and "/companies/wise" not in res.text and "spoof" not in res.text
     titles, descriptions = set(), set()
@@ -351,11 +351,12 @@ def test_directory_hubs_metadata_and_sitemap_are_snapshot_only(live_index, monke
         assert entry.findtext("s:lastmod", namespaces=NS) <= datetime.now(UTC).date().isoformat()
         url = entry.findtext("s:loc", namespaces=NS)
         response = live_index.get(url + "?utm_source=x", headers=headers)
-        assert response.status_code == 200 and "noindex" not in response.text
+        assert response.status_code == 200
+        assert ("noindex" in response.text) == url.endswith("/internships")
         page = PageMetadata(response.text)
         assert page.values("link", "rel", "canonical", "href") == [url]
         assert page.values("meta", "property", "og:url") == [url]
-        image = url + "/card.png" if url.endswith(("/report", "/companies/stripe")) else "https://jobs.example.test/og-image.png"
+        image = url + "/card.png" if url.endswith(("/report", "/companies/stripe", "/internships")) else "https://jobs.example.test/og-image.png"
         assert page.values("meta", "name", "twitter:image") == [image]
         assert page.values("meta", "property", "og:image") == [image]
         assert response.headers["x-frame-options"] == "DENY"
@@ -473,6 +474,43 @@ def test_report_limits_rankings_but_not_download_and_keeps_undated_roles(live_in
     assert [r["name"] for r in report["longest_sitting"]] == [b["name"] for b in boards[10:0:-1]]
     assert "1,004.5d" in live_index.get("/report").text
     assert len(list(csv.DictReader(io.StringIO(live_index.get("/api/ghost-index.csv").text)))) == 12
+
+
+def test_student_radar_and_embeddable_badges(live_index):
+    board = next(b for b in load_public_catalog() if b["name"] == "Stripe")
+    names = ["Software Engineer Intern", "Engineering Internship", "Engineer Co-op", "New Grad Engineer",
+             "UNIVERSITY GRAD Engineer", "Campus Engineer", "Internal Engineer", "International Engineer"]
+    roles = [{**_role(i, "London"), "title": title} for i, title in enumerate(names)]
+    roles[3]["first_published_at"] = (datetime.now(UTC) - timedelta(days=50)).isoformat()
+    _persist_batch_results([(board, roles, True)])
+    snap = seo.rebuild_seo_snapshot()
+    assert snap.internships.total_open == 6 and snap.internships.fresh_count == 5
+    assert snap.internships.graduate_rate == "50.0%"
+    page = live_index.get("/internships").text
+    assert page.count('data-event="apply"') == 5 and "Internal Engineer" not in page
+    assert "https://jobs.example.test/internships/card.png" in page and "Alert me free" in page
+    assert '/internships</loc>' in live_index.get("/sitemap.xml").text
+    for path in ("/companies/stripe", "/jobs/europe"):
+        assert 'data-event="apply"' in live_index.get(path).text
+    for path in ("/companies/stripe", "/report", "/internships"):
+        html = live_index.get(path).text
+        assert "Embed live badge" in html and 'data-event="share_card"' in html and 'data-event="copy_summary"' in html
+        assert f"https://jobs.example.test{path}/badge.svg" in html
+        badge = live_index.get(path + "/badge.svg")
+        assert badge.headers["content-type"] == "image/svg+xml; charset=utf-8"
+        assert badge.headers["cache-control"] == "public, max-age=1800, stale-while-revalidate=3600"
+        assert ET.fromstring(badge.content).tag == "{http://www.w3.org/2000/svg}svg"
+        assert live_index.get(path + "/badge.svg", headers={"If-None-Match": badge.headers["etag"]}).status_code == 304
+        assert not badge.cookies and "script" not in badge.text.lower()
+    assert "Grade" in live_index.get("/companies/stripe/badge.svg").text
+    assert "Median" in live_index.get("/companies/stripe/badge.svg?metric=age").text
+    assert "Grade" not in live_index.get("/companies/stripe/badge.svg?metric=fresh").text
+    assert live_index.get("/companies/not-in-index/badge.svg").status_code == 404
+    png = live_index.get("/internships/card.png")
+    assert png.content[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", png.content[16:24]) == (1200, 630)
+    rss = ET.fromstring(live_index.get("/api/feed.xml?segment=internships&freshness=7d").content)
+    assert len(rss.findall("./channel/item")) == 5
+    assert "segment=internships" in rss.find("./channel/{http://www.w3.org/2005/Atom}link").attrib["href"]
 
 
 def test_real_social_card_and_gated_posting_schema(client):

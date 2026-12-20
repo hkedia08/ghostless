@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   {{theme_head}}
+  {{actions}}
   <title>{{title}} | Ghostless</title>
   <link rel="canonical" href="{{canonical}}">
   <meta name="description" content="{{description}}">
@@ -211,7 +212,7 @@
       <a href="/">Openings</a><a href="/ghost-index">Ghost Index</a><a href="/report">Report</a><a href="/companies">Companies</a>
       <a href="/jobs">Jobs</a><a href="/pricing">Pricing</a>
     </nav>
-    <div class="tools"><a class="action primary" href="/auth/login">Sign in</a>{{theme_button}}</div>
+    <div class="tools"><a class="action primary" href="{{login}}">Sign in</a>{{theme_button}}</div>
   </div></header>
   <main>
     <h1>{{title}}</h1>
@@ -220,14 +221,14 @@
   </main>
   <footer>
     <nav aria-label="About Ghostless">
+      <a href="/check">Check a job URL</a><a href="/internships">Internships</a>
       <a href="/pricing">Pricing</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a>
       <a href="/terms#refunds">Refunds</a><a href="/terms#employer-policy">Employer Corrections</a>
       <a href="mailto:{{mailto}}">Contact</a>
     </nav>
   </footer>
   <script>
-    const copyButton = document.querySelector('[data-copy-summary]');
-    if (copyButton) {
+    for (const copyButton of document.querySelectorAll('[data-copy-summary]')) {
       copyButton.hidden = false;
       const label = copyButton.textContent;
       copyButton.addEventListener('click', async () => {
@@ -244,6 +245,14 @@
           copyButton.replaceWith(field);
           field.focus();
           field.select();
+        }
+        for (const button of document.querySelectorAll('[data-example]')) {
+          button.addEventListener('click', () => {
+            const input = document.querySelector('.check-form input');
+            input.value = button.dataset.example;
+            input.focus();
+            input.select();
+          });
         }
       });
     }

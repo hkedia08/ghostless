@@ -75,7 +75,7 @@ PUBLIC_TECH_TITLE_RE = re.compile(
     r"infrastructure|infra|platform|devops|sre\b|reliability|security|appsec|infosec|cryptography|"
     r"data|analytics|backend|back-end|frontend|front-end|full[\s-]?stack|fullstack|mobile|ios|android|"
     r"systems|distributed|database|storage|kernel|firmware|embedded|robotics|compiler|quant|"
-    r"product manager|product design|designer|ux\b|technical program|engineering manager|member of technical staff|mts\b|"
+    r"product manager|product design|designer|ux\b|technical program|engineering (?:manager|intern|internship|co-op)|member of technical staff|mts\b|"
     r"solutions engineer|forward deployed|developer advocate|devrel)\b",
     re.I,
 )

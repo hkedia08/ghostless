@@ -4,8 +4,8 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <!-- THEME_HEAD -->
+<!-- ACTIONS -->
 <!-- SEO_METADATA -->
-<link rel="alternate" type="application/rss+xml" title="Ghostless Fresh Jobs RSS" href="/api/feed.xml?freshness=no_ghost" />
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%230a84ff'/%3E%3Ccircle cx='16' cy='16' r='9' fill='none' stroke='%23ffffff' stroke-width='2.2'/%3E%3Ccircle cx='16' cy='16' r='3' fill='%2330d158'/%3E%3Cpath d='M8 24L24 8' stroke='%23ff453a' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E" />
 <style>
   :root {
@@ -433,8 +433,8 @@
   .tool-menu .pill-btn { width: 100%; justify-content: flex-start; background: transparent; border-color: transparent; white-space: normal; text-align: left; }
   .tool-menu .pill-btn:hover { background: var(--surface-2); }
   .tool-menu .saved-search-note { margin: 4px 10px 8px; font-size: 11px; }
-  .container { max-width: 1120px; padding: 32px 32px 64px; }
-  .hero-strip { margin-bottom: 20px; align-items: center; }
+  .container { max-width: 1120px; padding: 22px 32px 64px; }
+  .hero-strip { margin-bottom: 14px; align-items: center; }
   .eyebrow { color: var(--blue); font-size: 11px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; margin: 0 0 8px; }
   .hero-title { font-size: clamp(26px, 3.1vw, 40px); font-weight: 710; line-height: 1.14; letter-spacing: -.042em; text-wrap:balance; }
   .hero-sub { font-size: 15px; line-height: 1.55; margin-top: 10px; max-width: 920px; }
@@ -442,7 +442,7 @@
   .index-context .live-dot { box-shadow:0 0 0 4px var(--green-soft); margin-left:4px; }
   .index-context .live-dot.online { animation:pulse 2.6s ease-in-out infinite; }
   .index-context .live-dot.idle { background:var(--text-3); box-shadow:none; }
-  .filter-shell { display: grid; grid-template-columns: minmax(0, 1fr) auto; padding: 0; border: 0; border-radius: 0; box-shadow: none; background: transparent; gap: 8px 20px; margin-bottom: 18px; }
+  .filter-shell { display: grid; grid-template-columns: minmax(0, 1fr) auto; padding: 0; border: 0; border-radius: 0; box-shadow: none; background: transparent; gap: 8px 20px; margin-bottom: 6px; }
   .search-form, .search-toolbar { grid-column: 1 / -1; }
   .filter-shell > .filter-row { grid-column: 1 / -1; }
   .filter-shell .active-criteria { align-self:center; grid-column:1 / -1 }
@@ -459,7 +459,17 @@
   .search-box .ico { left: 14px; color: var(--blue); }
   .search-box .ico svg { width: 19px; height: 19px; }
   .kbd { font-size: 11px; background: var(--surface-2); color: var(--text-2); }
-  .search-toolbar { display:grid; grid-template-columns:110px minmax(0,1fr) auto; align-items:start; column-gap:10px; min-width:0; }
+  .search-toolbar { display:grid; grid-template-columns:110px minmax(0,1fr) auto auto; align-items:start; column-gap:8px; min-width:0; }
+  .utility-row { grid-column:1 / -1; display:flex; align-items:start; gap:8px; min-width:0 }
+  .utility-row .check-form { flex:1; font-size:13px }
+  .utility-row .entry button, #resumeBtn, .alert-toggle { color:var(--blue); background:var(--blue-soft); border:1px solid var(--hairline) }
+  .utility-row .entry button:hover, #resumeBtn:hover, .alert-toggle:hover { border-color:var(--accent) }
+  .alert-toggle { grid-area:1/4; z-index:1 }
+  .quick-scroll a { text-decoration:none; display:inline-flex; align-items:center; border:1px solid var(--hairline) }
+  .readiness { background:var(--blue-soft); padding:12px 16px; border-radius:12px; font-size:13px; margin-bottom:12px; overflow-wrap:anywhere }
+  .readiness button { margin-right:8px; font-size:12px; font-weight:600; text-align:left }
+  #searchAlert a { color:var(--blue) }
+  #resumeBtn .compact { display:none }
   .filter-disclosure { grid-area:1/1; min-width:0; }
   .filter-disclosure[open] { grid-column:1 / -1; }
   .filter-disclosure > summary { display:flex; gap:7px; align-items:center; justify-content:center; width:110px; min-height:44px; padding:8px; border:1px solid var(--hairline); background:var(--surface); border-radius:10px; cursor:pointer; font-size:13px; font-weight:600; list-style:none; }
@@ -467,7 +477,7 @@
   .quick-scroll { grid-area:1/2; display:flex; align-items:center; gap:6px; min-width:0; overflow-x:auto; white-space:nowrap; scrollbar-width:none; overscroll-behavior-inline:contain; z-index:1; }
   .quick-scroll::-webkit-scrollbar { display:none }
   .quick-scroll > * { flex:none }
-  .quick-scroll .chip { border-radius:999px; background:var(--surface); font-size:12px; color:var(--text-2); padding:8px 13px; }
+  .quick-scroll .chip { border-radius:999px; background:var(--surface); font-size:12px; color:var(--text-2); padding:8px 10px; }
   .quick-scroll .chip[aria-pressed=true] { color:var(--blue); background:var(--blue-soft); border-color:var(--accent); }
   .quick-scroll .chip:hover, .filter-disclosure summary:hover { color:var(--text); background:var(--surface-hover); }
   .quick-scroll .chip:disabled { cursor:not-allowed; opacity:.65; }
@@ -512,7 +522,7 @@
   .scout-proof strong { color: var(--blue); }
   .card { padding: 20px; box-shadow: none; border-radius: 14px; margin-bottom: 12px; }
   .card:hover { transform: none; background:var(--surface-hover); box-shadow: var(--shadow-card); border-color: var(--hairline-strong); }
-  .job-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px 24px; }
+  .job-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px 24px; padding-block:14px; }
   .job-card .card-top { align-items: flex-start; gap: 12px; flex-wrap: nowrap; }
   .company-avatar { margin-top:3px; }
   .company-heading { display:flex; align-items:center; gap:8px; min-height:44px; min-width:0; }
@@ -601,8 +611,8 @@
     .brand-title { font-size: 18px; }
     .nav-right { gap: 2px; }
     .tool-menu { position: fixed; top: 56px; right: 16px; }
-    .container { padding: 16px 16px 40px; }
-    .hero-strip { margin-bottom: 16px; }
+    .container { padding: 12px 16px 40px; }
+    .hero-strip { margin-bottom: 10px; }
     .eyebrow { display:none; }
     .spotlights { grid-template-columns:minmax(0,1fr); }
     .spotlight { padding:14px; }
@@ -620,8 +630,16 @@
     .filter-shell:not(:has(.search-form)) { margin-bottom:14px; }
     .filter-row > .select { font-size:12px; padding-inline:8px; }
     .filter-content { padding:14px; }
-    .search-toolbar { grid-template-columns:94px minmax(0,1fr) 44px; gap:6px; }
-    .filter-disclosure > summary { width:94px; gap:4px; padding:6px; font-size:12px; }
+    .search-toolbar { grid-template-columns:88px minmax(0,1fr) 44px auto; gap:4px; }
+    .alert-toggle { font-size:12px; padding:8px; }
+    .utility-row { gap:4px }
+    .utility-row .entry { gap:4px }
+    .utility-row .entry input { font-size:12px }
+    .utility-row .entry button, #resumeBtn { font-size:12px; padding:8px }
+    #resumeBtn .compact { display:inline }
+    #resumeBtnTxt { display:none }
+    .sub-meta { margin-bottom:6px }
+    .filter-disclosure > summary { width:88px; gap:4px; padding:6px; font-size:12px; }
     .filter-disclosure > summary > span[aria-hidden] { display:none; }
     .save-search { padding:0; width:44px; }
     .save-search span { display:none; }
@@ -630,7 +648,7 @@
     .filter-shell .active-criteria { font-size:11px; align-self:start; }
     .sub-meta { font-size: 12px; gap: 4px; }
     .sub-meta .privacy-note { display: none; }
-    .job-card { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 16px 12px; }
+    .job-card { grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 12px; }
     .company-avatar { flex-basis: 34px; width: 34px; height: 34px; border-radius: 9px; font-size: 11px; }
     .role-btn { font-size:16px; line-height:1.35; }
     .company-heading { gap:6px; }
@@ -736,10 +754,6 @@
       <details class="toolbox" id="toolbox">
         <summary>Tools <span aria-hidden="true">⌄</span></summary>
         <div class="tool-menu">
-      <button class="pill-btn" id="resumeBtn" onclick="openResumeDrawer()">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M9 15l2 2 4-4"/></svg>
-        <span id="resumeBtnTxt">Resume (optional)</span>
-      </button>
       <button class="pill-btn" onclick="copyRssFeed()" title="Copy filtered RSS feed URL for your feed reader or Slack/Discord">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/></svg>
         <span>Copy filtered RSS feed</span>
@@ -760,11 +774,13 @@
     <div class="container">
       <section class="hero-strip" id="heroStrip"></section>
       <section id="dock"></section>
+      <div id="searchAlert" hidden><!-- SEARCH_ALERT --></div>
       <div class="sub-meta" id="subbar"></div>
       <section id="main" aria-label="Results" tabindex="-1"></section>
     </div>
   </main>
   <footer class="trust-links" aria-label="About Ghostless">
+    <a href="/check">Check a job URL</a><a href="/internships">Internships</a>
     <a href="/companies">Company directory</a><a href="/jobs">Jobs by region</a>
     <a href="/pricing">Pricing</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a>
     <a href="/terms#employer-policy">Support &amp; Corrections</a>
@@ -834,6 +850,7 @@ const STOPWORDS = new Set([
   'amer','americas','regional','office','hq','full','part','time','contract','intern','internship','graduate','campus'
 ]);
 
+const publicBase = document.querySelector('meta[name="ghostless-origin"]').content;
 const S = {
   mode: 'live_index',
   view: window.location.pathname.replace(/\/$/, '') === '/ghost-index' ? 'ghost-index' : 'jobs',
@@ -1033,7 +1050,7 @@ function renderSavedSearches() {
       <span class="saved-search-note" id="savedSearchStatus" role="status"></span>
     <details class="saved-searches" ${S.savedSearches.length || S.savedSearchError ? 'open' : 'hidden'}>
       <summary>Saved searches (${S.savedSearches.length})</summary>
-      <p class="saved-search-note">Saved on this browser only. Reopen for current results. No account, alerts or cross-device sync.</p>
+      <p class="saved-search-note">Reopen saved searches here, choose Email alerts for fresh matches, or sync Scouts in Workspace.</p>
       ${S.savedSearchError ? `<p class="saved-search-note saved-search-error" role="alert">${esc(S.savedSearchError)}</p><button class="pill-btn" onclick="loadSavedSearches(); renderSavedSearches()">Retry storage</button>` : ''}
       ${!S.savedSearchError && !S.savedSearches.length ? '<p class="saved-search-note">No saved searches yet. Choose your query and filters, then save this search.</p>' : ''}
       <ul class="saved-search-list">
@@ -1151,7 +1168,7 @@ function updateResumeButton() {
   } else {
     btn.classList.remove('matched');
     btn.classList.remove('primary');
-    txt.textContent = 'Resume (optional)';
+    txt.textContent = 'Match Resume (100% Local PDF)';
   }
 }
 
@@ -1208,10 +1225,52 @@ function computeMatchesForJobs(jobs) {
     results.set(doc.job.job_hash, {
       score: pct,
       matched: matched.slice(0, 6),
-      missing: missing.slice(0, 4),
+      missing,
     });
   }
   return results;
+}
+
+function showSearchAlert(skills = false) {
+  const box = document.getElementById('searchAlert');
+  const form = box.querySelector('form');
+  const query = skills ? [...S.resumeSkills].sort((a,b) =>
+    (S.resumeTokens.get(b) || 0) - (S.resumeTokens.get(a) || 0)).slice(0, 3).join(', ') : S.q.trim();
+  const company = skills ? '' : S.company;
+  const loc = skills ? '' : S.loc;
+  if (!query && !company && !loc) {
+    document.getElementById('searchInput').focus();
+    toast('Enter a search or choose a location or company for your alert.');
+    return;
+  }
+  form.dataset.value = query;
+  form.dataset.company = company;
+  form.dataset.loc = loc;
+  form.querySelector('strong').textContent = (skills ? 'Email matches for any of these skills: ' : 'Email new ≤72h matches: ') +
+    [query, company, loc].filter(Boolean).join(' · ');
+  form.querySelector('[role=status]').textContent = '';
+  box.hidden = false;
+  document.querySelector('.alert-toggle').setAttribute('aria-expanded','true');
+  form.elements.email.focus();
+}
+
+function readiness(items, matches) {
+  if (!S.resumeText) return '';
+  const fresh = items.filter(j => !isExampleJob(j) && hasAtsDate(j) && listingAge(j) !== null &&
+    listingAge(j) <= 7 && ['FRESH','ACTIVE'].includes(j.freshness_tier));
+  const missing = new Map();
+  let count = 0;
+  for (const job of fresh) {
+    const match = matches.get(job.job_hash);
+    if (match.matched.length) count++;
+    for (const skill of match.missing) missing.set(skill, (missing.get(skill) || 0) + 1);
+  }
+  const top = [...missing].sort((a,b) => b[1]-a[1])[0]?.[0];
+  const text = `${S.resumeSkills.size} skills detected locally · ${count} fresh ≤7d matches among ${fresh.length} fresh roles on this page` +
+    (top ? ` · Top missing skill: ${top}` : '');
+  return `<div class="readiness"><strong>${esc(text)}</strong><br>
+    ${S.resumeSkills.size ? '<button class="text-action" data-skills-alert>Email me ≤72h matches for my top skills</button>' : ''}
+    <button class="text-action" data-gap="${esc(text)}">Copy Skill-Gap Snapshot</button></div>`;
 }
 
 /* Pure-JS client-side PDF text extraction (zero uploads, zero external CDN) */
@@ -1327,7 +1386,7 @@ function buildFilteredRssUrl() {
   if (S.company) params.set('company', S.company);
   params.set('freshness', S.freshness);
   const qs = params.toString();
-  return `${window.location.origin}/api/feed.xml${qs ? '?' + qs : ''}`;
+  return `${publicBase}/api/feed.xml${qs ? '?' + qs : ''}`;
 }
 
 async function copyRssFeed() {
@@ -1612,6 +1671,7 @@ const presets = `<div class="chip-group">
 function renderDock() {
   const dock = document.getElementById('dock');
   const sb = document.getElementById('subbar');
+  document.getElementById('searchAlert').hidden = true;
 
   if (S.view === 'workspace') {
     renderWorkspaceDock(dock, sb);
@@ -1634,6 +1694,17 @@ function renderDock() {
           </div>
           <button type="submit" class="pill-btn primary">Search</button>
         </form>
+        <div class="utility-row">
+          <form class="check-form" method="post">
+            <div class="entry"><input aria-label="Ghost-check any job URL" type="url" name="url" maxlength="2048" required
+              placeholder="Ghost-check any job URL" autocomplete="off">
+              <button type="submit" title="Check the listing age on the official ATS">Check age</button></div>
+            <span role="status"></span>
+          </form>
+          <button class="pill-btn" id="resumeBtn" aria-label="Match Resume (100% Local PDF)" onclick="openResumeDrawer()">
+            <span id="resumeBtnTxt">Match Resume (100% Local PDF)</span><span class="compact">Match PDF</span>
+          </button>
+        </div>
         <div class="search-toolbar">
         <details class="filter-disclosure" id="filtersPanel" ${S.filtersOpen ? 'open' : ''} ontoggle="S.filtersOpen=this.open">
           <summary>${ICON.filter} Filters <span class="filter-count" id="filterCount">1</span><span aria-hidden="true">⌄</span></summary>
@@ -1672,16 +1743,19 @@ function renderDock() {
         </details>
         <div class="quick-scroll" role="group" aria-label="Quick filters">
           <button type="button" class="chip" data-quick="freshness" data-value="fresh_72h">Fresh ≤3d</button>
+          <a class="chip" href="/internships">Intern / New Grad</a>
           ${locs.slice(1).map(([k,l]) => `<button type="button" class="chip" data-quick="loc" data-value="${k}">${l}</button>`).join('')}
           <button type="button" class="chip" data-quick="one_per_company" data-value="group">1 per company</button>
           <span class="search-examples">Try <button class="text-action" onclick="tryCitySearch()" aria-label="Try engineer Hyderabad">engineer Hyderabad ↗</button></span>
         </div>
         <button type="button" class="pill-btn save-search" onclick="saveCurrentSearch()" aria-label="Save this search" title="Save this search">${ICON.bookmark}<span>Save this search</span></button>
+        <button type="button" class="pill-btn alert-toggle" aria-label="Email alerts" aria-controls="searchAlert" aria-expanded="false">Alerts</button>
         </div>
         <p class="active-criteria" id="activeCriteria"></p>
         <section id="savedSearches" aria-label="Saved searches"></section>
       </div>`;
     renderSavedSearches();
+    updateResumeButton();
     updateFilterSummary();
     sb.innerHTML = `
       <span id="resultMeta" class="tnum">Loading openings…</span>
@@ -2169,7 +2243,7 @@ function renderScoutForm(dock) {
       <button class="pill-btn primary">Save goal &amp; check</button>
     </form>
     <p class="saved-search-note">Separate phrases with commas. Require all, exclude any. Scout checks title, company, location and department, not inferred work modes or eligibility. Each preferred match adds one point. Ties favor recently indexed roles.</p>
-    <p class="saved-search-note">Only the three phrase lists are saved as your goal, not the scratchpad. Check manually on return. Changing criteria starts a new comparison. No alerts or automatic applications.</p>
+    <p class="saved-search-note">Only the three phrase lists are saved as your goal, not the scratchpad. Check manually on return or use Workspace to watch for new matches. Changing criteria starts a new comparison. No automatic applications.</p>
     <p id="scoutStatus" role="status" class="listing-evidence">${saved ? `Last successful check: ${esc(new Date(saved.checked).toLocaleString())}` : 'Your first check sets a baseline.'}</p>
     ${saved ? '<button class="text-action" id="forgetScout">Forget goal and check history</button>' : ''}`;
   const form = dock.querySelector('form');
@@ -2349,7 +2423,7 @@ function copyScoutFeed() {
   const params = new URLSearchParams({required: scoutRun.required.join(','), freshness: 'all'});
   if (scoutRun.preferred.length) params.set('preferred', scoutRun.preferred.join(','));
   if (scoutRun.excludedTerms.length) params.set('excluded', scoutRun.excludedTerms.join(','));
-  copyText(`${location.origin}/api/scout/feed.xml?${params}`, 'Scout RSS link copied');
+  copyText(`${publicBase}/api/scout/feed.xml?${params}`, 'Scout RSS link copied');
 }
 
 function renderScoutResults(main) {
@@ -2405,7 +2479,7 @@ function renderJobCard(j, matchInfo, proof = '') {
   const skillsHtml = matchInfo && (matchInfo.matched.length || matchInfo.missing.length)
     ? `<div class="match-row">
          ${matchInfo.matched.map(s => `<span class="tag t-skill-hit">✓ ${esc(s)}</span>`).join('')}
-         ${matchInfo.missing.map(s => `<span class="tag t-skill-miss">+ ${esc(s)}</span>`).join('')}
+         ${matchInfo.missing.slice(0,4).map(s => `<span class="tag t-skill-miss">+ ${esc(s)}</span>`).join('')}
        </div>`
     : '';
 
@@ -2553,13 +2627,14 @@ async function renderMain() {
         <div class="card-actions" style="justify-content:center;flex-wrap:wrap">
           ${S.company || S.loc || S.freshness || S.one_per_company ? '<button class="pill-btn" onclick="broadenSearch()">Keep query, clear filters</button>' : ''}
           ${S.q ? '<button class="pill-btn" onclick="S.q=\'\'; S.page=1; renderDock(); renderMain()">Clear query, keep filters</button>' : ''}
+          ${S.q || S.company || S.loc ? '<button class="pill-btn" data-search-alert>Email me new ≤72h matches</button>' : ''}
           <button class="pill-btn" onclick="resetFilters()">Reset Filters</button>${presets}
         </div></div>`;
       return;
     }
 
     const totalPages = Math.max(1, Math.ceil((res.total || 0) / res.page_size));
-    m.innerHTML = items.map(j => renderJobCard(j, matchMap.get(j.job_hash))).join('') + `
+    m.innerHTML = readiness(items, matchMap) + items.map(j => renderJobCard(j, matchMap.get(j.job_hash))).join('') + `
       <p class="results-note">Listing ages and work modes are signals, not hiring guarantees. Confirm availability with employers before applying.</p>
       <div class="pager tnum">
         <span>Page ${S.page} of ${totalPages}</span>
@@ -2876,7 +2951,7 @@ async function copyShareableGhostReport() {
     `### Highest Older / Flagged Rates`,
     ...worst.map((c, i) => `${i + 1}. **${c.company_name}** (${c.health_grade}) — ${c.total_open} listings · ${c.ghost_pct}% older / flagged · ${medianLabel(c)} median`),
     ``,
-    `Live index & free local resume matcher: ${window.location.origin}`,
+    `Live index & free local resume matcher: ${publicBase}`,
   ];
   const report = lines.join('\n');
   try {
@@ -2916,7 +2991,7 @@ function closeSheet() {
   document.querySelectorAll('header.nav, main, .skip-link').forEach(el => { el.inert = false; });
   document.body.style.overflow = '';
   const target = sheetReturnFocus?.isConnected && sheetReturnFocus.getClientRects().length
-    ? sheetReturnFocus : document.querySelector('#toolbox > summary');
+    ? sheetReturnFocus : document.getElementById(sheetReturnFocus?.id) || document.querySelector('#toolbox > summary');
   target.focus({ preventScroll: true });
   sheet.inert = true;
   sheet.setAttribute('aria-hidden', 'true');
@@ -2994,6 +3069,8 @@ function openJobDetail(jobHash) {
         <div class="xray-cell"><div class="k">Last Updated</div><div class="v">${esc((j.updated_at || j.posted_at || 'Unknown').slice(0, 10))}</div></div>
       </div>
       <p class="listing-evidence">Publication dates may fall back to an ATS update date. Update signals can also be edits, not reposts. None of these signals proves a ghost job or confirms that hiring is active.</p>
+      ${!isExampleJob(j) && safeUrl(j.url) ? `<form class="check-form" method="post"><input type="hidden" name="url" value="${esc(j.url)}">
+        <button class="pill-btn" type="submit">Receipt Card</button><span role="status"></span></form>` : ''}
     </div>
 
     ${match ? `
@@ -3309,7 +3386,10 @@ function clearPrivateState(message) {
 
 function signIn(watch = false) {
   pingEvent('signin_click');
-  location.assign(watch ? '/auth/login?next=/?workspace=scouts' : '/auth/login');
+  const filters = new URLSearchParams();
+  if (watch) filters.set('workspace','scouts');
+  for (const key of ['company','q','loc']) if (S[key]) filters.set(key, S[key]);
+  location.assign(filters.size ? '/auth/login?next=' + encodeURIComponent('/?' + filters) : '/auth/login');
 }
 
 function accountButton() {
@@ -3333,7 +3413,7 @@ function openOnboarding() {
   openSheet('Welcome to your workspace', 'A few choices before you start. You can change them anytime in Profile & data.', `
     <div data-private>
       <ol class="ws-steps">
-        <li><strong>Save Scout criteria.</strong> If you turn on background checks below, Ghostless checks the live index for your saved scouts and adds new verified matches to an in-app inbox. Emails require a separate opt-in. No automatic applications.</li>
+        <li><strong>Save Scout criteria.</strong> Background checks start on by default. Uncheck below to pause them. Email requires a separate opt-in. No automatic applications.</li>
         <li><strong>Track roles on any device.</strong> Status and notes you add while signed in follow your account.</li>
         <li><strong>Your guest data stays on this browser.</strong> Resume text, the browser tracker, notes and referral drafts are not uploaded or copied.</li>
       </ol>
@@ -4003,6 +4083,18 @@ document.addEventListener('click', event => {
   const button = event.target.closest('button');
   if (button && !button.disabled) {
     const d = button.dataset;
+    if (button.matches('.alert-toggle')) {
+      const box = document.getElementById('searchAlert');
+      if (box.hidden) return showSearchAlert();
+      box.hidden = true;
+      button.setAttribute('aria-expanded','false');
+      return;
+    }
+    if (d.skillsAlert !== undefined || d.searchAlert !== undefined) return showSearchAlert(d.skillsAlert !== undefined);
+    if (d.gap) {
+      pingEvent('copy_summary');
+      return copyText(`${d.gap} · Keyword overlap only. ${publicBase}`, 'Skill-gap snapshot copied');
+    }
     const job = button.closest('article[data-job]')?.dataset.job;
     if (d.detail !== undefined && job) return openJobDetail(job);
     if (d.setStatus && job) return markJobStatus(job, d.setStatus);
@@ -4083,6 +4175,7 @@ async function initAccount() {
 (async () => {
   const params = new URLSearchParams(location.search);
   S.company = (params.get('company') || '').slice(0, 160);
+  S.q = (params.get('q') || '').slice(0, 160);
   if (['india','us','europe','remote'].includes(params.get('loc'))) S.loc = params.get('loc');
   if (['no_ghost','fresh_72h','7d','ghost',''].includes(params.get('freshness'))) S.freshness = params.get('freshness');
   loadLocalTracker();
@@ -4098,6 +4191,7 @@ async function initAccount() {
   } catch { toast('Stored resume could not be loaded from this browser.'); }
   renderHero();
   renderDock();
+  if (params.get('resume') === '1' && S.view === 'jobs') openResumeDrawer();
   if (params.get('scout') === '1' && S.view === 'jobs') openScoutFromSearch();
   await Promise.all([
     renderMain(),

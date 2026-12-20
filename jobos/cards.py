@@ -10,6 +10,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from .checker import Verdict
     from .seo import CompanySeoRecord, SeoSnapshot
 
 WIDTH, HEIGHT = 1200, 630
@@ -185,4 +186,32 @@ def report_card(snap: SeoSnapshot) -> bytes:
             card.rect(x + 266, y + 4, 116, 9, LINE)
             card.rect(x + 266, y + 4, round(116 * ratio), 9, color)
             card.text(x + 498, y, value, 17, INK, right=True, limit=110)
+    return encode_png(card.rows)
+
+
+def internship_card(snap: SeoSnapshot) -> bytes:
+    card = _Card(snap.generated_at)
+    s = snap.internships
+    card.text(80, 144, "2026 Internship & New Grad Radar", 34, SKY, limit=1030)
+    card.text(80, 221, f"{s.fresh_count:,} fresh ≤7d", 60, GREEN, limit=1030)
+    card.text(80, 314, f"Across {s.total_open:,} student roles", 29, INK, limit=1030)
+    card.text(80, 400, f"{s.percent(s.ghost_count)} older or refreshed", 26, ORANGE)
+    card.text(80, 478, f"New grads flagged: {s.graduate_rate}", 22, MUTED)
+    return encode_png(card.rows)
+
+
+def job_card(job: Verdict, site: str) -> bytes:
+    card = _Card(job.checked_at)
+    card.text(80, 139, f"{job.company}  /  {job.ats}", 22, SKY, limit=1020)
+    card.text(80, 187, job.title, 36, INK, limit=1020)
+    color = {"FRESH": GREEN, "ACTIVE": SKY, "AGING": AMBER, "GHOST": ROSE}.get(job.tier, MUTED)
+    card.rect(80, 259, 1040, 92, WELL, 26)
+    card.text(106, 286, job.verdict, 38, color, limit=974)
+    for i, (name, value) in enumerate((
+        ("First published", job.published[:10]), ("Last updated", job.updated[:10]),
+        ("Days open", str(job.days_open) if job.days_open is not None else ""),
+    )):
+        card.text(80 + 355 * i, 388, name, 17, MUTED)
+        card.text(80 + 355 * i, 425, value or "Unknown", 26, INK)
+    card.text(80, 503, site + "/check", 18, SKY, limit=1030)
     return encode_png(card.rows)

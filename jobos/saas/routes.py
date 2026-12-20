@@ -17,6 +17,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import anyio
 from fastapi import APIRouter, HTTPException, Request
@@ -25,11 +26,11 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from .. import scout
-from ..db import get_conn, visible_jobs_sql
+from ..db import get_conn, get_event_counters, increment_event, visible_jobs_sql
 from ..ghost_xray import _safe_http_url
 from . import billing, data, email, inbox
 from .config import PRODUCT, SaasConfig
-from .storage import Database
+from .storage import Database, iso_now
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +49,34 @@ class Runtime:
     def reset_limits(self):
         with self.lock:
             self.attempts.clear()
+
+    def record_event(self, event: str) -> None:
+        if self.ready and self.db.postgres:
+            from psycopg import Error
+
+            try:
+                with self.db.tx() as tx:
+                    tx.run("INSERT INTO public_daily_events(day,event_name,count) VALUES (?,?,1)"
+                           " ON CONFLICT(day,event_name) DO UPDATE SET count=public_daily_events.count+1",
+                           (iso_now()[:10], event))
+                return
+            except Error as exc:
+                logger.warning("Public counter unavailable; retaining locally (%s)", type(exc).__name__)
+        increment_event(event)
+
+    def event_totals(self) -> dict[str, int]:
+        totals = get_event_counters()
+        if self.ready and self.db.postgres:
+            from psycopg import Error
+
+            try:
+                with self.db.read_tx() as tx:
+                    for row in tx.all("SELECT event_name,SUM(count) AS n FROM public_daily_events GROUP BY event_name"):
+                        name = row["event_name"]
+                        totals[name] = totals.get(name, 0) + int(row["n"])
+            except Error as exc:
+                logger.warning("Only local counters available (%s)", type(exc).__name__)
+        return totals
 
     def throttle(self, action: str, key: str, limit: int):
         stamp = time.monotonic()
@@ -142,8 +171,16 @@ def _call(fn, *args, **kwargs) -> Any:
 
 
 def _next_path(value: str | None) -> str:
-    if value and (value in {"/", "/pricing", "/ghost-index", "/companies", "/jobs", "/?workspace=scouts",
-                            "/?workspace=inbox", "/?workspace=profile"}
+    if value and value.startswith("/?") and len(value) <= 2048:
+        pairs = parse_qsl(value[2:], keep_blank_values=True)
+        params = dict(pairs)
+        if (len(params) == len(pairs) and params and params.keys() <= {"company", "q", "loc", "workspace"}
+                and params.get("loc", "") in {"", "india", "us", "europe", "remote"}
+                and params.get("workspace", "") in {"", "scouts", "inbox", "profile"}
+                and all(len(v) <= 160 and v.isprintable() for v in params.values())):
+            return "/?" + urlencode(params)
+        return "/"
+    if value and (value in {"/", "/pricing", "/ghost-index", "/companies", "/jobs", "/report", "/check", "/internships"}
                   or re.fullmatch(r"/companies/[A-Za-z0-9][A-Za-z0-9_-]{0,79}|/jobs/(india|us|europe|remote)", value)):
         return value
     return "/"
@@ -154,13 +191,17 @@ async def auth_login(request: Request):
     config, db, provider = _require_ready()
     from .oidc import OidcError
 
+    next_path = _next_path(request.query_params.get("next"))
+    host = (request.headers.get("x-forwarded-host") or request.headers.get("host", "")).split(",")[0].strip()
+    if host.lower() != urlsplit(config.public_origin).netloc.lower():
+        return RedirectResponse(config.public_origin + "/auth/login?" + urlencode({"next": next_path}),
+                                status_code=302, headers=NO_STORE)
     RUNTIME.throttle("login", request.client.host if request.client else "unknown", 15)
     state, nonce = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
     code_verifier = secrets.token_urlsafe(64)
     try:
         url = await provider.authorization_url(state=state, nonce=nonce, code_verifier=code_verifier)
-        await run_in_threadpool(data.save_login_state, db, state, nonce, code_verifier,
-                                _next_path(request.query_params.get("next")))
+        await run_in_threadpool(data.save_login_state, db, state, nonce, code_verifier, next_path)
     except data.Limited:
         return RedirectResponse("/?signin=busy", status_code=303, headers=NO_STORE)
     except OidcError as exc:
@@ -213,7 +254,7 @@ async def auth_callback(request: Request):
         data.sign_in, db, claims["iss"], claims["sub"], _session_token(request, config),
     )
     if claims.get("email_verified") is True and isinstance(claims.get("email"), str):
-        await run_in_threadpool(email.confirm_primary, db, result["account_id"], claims["email"])
+        await run_in_threadpool(email.confirm_primary, db, result["account_id"], claims["email"], new_account=result["created"])
     response = finish("welcome" if result["created"] else "ok", _next_path(stored.get("next_path")))
     response.set_cookie(
         config.session_cookie, result["token"], max_age=int(data.SESSION_TTL.total_seconds()), path="/",

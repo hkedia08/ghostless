@@ -45,7 +45,7 @@ class Provider:
         return AsyncOAuth2Client(
             client_id=self.config.client_id,
             client_secret=self.config.client_secret,
-            scope="openid",
+            scope="openid email",
             redirect_uri=self.config.redirect_uri,
             code_challenge_method="S256",
             timeout=HTTP_TIMEOUT,

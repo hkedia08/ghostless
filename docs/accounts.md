@@ -5,7 +5,7 @@ default**. When an operator enables them, a job seeker can sign in with the oper
 OpenID Connect (OIDC) provider and get:
 
 - **Saved scouts**: the same literal Career Scout rules (required, preferred and excluded phrases plus age filter), stored on the server.
-- **In-app inbox** (opt-in): once the user turns on background checks, a bounded check of the live index adds *new*, source-verified matches for each enabled scout. Email digests are a separate opt-in. Ghostless never submits applications.
+- **In-app inbox**: new accounts start with background checks on. Pause them during onboarding or in Profile. Checks add *new*, source-verified matches for each enabled scout. Email digests remain a separate opt-in. Ghostless never submits applications.
 - **Tracked roles**: status and a private note per indexed listing, synced across browsers and devices with conflict detection.
 - **Profile and preferences**: display name, turn background checks on or off, and opt-in usage metrics.
 - **Feedback, export and confirmed deletion** of all Ghostless account data.
@@ -41,7 +41,7 @@ from any working directory.
 
 Register a confidential web client for Ghostless with your provider:
 
-- Grant: authorization code with PKCE (S256). Scope: `openid` (no profile or email claims are requested or stored).
+- Grant: authorization code with PKCE (S256). Scope: `openid email`. Only an ID token with `email_verified: true` and a valid address can prefill the notification address at account creation. Existing preferences are preserved.
 - Redirect URI: exactly `https://<ghostless-origin>/auth/callback`.
 - Asymmetrically signed ID tokens (for example RS256/ES256), published in the provider's JWKS.
 
@@ -70,7 +70,7 @@ HTTPS requests and deployments configured with an HTTPS origin send one year of 
 Every plan has an in-app inbox and JSON export. Pro exports use a separate four-slot worker limit, so they do not wait behind the two Free export slots. Existing records remain readable, editable, exportable and removable after a downgrade; new records are blocked at the limit. Limits are enforced inside the account write transaction, not by the browser.
 If a downgrade leaves excess Scouts, only the oldest enabled Scouts up to the limit can run. Pause an older Scout to free a slot without deleting it.
 
-Back up the dedicated account DB first. Startup applies schema v3 transactionally on SQLite or PostgreSQL. Existing addresses must be verified and alerts re-enabled. PostgreSQL uses a 2–12 connection pool per process; allow headroom for migrations and concurrent replicas. Do not run an older build against the upgraded database. Keep settings consistent across replicas and restart after changes.
+Back up the dedicated account DB first. Startup applies schema v4 transactionally on SQLite or PostgreSQL. Version 4 adds guest alerts, delivery history, board discovery and public daily counters. PostgreSQL uses a 2–12 connection pool per process; allow headroom for migrations and concurrent replicas. Do not run an older build against the upgraded database. Keep settings consistent across replicas and restart after changes.
 
 To sell Pro, configure accounts, set `BILLING_ENABLED=1` and choose **one** `BILLING_PROVIDER`:
 
@@ -96,7 +96,9 @@ Set a verified plain address in `EMAIL_FROM`, then configure **one** `EMAIL_PROV
 | `resend` | `RESEND_API_KEY` with sending access to the verified domain. |
 | `smtp` | `SMTP_HOST`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_PORT` (587 by default), `SMTP_TLS=1` (required, STARTTLS; implicit TLS on port 465). Only public addresses are allowed for SMTP and ACS. |
 
-In **Workspace → Profile & data**, save an address you control and click **Verify email**. Open the one-use link in your signed-in browser within 30 minutes. Verification never enables digests. Changing the address clears verification and turns alerts off. If the provider already supplies a verified email claim matching the saved address at sign-in, it can confirm the address; no address is imported. Verification requests and test mail are each limited to one attempt per account every five minutes. Only verified addresses receive tests and digests.
+In **Workspace → Profile & data**, save an address you control and click **Verify email**. Open the one-use link in your signed-in browser within 30 minutes. Verification never enables digests. Changing the address clears verification and turns alerts off. A verified identity-provider claim can prefill a new account or confirm a matching saved address. Verification requests and test mail are each limited to one attempt per account every five minutes. Only verified addresses receive tests and digests.
+
+**Guest alerts** require a configured account database, live index, background worker and mail provider, but no visitor login. `POST /api/alerts/subscribe` accepts `email`, `scope_type` (`company`, `region`, `segment`, `query`), `scope_value`, and optional `freshness` (`fresh_72h`). The confirmation link expires after 24 hours. Requests are limited to five per minute per IP and three confirmation emails per 15 minutes per normalized address. Three slots per address include pending requests. Confirmation sends up to three current matches. The Scout worker checks every 30 minutes by default, combining up to ten fresh listings per digest and limiting digests to two per rolling 24 hours per address. Digest unsubscribe links stop all current guest scopes and accept one-click POST. Disable URL logging for `/alerts/` paths in proxies and observability tools, and configure sender-domain DKIM signing for both unsubscribe headers.
 
 Enable background checks and digests separately. Each scheduled batch combines new matches across Scouts into one email per account (up to 25 titles, at most 10 digest attempts per rolling 24 hours). The first baseline, failed sources, duplicates and paused checks send nothing. Delivery runs after the inbox commit and rechecks consent and entitlement. A provider error never rolls back the inbox. Delivery is best effort, with no retry queue. Use the unsubscribe link to change preferences.
 

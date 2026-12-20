@@ -329,6 +329,10 @@ def get_event_counters() -> dict[str, int]:
         "applies": 0,
         "resume_matches": 0,
         "rss_fetches": 0,
+        "url_checks": 0,
+        "alert_subscribes": 0,
+        "share_card": 0,
+        "copy_summary": 0,
         "ghost_reports": 0,
         "referral_clicks": 0,
     }

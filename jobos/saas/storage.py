@@ -182,6 +182,33 @@ MIGRATIONS: list[list[str]] = [
         "CREATE INDEX activity_days_day_account_idx ON activity_days(day, account_id)",
         "CREATE INDEX billing_events_received_idx ON billing_events(received_at)",
     ],
+    [
+        """CREATE TABLE public_daily_events (
+            day TEXT NOT NULL, event_name TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (day, event_name)
+        )""",
+        """CREATE TABLE discovered_boards (
+            ats TEXT NOT NULL, slug TEXT NOT NULL, check_count INTEGER NOT NULL DEFAULT 1,
+            last_seen_at TEXT NOT NULL, PRIMARY KEY (ats, slug)
+        )""",
+        """CREATE TABLE email_alerts (
+            id TEXT PRIMARY KEY, email TEXT NOT NULL, email_hash TEXT NOT NULL,
+            scope_type TEXT NOT NULL, scope_value TEXT NOT NULL,
+            freshness TEXT NOT NULL DEFAULT 'fresh_72h', verified_at TEXT,
+            verify_token_hash TEXT UNIQUE, unsub_token_hash TEXT NOT NULL UNIQUE,
+            last_sent_at TEXT, created_at TEXT NOT NULL,
+            UNIQUE (email_hash, scope_type, scope_value, freshness)
+        )""",
+        """CREATE TABLE email_alert_sent (
+            alert_id TEXT NOT NULL REFERENCES email_alerts(id) ON DELETE CASCADE,
+            job_hash TEXT NOT NULL, sent_at TEXT NOT NULL, PRIMARY KEY (alert_id, job_hash)
+        )""",
+        """CREATE TABLE alert_deliveries (
+            token_hash TEXT PRIMARY KEY, email_hash TEXT NOT NULL, kind TEXT NOT NULL, sent_at TEXT NOT NULL
+        )""",
+        "CREATE INDEX alert_window_idx ON alert_deliveries(email_hash, kind, sent_at)",
+        "CREATE INDEX alerts_pending_idx ON email_alerts(created_at) WHERE verified_at IS NULL",
+    ],
 ]
 
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -220,6 +247,11 @@ class Tx:
         else:
             row = self.one("SELECT id FROM accounts WHERE id = ?", (account_id,))
         return row is not None
+
+    def lock_recipient(self, email_hash: str) -> None:
+        # No account row exists for guest alerts, including during simultaneous first subscriptions.
+        if self._postgres:
+            self.run("SELECT pg_advisory_xact_lock(?)", (int(email_hash[:15], 16),))
 
     def run(self, sql: str, params: tuple | list = ()) -> int:
         cur = self._conn.execute(self._sql(sql), tuple(params))

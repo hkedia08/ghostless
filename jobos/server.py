@@ -38,9 +38,7 @@ from .db import (
     active_db_path,
     flush_events,
     get_conn,
-    get_event_counters,
     get_stats,
-    increment_event,
     init_db,
     reset_session_db_path,
     set_session_db_path,
@@ -55,7 +53,7 @@ from .live_index import (
     initialize_public_index,
 )
 from .scanner import fetch_feed, make_job_hash, run_full_scan, score_job
-from . import saas, scout, scout_ai, seo
+from . import checker, saas, scout, scout_ai, seo
 from .saas.billing import monthly_prices
 from .seo import _public_base_url
 
@@ -81,6 +79,8 @@ _ALLOWED_EVENT_MAP = {
     "rss_fetch": "rss_fetches",
     "ghost_report": "ghost_reports",
     "referral_click": "referral_clicks",
+    "share_card": "share_card",
+    "copy_summary": "copy_summary",
     **{name: name for name in ("filter_search", "scout_check", "saved_search", "signin_click",
                                "pricing_view", "checkout_click", "seo_landing_cta")},
 }
@@ -225,6 +225,7 @@ async def _lifespan(_app: FastAPI):
 
 app = FastAPI(title="Ghostless API", version="3.1.0", lifespan=_lifespan)
 app.include_router(seo.router)
+app.include_router(checker.router)
 saas.install(app)
 
 
@@ -234,7 +235,7 @@ async def _security_headers(request: Request, call_next):
     new_sid = None
     if _is_demo() and request.url.path.startswith("/api/") and not (
         request.url.path.startswith(("/api/jobs/hubs/", "/api/account", "/api/events"))
-        or request.url.path in {"/api/report", "/api/ghost-index.csv"}
+        or request.url.path in {"/api/report", "/api/ghost-index.csv", "/api/check-url", "/api/alerts/subscribe"}
         or re.fullmatch(r"/api/companies/[^/]+", request.url.path)
     ):
         sid, db_file, is_new = _resolve_demo_session(request.cookies.get(_DEMO_COOKIE))
@@ -445,7 +446,7 @@ def _collect_live_metrics() -> dict:
         "live_jobs": active_jobs,
         "scan_running": SCAN_STATE["running"] or bool(LIVE_INDEX_STATE.get("running")),
         "indexing": _public_index_state(),
-        "events": get_event_counters(),
+        "events": saas.RUNTIME.event_totals(),
     }
 
 
@@ -483,6 +484,8 @@ def _seo_metadata(path: str) -> str:
     title, description = html_escape(title), html_escape(description)
     canonical, image = html_escape(canonical), html_escape(base + "/og-image.png")
     metadata = [
+        f'<meta name="ghostless-origin" content="{html_escape(base)}" />',
+        f'<link rel="alternate" type="application/rss+xml" title="Ghostless Fresh Jobs RSS" href="{html_escape(base)}/api/feed.xml?freshness=no_ghost" />',
         f"<title>{title}</title>",
         f'<meta name="description" content="{description}" />',
         f'<link rel="canonical" href="{canonical}" />',
@@ -497,9 +500,7 @@ def _seo_metadata(path: str) -> str:
         f'<meta name="twitter:image" content="{image}" />',
         seo.jsonld(schema),
     ]
-    verification = os.environ.get("GOOGLE_SITE_VERIFICATION", "")
-    if verification:
-        metadata.append(f'<meta name="google-site-verification" content="{html_escape(verification)}" />')
+    metadata.append(seo.site_verification())
     return "\n".join(metadata)
 
 
@@ -524,6 +525,8 @@ def serve_ui(request: Request):
         raise HTTPException(status_code=404, detail="UI not found")
     return (UI_PATH.read_text(encoding="utf-8")
             .replace("<!-- THEME_HEAD -->", seo.theme_head(), 1)
+            .replace("<!-- ACTIONS -->", seo.actions(), 1)
+            .replace("<!-- SEARCH_ALERT -->", seo.alert_form("query", "", "Email me new ≤72h matches for this search"), 1)
             .replace("<!-- THEME_BUTTON -->", seo.THEME_BUTTON, 1)
             .replace("<!-- SEO_METADATA -->", _seo_metadata(request.url.path), 1))
 
@@ -642,7 +645,7 @@ def api_track_event(body: EventPing, request: Request):
         raise HTTPException(status_code=400, detail="Unsupported event type")
     if _is_bot_request(request):
         return {"ok": True, "counted": False}
-    increment_event(col)
+    saas.RUNTIME.record_event(col)
     return {"ok": True, "counted": True}
 
 
@@ -680,14 +683,8 @@ def ghost_index_csv(request: Request):
     ))
 
 
-def _feed_base_url(request: Request) -> str:
-    public_url = request.base_url
-    forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
-    if forwarded_proto in ("http", "https"):
-        public_url = public_url.replace(scheme=forwarded_proto)
-    if request.headers.get("x-forwarded-host") == "ghostless-six.vercel.app":
-        public_url = public_url.replace(netloc="ghostless-six.vercel.app")
-    return str(public_url).rstrip("/")
+def _feed_base_url() -> str:
+    return _public_base_url()
 
 
 @app.get("/api/feed.xml")
@@ -699,10 +696,11 @@ def api_rss_feed(
     freshness: str = "no_ghost",
     min_score: int = Query(0, ge=0, le=100),
     tier: str = "",
+    segment: str = Query("", pattern="^(internships)?$"),
     limit: int = Query(50, ge=1, le=200),
 ):
     if not _is_bot_request(request):
-        increment_event("rss_fetches")
+        saas.RUNTIME.record_event("rss_fetches")
 
     where_sql, params = _build_jobs_where(
         q=q,
@@ -715,6 +713,9 @@ def api_rss_feed(
     )
     conn = get_conn()
     try:
+        if segment:
+            conn.create_function("student_role", 1, lambda title: bool(seo.STUDENT_ROLE.search(title or "")), deterministic=True)
+            where_sql += " AND student_role(j.title)"
         rows = conn.execute(
             f"""
             SELECT j.job_hash, j.company_name, j.title, j.location, j.region, j.ats_type, j.url,
@@ -732,7 +733,7 @@ def api_rss_feed(
     finally:
         conn.close()
 
-    base = _feed_base_url(request)
+    base = _feed_base_url()
     query_pairs = {
         k: v
         for k, v in [
@@ -741,12 +742,13 @@ def api_rss_feed(
             ("company", company),
             ("min_score", str(min_score) if min_score else ""),
             ("tier", tier),
+            ("segment", segment),
         ]
         if v
     }
     query_pairs["freshness"] = freshness
     self_url = f"{base}/api/feed.xml" + (f"?{urlencode(query_pairs)}" if query_pairs else "")
-    title_parts = ["Ghostless Fresh Jobs"]
+    title_parts = ["Ghostless Internships & New Grad Roles" if segment else "Ghostless Fresh Jobs"]
     if q:
         title_parts.append(f"'{q}'")
     if loc:
@@ -966,7 +968,7 @@ def api_stats():
             stats["last_run"].pop(key, None)
     stats["scan_running"] = SCAN_STATE["running"] or bool(LIVE_INDEX_STATE.get("running"))
     stats["indexing"] = _public_index_state()
-    stats["events"] = get_event_counters()
+    stats["events"] = metrics["events"]
     conn.close()
     return stats
 
@@ -1089,7 +1091,7 @@ def api_scout_feed(
         raise HTTPException(422, str(exc)) from exc
     with closing(get_conn()) as conn:
         result = scout.match_snapshot(scout.read_snapshot(conn), must, want, avoid, freshness)
-    base = _feed_base_url(request)
+    base = _feed_base_url()
     query = {"required": ",".join(must), "preferred": ",".join(want), "excluded": ",".join(avoid),
              "freshness": freshness, "limit": str(limit)}
     self_url = f"{base}/api/scout/feed.xml?{urlencode({k: v for k, v in query.items() if v})}"
@@ -1188,7 +1190,7 @@ def api_jobs(
     )
 
     if q.strip() and not _is_bot_request(request):
-        increment_event("searches")
+        saas.RUNTIME.record_event("searches")
     offset = (page - 1) * page_size
     with closing(get_conn()) as conn:
         rows, total = _query_job_rows(

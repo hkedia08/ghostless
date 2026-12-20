@@ -15,7 +15,8 @@ from functools import lru_cache
 from html import escape
 from pathlib import Path
 from types import MappingProxyType
-from urllib.parse import quote, urlencode, urlsplit
+from typing import Literal
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 from xml.sax.saxutils import escape as xml_escape
 
 from fastapi import APIRouter, Request
@@ -29,8 +30,10 @@ from .scanner import EUROPE_LOC_RE, INDIA_LOC_RE, REMOTE_LOC_RE, US_ONLY_RE
 
 router = APIRouter()
 SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
+STUDENT_ROLE = re.compile(r"\b(intern|internship|co-op|new grad|university grad|campus)\b", re.I)
+GRAD_ROLE = re.compile(r"\b(new grad|university grad)\b", re.I)
 REGIONS = {"india": "India", "us": "US", "europe": "Europe", "remote": "Remote"}
-_RULES = (INDIA_LOC_RE, US_ONLY_RE, EUROPE_LOC_RE, REMOTE_LOC_RE)
+_RULES = {"india": INDIA_LOC_RE, "us": US_ONLY_RE, "europe": EUROPE_LOC_RE, "remote": REMOTE_LOC_RE}
 _PUBLIC = Path(__file__).with_name("ui") / "public.html"
 _DEFAULT_BASE = "https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io"
 DISCLAIMER = (
@@ -41,7 +44,10 @@ DISCLAIMER = (
 
 
 def _public_base_url() -> str:
-    value = os.environ.get("PUBLIC_BASE_URL", _DEFAULT_BASE).strip().rstrip("/")
+    from .saas.config import LOCAL_DEV_ORIGIN_HOSTS, clean_url
+
+    origin = clean_url(os.getenv("SAAS_PUBLIC_ORIGIN", ""), allow_path=False, dev_hosts=LOCAL_DEV_ORIGIN_HOSTS)
+    value = os.environ.get("PUBLIC_BASE_URL", origin or _DEFAULT_BASE).strip().rstrip("/")
     error = "PUBLIC_BASE_URL must be an absolute HTTP(S) URL without credentials, query, or fragment"
     try:
         parsed = urlsplit(value)
@@ -173,6 +179,49 @@ class Report:
     platforms: tuple[PlatformStats, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class InternshipSeoRecord:
+    total_open: int
+    fresh_count: int
+    ghost_count: int
+    stale_over45_count: int
+    graduates: int
+    flagged_graduates: int
+    jobs: tuple[JobCard, ...]
+    hirers: tuple[tuple[str, int, int, float | None], ...]
+
+    def percent(self, count: int) -> str:
+        return f"{100 * count / self.total_open:.1f}%" if self.total_open else "N/A"
+
+    @property
+    def graduate_rate(self) -> str:
+        return f"{100 * self.flagged_graduates / self.graduates:.1f}%" if self.graduates else "N/A"
+
+
+def _student_stats(jobs: list[tuple[str, JobCard]]) -> InternshipSeoRecord:
+    sources = Counter()
+    recent = Counter()
+    ages = defaultdict(list)
+    fresh = []
+    flagged = older = grads = flagged_grads = 0
+    for slug, job in jobs:
+        sources[slug] += 1
+        ghost = job.freshness_tier == "GHOST"
+        flagged += ghost
+        if GRAD_ROLE.search(job.title):
+            grads += 1
+            flagged_grads += ghost
+        if job.days_open is not None:
+            ages[slug].append(job.days_open)
+            older += ghost and job.days_open > 45
+            if job.days_open <= 7 and not ghost:
+                recent[slug] += 1
+                fresh.append(job)
+    hirers = tuple((slug, total, recent[slug], statistics.median(ages[slug]) if ages[slug] else None)
+                   for slug, total in sources.items())
+    return InternshipSeoRecord(len(jobs), len(fresh), flagged, older, grads, flagged_grads, tuple(fresh), hirers)
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class SeoSnapshot:
     database: Path
@@ -184,6 +233,8 @@ class SeoSnapshot:
     report: Report
     freshest: tuple[CompanySeoRecord, ...]
     longest_sitting: tuple[CompanySeoRecord, ...]
+    internships: InternshipSeoRecord
+    greenhouse_links: Mapping[tuple[str, str], str]
 
 
 _SNAPSHOT: SeoSnapshot | None = None
@@ -223,6 +274,11 @@ def _report(companies: list[CompanySeoRecord], ages: dict[str, list[int]]) -> Re
     )
 
 
+def in_region(job, region: str) -> bool:
+    return bool(job["region"] == REGIONS[region] or _RULES[region].search(job["location"] or "")
+                or (region == "remote" and (job["work_mode"] or "").lower() == "remote"))
+
+
 def rebuild_seo_snapshot() -> SeoSnapshot:
     global _SNAPSHOT
     by_company = defaultdict(list)
@@ -232,13 +288,16 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
     tiers = defaultdict(Counter)
     ages = defaultdict(list)
     platform_ages = defaultdict(list)
+    student_jobs = []
+    greenhouse_links = {}
     with closing(get_conn()) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
-        rows = conn.execute("SELECT name, slug, tier, domain, ats_type, career_url, health_ok, last_checked_at"
+        rows = conn.execute("SELECT name, slug, tier, domain, ats_type, ats_slug, career_url, health_ok, last_checked_at"
                             " FROM companies ORDER BY tier, name").fetchall()
         aliases = {r[0].lower(): r[1] for r in conn.execute("SELECT alias, company_slug FROM company_slug_aliases")}
         slugs = {r["name"]: r["slug"] or canonical_slug(r["name"]) for r in rows}
         platforms = {r["name"]: (r["ats_type"] or "").lower() for r in rows}
+        greenhouse = {r["name"]: r["ats_slug"] for r in rows if r["ats_type"] == "greenhouse" and r["ats_slug"]}
         summaries = {r["company_name"]: r for r in company_summaries(conn, public=True)}
         for job in conn.execute("""
             SELECT company_name, title, location, region, work_mode, salary_text, ats_type, url, freshness_tier, days_open, date_known,
@@ -251,6 +310,11 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
             url = _safe_http_url(job["url"])
             if not slug or not url:
                 continue
+            if job["company_name"] in greenhouse and "gh_jid=" in url:
+                link = urlsplit(url)
+                ids = parse_qs(link.query).get("gh_jid", [])
+                if len(ids) == 1 and link.hostname and re.fullmatch(r"[0-9]{1,30}", ids[0]):
+                    greenhouse_links[link.hostname, ids[0]] = greenhouse[job["company_name"]]
             tier = job["freshness_tier"] if job["date_known"] else "UNKNOWN"
             loc = job["location"] or ""
             pub, upd = (parse_iso_datetime(job[key]) for key in ("first_published_at", "updated_at"))
@@ -260,9 +324,10 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
                            job["salary_text"] or "", job["ats_type"] or "")
             if len(by_company[slug]) < 50:
                 by_company[slug].append(card)
-            for (region, label), rule in zip(REGIONS.items(), _RULES, strict=True):
-                if not (job["region"] == label or rule.search(loc)
-                        or (region == "remote" and (job["work_mode"] or "").lower() == "remote")):
+            if STUDENT_ROLE.search(card.title):
+                student_jobs.append((slug, card))
+            for region in REGIONS:
+                if not in_region(job, region):
                     continue
                 tiers[region][tier] += 1
                 if card.days_open is not None:
@@ -318,7 +383,8 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
     longest = sorted(eligible, key=lambda c: (-c.median_days_open, -c.stale_over45_pct, c.name))
     snap = SeoSnapshot(active_db_path(), utc_now(), report.total_roles,
                        MappingProxyType(companies), MappingProxyType(aliases), MappingProxyType(regions),
-                       report, tuple(freshest[:10]), tuple(longest[:10]))
+                       report, tuple(freshest[:10]), tuple(longest[:10]), _student_stats(student_jobs),
+                       MappingProxyType(greenhouse_links))
     _SNAPSHOT = snap
     return snap
 
@@ -345,6 +411,16 @@ def _layout() -> str:
     return _PUBLIC.read_text(encoding="utf-8")
 
 
+def site_verification() -> str:
+    token = os.getenv("GOOGLE_SITE_VERIFICATION", "")
+    return f'<meta name="google-site-verification" content="{escape(token)}" />' if token else ""
+
+
+@lru_cache(maxsize=1)
+def actions() -> str:
+    return _PUBLIC.with_name("actions.html").read_text(encoding="utf-8")
+
+
 def public_page(path: str, title: str, description: str, content: str, *, extra: str = "", noindex: bool = False) -> str:
     from .saas.email import valid_address
 
@@ -358,12 +434,15 @@ def public_page(path: str, title: str, description: str, content: str, *, extra:
     url = base + path
     schema = {"@type": "CollectionPage" if path.startswith(("/companies", "/jobs")) else "WebPage",
               "url": url, "name": title, "description": description}
-    image = path + "/card.png" if path == "/report" or path.startswith("/companies/") else "/og-image.png"
+    login = "/auth/login"
+    if path.startswith(("/companies/", "/jobs/")) or path in {"/check", "/internships", "/report", "/pricing"}:
+        login += "?" + urlencode({"next": path})
+    image = path + "/card.png" if path in {"/report", "/internships"} or path.startswith(("/companies/", "/check/")) else "/og-image.png"
     fields = {
-        "theme_head": theme_head(), "theme_button": THEME_BUTTON,
+        "theme_head": theme_head(), "theme_button": THEME_BUTTON, "actions": actions(), "login": escape(login),
         "canonical": escape(url), "image": escape(base + image), "description": escape(description),
         "title": escape(title), "content": content, "support": escape(support), "mailto": mailto,
-        "metadata": jsonld(schema) + extra + ('<meta name="robots" content="noindex, follow">' if noindex else ""),
+        "metadata": site_verification() + jsonld(schema) + extra + ('<meta name="robots" content="noindex, follow">' if noindex else ""),
     }
     return re.sub(r"{{(\w+)}}", lambda m: fields[m[1]], _layout())
 
@@ -384,7 +463,8 @@ def _cold(snap: SeoSnapshot | None) -> bool:
 
 @lru_cache(maxsize=2)
 def _sitemap_xml(snap: SeoSnapshot | None, base: str, today: str, cold: bool) -> str:
-    paths = {"/": "1.0", "/ghost-index": "0.8", "/report": "0.9", "/companies": "0.8", "/jobs": "0.8",
+    paths = {"/": "1.0", "/ghost-index": "0.8", "/report": "0.9", "/internships": "0.9", "/check": "0.8",
+             "/companies": "0.8", "/jobs": "0.8",
              "/pricing": "0.7", "/privacy": "0.4", "/terms": "0.4"}
     entries = {path: (priority, today) for path, priority in paths.items()}
     for region in REGIONS:
@@ -468,11 +548,91 @@ def _distribution(record: CompanySeoRecord | RegionSeoRecord, *, legend: bool = 
     return _age_bar(buckets, legend)
 
 
+def _copy_button(label: str, text: str) -> str:
+    return (f'<button type="button" hidden data-event="copy_summary" aria-live="polite" '
+            f'data-copy-summary="{escape(text)}">{label}</button>')
+
+
 def _share_links(path: str, label: str, summary: str, copy_label: str) -> str:
-    text = escape(f"{summary} {_public_base_url()}{path}")
-    return (f'<a class="action" href="{path}/card.png" download="ghostless-{path.split("/")[-1]}.png">{label}</a>'
-            f'<button type="button" hidden aria-live="polite" data-copy-summary="{text}">{copy_label}</button>'
-            f'<noscript><p>{text}</p></noscript>')
+    text = f"{summary} {_public_base_url()}{path}"
+    return (f'<a class="action" data-event="share_card" href="{path}/card.png" download="ghostless-{path.split("/")[-1]}.png">{label}</a>'
+            f'{_copy_button(copy_label, text)}<noscript><p>{escape(text)}</p></noscript>')
+
+
+def share_x(path: str, summary: str) -> str:
+    query = urlencode({"text": summary, "url": _public_base_url() + path})
+    return (f'<a class="action" href="https://twitter.com/intent/tweet?{escape(query)}" '
+            'target="_blank" rel="noopener noreferrer">Share on X</a>')
+
+
+def alert_form(kind: str, value: str, prompt: str) -> str:
+    return f"""<form method="post" class="alert-form" data-scope="{escape(kind)}" data-value="{escape(value)}">
+        <strong>{escape(prompt)}</strong>
+        <div class="entry"><input type="email" required maxlength="254" autocomplete="email"
+          name="email" aria-label="Alert email" placeholder="you@email.com">
+          <button type="submit" class="action primary" disabled>Alert me free</button></div>
+        <noscript>Enable JavaScript to request an email alert.</noscript>
+        <small>Confirm by email · No sign-in · Up to two digests per day · Unsubscribe anytime</small>
+        <span role="status"></span></form>"""
+
+
+def _embed(path: str, name: str) -> str:
+    url = _public_base_url() + path
+    src = url + "/badge.svg"
+    alt = f"{name} ATS freshness"
+    markdown = f"[![{alt}]({src})]({url})"
+    html = f'<a href="{escape(url)}"><img src="{escape(src)}" alt="{escape(alt)}"></a>'
+    return (f'<details class="embed"><summary>Embed live badge</summary>'
+            f'<img src="{path}/badge.svg" alt="{escape(alt)}" loading="lazy">'
+            f'<div class="cta">{_copy_button("Copy Markdown", markdown)}{_copy_button("Copy HTML", html)}</div>'
+            f'<noscript><code>{escape(markdown)}</code></noscript></details>')
+
+
+def _badge(request: Request, left: str, right: str, color: str) -> Response:
+    a, b = (len(text) * 7 + 20 for text in (left, right))
+    label = escape(f"{left}: {right}")
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{a+b}" height="24" role="img" aria-label="{label}">'
+           f'<title>{label}</title><rect width="{a+b}" height="24" fill="#181d2a"/>'
+           f'<rect x="{a}" width="{b}" height="24" fill="#{color}"/>'
+           '<g font-family="monospace" font-size="11" text-anchor="middle">'
+           f'<text x="{a/2}" y="16" fill="#f1f5f9">{xml_escape(left)}</text>'
+           f'<text x="{a+b/2}" y="16" fill="#0b0e14">{xml_escape(right)}</text></g></svg>')
+    return _cached(request, Response(svg, media_type="image/svg+xml; charset=utf-8"), 1800)
+
+
+@router.get("/report/badge.svg")
+@router.get("/internships/badge.svg")
+def aggregate_badge(request: Request):
+    snap = get_seo_snapshot()
+    if not snap or _cold(snap):
+        return _error(False, cold=True)
+    if request.url.path.startswith("/internships"):
+        s = snap.internships
+        return _badge(request, "Tech Internships",
+                      f"{s.percent(s.stale_over45_count)} open >45d · {s.fresh_count:,} fresh ≤7d", cards.GREEN)
+    r = snap.report
+    return _badge(request, "Tech ATS Freshness", f"{r.stale_over45_pct:.1f}% open >45d · {r.total_roles:,} roles", cards.SKY)
+
+
+@router.get("/companies/{slug}/badge.svg")
+def company_badge(request: Request, slug: str, metric: Literal["grade", "fresh", "age"] = "grade"):
+    snap = get_seo_snapshot()
+    if not snap or not SLUG.fullmatch(slug):
+        return _error(False)
+    key = slug.lower()
+    c = snap.companies.get(key) or snap.companies.get(snap.aliases.get(key, ""))
+    if not c:
+        return _error(False)
+    if _cold(snap):
+        return _error(False, cold=True)
+    color = {"A+": cards.GREEN, "A": cards.GREEN, "B": cards.AMBER, "C": cards.AMBER,
+             "D": cards.ROSE, "F": cards.ROSE}.get(c.health_grade, cards.MUTED)
+    if metric == "age":
+        return _badge(request, f"{c.name} ATS Median", _days(c.median_days_open) + " open", color)
+    value = f"{c.fresh_pct:.1f}% fresh ≤7d" if c.total_open else "No indexed roles"
+    if metric == "grade":
+        value += f" · Grade {c.health_grade}"
+    return _badge(request, f"Ghostless · {c.name}", value, color)
 
 
 def _split_text(record: CompanySeoRecord | Report) -> str:
@@ -549,6 +709,7 @@ def _study(snap: SeoSnapshot) -> str:
           <a class="action" href="/api/ghost-index.csv" download>Download Full CSV</a>
           <a href="/ghost-index">Explore Ghost Index →</a>
         </div>
+        {_embed("/report", "Tech")}
         <div class="rankings">{_ranking(snap.freshest, fresh=True)}{_ranking(snap.longest_sitting, fresh=False)}</div>
         {_platform_table(r)}
         <section id="methodology"><h2>How we count</h2>
@@ -579,6 +740,57 @@ def report_page(request: Request):
                        "Compare recent listings, roles open over 45 days and timestamp refreshes across public tech ATS feeds.",
                        content, noindex=not snap or not snap.total_jobs)
     return _cached(request, HTMLResponse(html))
+
+
+def _campus_rank(snap: SeoSnapshot, *, fresh: bool) -> str:
+    rows = [r for r in snap.internships.hirers if (r[2] if fresh else r[3] is not None) and r[0] in snap.companies]
+    rows.sort(key=lambda r: r[2] / r[1] if fresh else r[3], reverse=True)
+    title = "Freshest campus hirers" if fresh else "Longest-sitting intern pipelines"
+    html = f'<section class="ranking {"recent" if fresh else "oldest"}"><h2>{title}</h2>'
+    if not rows:
+        return html + "<p>No qualifying listings in this snapshot.</p></section>"
+    html += "<p>" + ("Fresh ≤7d" if fresh else "Median listing age") + "</p><ol>"
+    for i, (slug, total, recent, median) in enumerate(rows[:10], 1):
+        width = 100 * recent / total if fresh else 100 * median / max(1, rows[0][3])
+        value = f"{width:.1f}%" if fresh else _days(median)
+        html += (f'<li><a href="/companies/{slug}"><span class="rank">{i:02}</span>'
+                 f'<span class="rank-name">{escape(snap.companies[slug].name)}<small>{recent} fresh / {total} roles</small></span>'
+                 f'<span class="meter" aria-hidden="true"><span style="width:{width:.2f}%"></span></span>'
+                 f'<strong>{value}</strong></a></li>')
+    return html + "</ol></section>"
+
+
+@router.get("/internships")
+def internships(request: Request):
+    snap = get_seo_snapshot()
+    if _cold(snap):
+        return _error(False, cold=True)
+    path = "/internships"
+    title = "2026 Tech Internship & New Grad Radar"
+    description = "Find internships, co-ops and graduate roles directly from employer ATS feeds. Compare dates before applying."
+    if not snap:
+        return _cached(request, HTMLResponse(public_page(path, title, description, "<p>Public index unavailable.</p>", noindex=True)))
+    s = snap.internships
+    metrics = [("Student roles", f"{s.total_open:,}"), ("Fresh ≤7d", f"{s.fresh_count:,}"),
+               ("Older or refreshed", s.percent(s.ghost_count)), ("New grads flagged", s.graduate_rate)]
+    stats = "".join(f'<div class="stat"><dt>{k}</dt><dd>{v}</dd></div>' for k, v in metrics)
+    summary = f"{s.fresh_count:,} of {s.total_open:,} internship and new-grad roles dated within 7 days. ATS date signals only."
+    table = ("| Student roles | Fresh ≤7d | Flagged |\n|---|---|---|\n"
+             f"| {s.total_open} | {s.fresh_count} | {s.ghost_count} |\n\nATS date signals only.")
+    rss = escape(_public_base_url() + "/api/feed.xml?segment=internships&freshness=7d")
+    roles = "".join(_job_listing(j) for j in s.jobs) or "<p>No fresh campus listings yet. Check back after the next refresh.</p>"
+    body = f"""<p>{escape(summary)}</p><dl class="stats">{stats}</dl>
+      <div class="cta"><a class="action primary" href="/?resume=1">Match Resume (100% Local PDF)</a>
+        <a href="{rss}">RSS Feed</a>{share_x(path, summary)}
+        {_share_links(path, "Download PNG", table, "Copy Reddit Table")}</div>
+      {alert_form("segment", "internships", "Get fresh internship and new-grad listings (≤72h) by email")}
+      {_embed(path, "Tech internships")}
+      <p class="signal-summary">Title matches: intern, internship, co-op, new grad, university grad or campus.
+      New-grad percentages use only new grad and university grad titles. {DISCLAIMER}</p>
+      <h2>Fresh ≤7d internships &amp; new-grad roles</h2>{roles}
+      <div class="rankings">{_campus_rank(snap, fresh=True)}{_campus_rank(snap, fresh=False)}</div>"""
+    return _cached(request, HTMLResponse(public_page(path, title, description, body,
+                   extra=f'<link rel="alternate" type="application/rss+xml" href="{rss}">', noindex=not s.total_open)))
 
 
 def _stats(record: CompanySeoRecord | RegionSeoRecord, source: str, updated: str) -> str:
@@ -619,7 +831,7 @@ def _job_listing(job: JobCard) -> str:
         f'<p>{escape(job.company_name)} · {escape(place or "Location not listed")}</p>'
         f'<div class="listing-tags"><span class="badge signal fx-{tier.lower()}">{age}</span>{mode}'
         f'<span class="badge">{escape(_source(job.ats_type))}</span>{salary}{update}</div></div>'
-        f'<a class="action primary apply-link" href="{escape(job.url)}" rel="noopener noreferrer nofollow" target="_blank" '
+        f'<a class="action primary apply-link" data-event="apply" href="{escape(job.url)}" rel="noopener noreferrer nofollow" target="_blank" '
         f'aria-label="Direct Apply for {escape(job.title)} at {escape(job.company_name)} (opens in a new tab)">'
         'Direct Apply ↗</a></article>'
     )
@@ -710,6 +922,8 @@ def _card_renderer(snap: SeoSnapshot):
     def render(slug: str | None) -> bytes:
         if slug is None:
             return cards.report_card(snap)
+        if slug == "":
+            return cards.internship_card(snap)
         c = snap.companies[slug]
         return cards.company_card(c, snap.generated_at, _source(c.ats_type), _days(c.median_days_open))
 
@@ -721,12 +935,13 @@ def _card_response(request: Request, snap: SeoSnapshot, slug: str | None = None)
     return _cached(request, Response(png, media_type="image/png"))
 
 
+@router.get("/internships/card.png")
 @router.get("/report/card.png")
 def report_card(request: Request):
     snap = get_seo_snapshot()
     if not snap or _cold(snap):
         return _error(False, cold=True)
-    return _card_response(request, snap)
+    return _card_response(request, snap, "" if request.url.path.startswith("/internships") else None)
 
 
 @router.get("/companies/{slug}/card.png")
@@ -774,6 +989,8 @@ def listing_page(request: Request, slug: str):
         summary = (f"{record.name} · {record.total_open:,} indexed roles. {record.fresh_pct:.1f}% fresh within 7 days. "
                    f"{_split_text(record)} ATS date signals, not hiring verdicts.")
         share = _share_links(path, "Share Card (PNG)", summary, "Copy summary")
+        alert = alert_form("company", record.name, f"Get emailed when {record.name} posts a fresh ≤72h role")
+        alert += _embed(path, record.name)
         details = f"Updates observed between crawls: {record.reposted_jobs:,} listings. An edit does not prove a repost."
         if not record.health_ok:
             details = "Last source check failed. Listings may be out of date. " + details
@@ -785,6 +1002,7 @@ def listing_page(request: Request, slug: str):
         params = {"loc": key}
         thin = record.total_open < 5
         stats = _stats(record, "Multiple ATS feeds", snap.generated_at)
+        alert = alert_form("region", key, f"Get fresh {record.name} roles (≤72h) by email")
         details = (f"Age signals cover all indexed listings. Excluding older / flagged listings leaves "
                    f"{record.total_open:,} roles at {record.company_count:,} companies.")
         peers = [snap.companies[s] for s in record.companies]
@@ -794,7 +1012,7 @@ def listing_page(request: Request, slug: str):
     body = f"""{stats}
         <div class="cta"><a class="action primary" data-event="seo_landing_cta" href="/?{escape(query)}&amp;freshness=no_ghost">Search &amp; filter {name} in Openings →</a>
         <a class="action" data-event="seo_landing_cta" href="/?{escape(query)}&amp;scout=1">Watch {name} in Career Scout</a>
-        <a href="{rss}">RSS feed</a>{share}</div><p class="signal-summary">{details}</p><h2>Indexed roles</h2>"""
+        <a href="{rss}">RSS feed</a>{share}</div><p class="signal-summary">{details}</p>{alert}<h2>Indexed roles</h2>"""
     items = []
     for job in record.jobs:
         items.append((job.title, job.url))

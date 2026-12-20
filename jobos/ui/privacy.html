@@ -10,15 +10,17 @@
   <p>Résumé matching runs in your browser. Ghostless does not upload your résumé to the server. Your browser’s <code>localStorage</code> holds extracted résumé text, the guest tracker and notes, saved searches, local Scout criteria and theme. Signing in does not import them. Clear this site’s browser storage to remove them, including on a shared device.</p>
   <p>Search terms and filters reach the server to retrieve listings. RSS links contain the filters you choose to share with your reader. If you explicitly choose server AI, your typed goal goes to the provider shown before you submit it. Do not paste personal information into these fields.</p>
   <p>Cookieless aggregate counters record feature totals such as searches, saves and outbound clicks, not your query text, résumé or account identifier. These are separate from optional account metrics.</p>
+  <p>When you check a URL, we use the board and job identifiers to request public listing data from the official ATS. Receipts are public. We can retain the platform, board identifier, check count and last check time for catalog discovery, not the submitted URL or its tracking parameters.</p>
 
   <h2>Why we process data and our lawful bases</h2>
   <p>We apply India’s Digital Personal Data Protection Act, 2023 (DPDP Act) and the EU or UK General Data Protection Regulation (GDPR) where applicable. The GDPR bases below do not replace consent where Indian law requires it.</p>
   <ul>
     <li><strong>Contract:</strong> We process requests to provide search, sign-in, Workspace sync and any paid plan you choose. OpenID Connect (OIDC) supplies an issuer and account identifier, not your password. A secure, host-only cookie identifies your session. We store the profile, preferences, Scouts, inbox items, tracked roles, notes and feedback you submit.</li>
-    <li><strong>Explicit opt-in consent:</strong> Background inbox checks, email digests and account metrics are separate choices, off by default. Withdraw any of them at any time in <strong>Workspace → Profile &amp; data</strong>. Withdrawal does not affect earlier lawful processing. Turning off metrics deletes your active-day history; anonymous totals remain.</li>
+    <li><strong>Explicit opt-in consent:</strong> Email digests and account metrics are separate choices, off by default. In-app checks for saved Scouts start on for new accounts; pause them during onboarding or in <strong>Workspace → Profile &amp; data</strong>. You can withdraw your consent there at any time. Withdrawal does not affect earlier lawful processing. Turning off metrics deletes your active-day history; anonymous totals remain.</li>
     <li><strong>Legitimate interests under GDPR:</strong> We use request information, including IP addresses for short-lived rate limits, to protect accounts, prevent abuse and keep the service available. You may object to this processing.</li>
   </ul>
-  <p>We use a notification address only after you enter it. Verification links and test messages are sent on request. A matching verified claim from your identity provider can also confirm the address. Digests require verification and opt-in. Clear the address to remove it. We cannot recall messages already delivered.</p>
+  <p>A verified identity-provider email can prefill your notification address at first sign-in. Clear it in your profile to remove it. Digests require separate opt-in. We cannot recall messages already delivered.</p>
+  <p>Guest alerts are independent of Workspace. Requesting one sends us your address and the displayed criteria, including selected skills if you choose a skill alert, never your résumé. Confirm by email within 24 hours. Use the unsubscribe link in a digest to delete your current guest alerts and matching history. Pending requests expire after 24 hours. We retain hashed delivery records for up to 30 days for rate limits and unsubscribe links. Workspace deletion does not cancel guest subscriptions.</p>
 
   <h2>Sub-processors and international transfers</h2>
   <p>Your data may be processed outside India or your country of residence, including in the UAE. Where required, transfers must use applicable safeguards such as contractual clauses. Contact the Grievance Officer for details or a copy of applicable safeguards.</p>
@@ -28,8 +30,8 @@
     <tbody>
       <tr><th scope="row">Azure Container Apps<br>Central India</th><td>Runs Ghostless and processes web requests, searches and session traffic.</td></tr>
       <tr><th scope="row">Azure Database for PostgreSQL 16 Flexible Server<br>UAE North</th><td>Stores Workspace data with TLS (<code>sslmode=require</code> or stronger), encryption at rest and 7-day automated backups.</td></tr>
-      <tr><th scope="row">Microsoft Entra External ID<br>Asia Pacific</th><td>Manages login credentials in tenant <code>ghostlesshk08</code>. Ghostless requests only the <code>openid</code> scope.</td></tr>
-      <tr><th scope="row">Azure Communication Services Email<br>India</th><td>Delivers requested verification and test messages and opt-in Scout digests only. Digests include listing summaries. No marketing emails.</td></tr>
+      <tr><th scope="row">Microsoft Entra External ID<br>Asia Pacific</th><td>Manages login credentials in tenant <code>ghostlesshk08</code>. Ghostless requests <code>openid email</code> for sign-in and verified email prefill.</td></tr>
+      <tr><th scope="row">Azure Communication Services Email<br>India</th><td>Delivers requested verification and test messages, confirmed guest alerts and opt-in Scout digests. No marketing emails.</td></tr>
       <tr><th scope="row">Razorpay, Paddle or Stripe<br>Provider-dependent regions</th><td>Only when billing is active: the selected provider processes checkout, renewals and refunds under its own terms. Ghostless never stores raw card numbers.</td></tr>
     </tbody>
   </table>

@@ -171,10 +171,12 @@ def _smtp(cfg: Config, to: str, subject: str, text: str, headers: dict) -> None:
         smtp.send_message(message)
 
 
-def send(cfg: Config, to: str, subject: str, text: str, *, origin: str = "") -> None:
+def send(cfg: Config, to: str, subject: str, text: str, *, origin: str = "", unsubscribe: str = "") -> None:
     if not valid_address(to):
         raise ValueError("Invalid recipient")
     headers = _unsubscribe(origin)
+    if unsubscribe:
+        headers = {"List-Unsubscribe": f"<{unsubscribe}>", "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"}
     if cfg.provider == "smtp":
         _smtp(cfg, to, subject, text, headers)
         return
@@ -192,14 +194,15 @@ def send(cfg: Config, to: str, subject: str, text: str, *, origin: str = "") -> 
         response.raise_for_status()
 
 
-def confirm_primary(db: Database, account_id: str, address: str) -> None:
-    """A verified OIDC claim can attest an existing, user-entered address, never import one."""
+def confirm_primary(db: Database, account_id: str, address: str, *, new_account: bool = False) -> None:
+    """Pre-fill once; never replace a different address or restore one the user cleared."""
     if valid_address(address):
         with db.tx() as tx:
             if tx.lock_account(account_id):
-                tx.run("UPDATE profiles SET notification_email_verified_at=?, verification_key=NULL"
-                       " WHERE account_id=? AND notification_email=? AND notification_email_verified_at IS NULL",
-                       (iso_now(), account_id, address))
+                tx.run("UPDATE profiles SET notification_email=?, notification_email_verified_at=?, verification_key=NULL"
+                       " WHERE account_id=? AND notification_email_verified_at IS NULL"
+                       " AND (notification_email=? OR (?=1 AND version=1 AND notification_email=''))",
+                       (address, iso_now(), account_id, address, int(new_account)))
 
 
 def _proof(key: str, account_id: str, address: str, stamp: str) -> str:

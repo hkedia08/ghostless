@@ -100,7 +100,7 @@ def sign_in(client: TestClient, provider, sub: str, *, decision: str = "allow") 
     assert start.status_code == 302, start.text
     authorize = start.headers["location"]
     query = parse_qs(urlsplit(authorize).query)
-    assert query["code_challenge_method"] == ["S256"] and query["scope"] == ["openid"]
+    assert query["code_challenge_method"] == ["S256"] and query["scope"] == ["openid email"]
     assert query["redirect_uri"] == [ORIGIN + "/auth/callback"] and query["nonce"][0] and query["state"][0]
     with httpx.Client(trust_env=False) as idp:
         page = idp.get(authorize)
@@ -126,7 +126,7 @@ def write(client: TestClient, method: str, path: str, **kwargs) -> httpx.Respons
 
 
 def enable_inbox(client: TestClient) -> None:
-    """Opt in to background inbox checks (off by default for new accounts)."""
+    """Enable background checks, including after a user pause."""
     profile = account(client)["profile"]
     response = write(client, "PUT", "/api/me/profile", json={"base_version": profile["version"], "inbox_enabled": True})
     assert response.status_code == 200 and response.json()["profile"]["inbox_enabled"] is True
@@ -541,8 +541,11 @@ def test_paused_scouts_and_paused_inbox_are_not_checked(server, provider):
     assert changed.json()["scout"]["baseline_done"] is True and changed.json()["scout"]["required"] == "senior"
 
 
-def test_background_checks_are_opt_in_for_new_accounts(server, provider):
+def test_background_checks_default_on_and_can_be_disabled_before_saving(server, provider):
     sign_in(server, provider, "alice")
+    profile = account(server)["profile"]
+    assert profile["inbox_enabled"] and not profile["email_alerts_enabled"] and not profile["metrics_opt_in"]
+    write(server, "PUT", "/api/me/profile", json={"base_version": profile["version"], "inbox_enabled": False})
     assert account(server)["profile"]["inbox_enabled"] is False
     scout = write(server, "POST", "/api/me/scouts", json={"required": "engineer", "freshness": "all"}).json()["scout"]
     assert not scout["baseline_done"] and scout["last_status"] == "pending" and scout["last_checked_at"] is None
@@ -845,7 +848,8 @@ def empty_db(request, tmp_path: Path, monkeypatch) -> Database:
     database = Database(url)
     if database.postgres:
         with database.tx() as tx:  # Disposable database only: start from an empty schema.
-            for table in ("digest_deliveries", "billing_events", "subscriptions", "feedback", "action_counts", "activity_days", "tracked_roles", "inbox_items",
+            for table in ("public_daily_events", "discovered_boards", "email_alert_sent", "email_alerts", "alert_deliveries",
+                          "digest_deliveries", "billing_events", "subscriptions", "feedback", "action_counts", "activity_days", "tracked_roles", "inbox_items",
                           "scout_seen", "scouts", "profiles", "login_states", "sessions", "accounts",
                           "schema_migrations"):
                 tx.run(f"DROP TABLE IF EXISTS {table} CASCADE")
@@ -868,7 +872,7 @@ def test_upgrade_real_v1_database_preserves_existing_preferences(empty_db, monke
         aid = data.sign_in(empty_db, "https://idp", "legacy")["account_id"]
         with empty_db.tx() as tx:
             tx.run("UPDATE profiles SET display_name = 'Legacy', inbox_enabled = 1 WHERE account_id = ?", (aid,))
-    assert empty_db.migrate() == empty_db.migrate() == 3
+    assert empty_db.migrate() == empty_db.migrate() == 4
     summary = data.account_summary(empty_db, aid)
     assert summary["profile"]["display_name"] == "Legacy" and summary["profile"]["inbox_enabled"]
     assert not summary["profile"]["email_alerts_enabled"] and summary["profile"]["notification_email"] == ""
@@ -878,7 +882,7 @@ def test_upgrade_real_v1_database_preserves_existing_preferences(empty_db, monke
 
 
 def test_storage_migrations_are_idempotent_and_scope_by_product(db):
-    assert db.migrate() == db.migrate() == 3
+    assert db.migrate() == db.migrate() == 4
     a = data.sign_in(db, "https://idp", "same-subject")
     b = data.sign_in(db, "https://other-idp", "same-subject")
     assert a["account_id"] != b["account_id"] and a["created"] and b["created"]
@@ -895,7 +899,7 @@ def test_storage_migrations_are_idempotent_and_scope_by_product(db):
         assert tx.one("SELECT COUNT(*) AS n FROM accounts")["n"] == 1
 
 
-def test_upgrade_real_v2_database_to_v3(empty_db, monkeypatch):
+def test_upgrade_real_v2_database_to_v4(empty_db, monkeypatch):
     from jobos.saas import storage
 
     with monkeypatch.context() as old:
@@ -904,7 +908,7 @@ def test_upgrade_real_v2_database_to_v3(empty_db, monkeypatch):
         aid = data.sign_in(empty_db, "https://idp", "existing")["account_id"]
         with empty_db.tx() as tx:
             tx.run("UPDATE profiles SET notification_email='customer@example.test', email_alerts_enabled=1")
-    assert empty_db.migrate() == empty_db.migrate() == 3
+    assert empty_db.migrate() == empty_db.migrate() == 4
     profile = data.account_summary(empty_db, aid)["profile"]
     assert profile["notification_email"] == "customer@example.test" and not profile["notification_email_verified_at"]
     with empty_db.read_tx() as tx:
@@ -921,6 +925,7 @@ def test_upgrade_real_v2_database_to_v3(empty_db, monkeypatch):
 
 
 @pytest.mark.parametrize("next_path", ["/pricing", "/?workspace=scouts", "/companies/stripe", "/jobs/europe",
+                                       "/?company=Stripe&q=data+engineer&loc=india", "/?q=hello&next=//outside.test",
                                        "//outside.test", "/%2foutside.test", "/jobs/abc", "/\\outside.test"])
 def test_login_continuation_and_long_code(server, monkeypatch, next_path):
     async def exchange(*, code, **kwargs):
@@ -933,8 +938,36 @@ def test_login_continuation_and_long_code(server, monkeypatch, next_path):
     callback = server.get("/auth/callback", params={"state": state, "code": "a"*3000, "next": "//wrong.test"},
                           follow_redirects=False)
     expected = {"/pricing": "/pricing", "/?workspace=scouts": "/?workspace=scouts&signin=welcome",
+                "/?company=Stripe&q=data+engineer&loc=india": "/?company=Stripe&q=data+engineer&loc=india&signin=welcome",
                 "/companies/stripe": "/companies/stripe", "/jobs/europe": "/jobs/europe"}
     assert callback.headers["location"] == expected.get(next_path, "/?signin=welcome")
+
+
+@pytest.mark.parametrize("header", ["host", "x-forwarded-host"])
+def test_login_canonicalizes_host_before_creating_state(server, header):
+    res = server.get("/auth/login", headers={header: "other.example"}, params={"next": "/?company=Stripe&loc=us"},
+                     follow_redirects=False)
+    url = urlsplit(res.headers["location"])
+    assert res.status_code == 302 and f"{url.scheme}://{url.netloc}{url.path}" == ORIGIN + "/auth/login"
+    assert parse_qs(url.query) == {"next": ["/?company=Stripe&loc=us"]}
+    assert "set-cookie" not in res.headers
+    with RUNTIME.db.read_tx() as tx:
+        assert not tx.all("SELECT * FROM login_states")
+
+
+@pytest.mark.parametrize("verified", [True, False])
+def test_only_verified_oidc_email_prefills_once(server, provider, verified):
+    provider.state.tamper.add("email")
+    if verified:
+        provider.state.tamper.add("verified")
+    sign_in(server, provider, "email-user")
+    profile = account(server)["profile"]
+    assert profile["notification_email"] == ("first@example.test" if verified else "")
+    assert bool(profile["notification_email_verified_at"]) is verified
+    assert not profile["email_alerts_enabled"]
+    write(server, "PUT", "/api/me/profile", json={"base_version": profile["version"], "notification_email": ""})
+    sign_in(server, provider, "email-user")
+    assert account(server)["profile"]["notification_email"] == ""
 
 
 def test_auth_throttle_and_no_login_states_on_failed_discovery(server, monkeypatch):
@@ -969,6 +1002,7 @@ def test_account_routes_pool_and_atomic_manual_checks(env, db, provider, monkeyp
     monkeypatch.setenv("SAAS_DATABASE_URL", db._url)
     with browser() as signed:
         sign_in(signed, provider, "pool")
+        write(signed, "PUT", "/api/me/profile", json={"base_version": 1, "inbox_enabled": False})
         original = routes._check_now
         with monkeypatch.context() as disabled:
             disabled.setattr(routes, "_check_now", lambda *a, **kw: pytest.fail("inbox is disabled"))

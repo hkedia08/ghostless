@@ -15,7 +15,7 @@ import httpx
 import pytest
 
 import test_accounts as fixtures
-from jobos.saas import billing, data, email
+from jobos.saas import alerts, billing, data, email
 from jobos.saas.inbox import can_check
 from jobos.saas.routes import RUNTIME
 from test_accounts import (
@@ -453,6 +453,119 @@ def test_acs_accepts_regional_endpoint(monkeypatch):
     monkeypatch.setenv("ACS_EMAIL_CONNECTION_STRING", f"Endpoint={endpoint}/;AccessKey=YWNz")
     cfg = email.load()
     assert cfg and cfg.provider == "acs" and cfg.host == endpoint
+
+
+def test_guest_alert_confirmation_cap_dedup_and_one_click_unsubscribe(commerce, monkeypatch):
+    database = RUNTIME.db
+    database.email = email.Config("resend", "from@example.test", key="re_fake")
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://public.example.test/")
+    messages = []
+    monkeypatch.setattr(email, "send", lambda cfg, to, subject, text, **kw: messages.append((text, kw["unsubscribe"])))
+    url = "/api/alerts/subscribe"
+    payload = {"email": "Guest@Example.test", "scope_type": "company", "scope_value": "Stripe"}
+    result = commerce.post(url, json=payload)
+    assert result.status_code == 202 and "set-cookie" not in result.headers
+    assert len(messages) == 1 and not account(commerce)["authenticated"]
+    confirm = messages[0][0].splitlines()[1]
+    assert confirm.startswith("https://public.example.test/alerts/confirm/")
+    with database.read_tx() as tx:
+        row = tx.one("SELECT * FROM email_alerts")
+        assert not row["verified_at"] and row["verify_token_hash"] != confirm.split("/")[-1]
+    alerts.dispatch(database)
+    assert len(messages) == 1
+    response = commerce.get(confirm)
+    assert response.status_code == 200 and "no-store" in response.headers["cache-control"]
+    assert "Alert confirmed" in response.text and confirm not in response.text
+    assert commerce.get(confirm).status_code == 410
+    assert len(messages) == 2 and messages[-1][0].count("https://boards.greenhouse.io/") == 2
+    assert "https://public.example.test/companies/stripe" in messages[-1][0]
+    alerts.dispatch(database)
+    assert len(messages) == 2
+    for i in range(12):
+        add_listing(f"alert-{i}", f"Alert engineer {i}")
+    alerts.dispatch(database)
+    assert len(messages) == 3 and messages[-1][0].count("https://boards.greenhouse.io/") == 10
+    alerts.dispatch(database)
+    assert len(messages) == 3  # two digests, even with two matches pending
+    stop = messages[-1][1]
+    for company in ("Databricks", "Cloudflare"):
+        assert commerce.post(url, json={**payload, "email": "guest@example.test", "scope_value": company}).status_code == 202
+    capped = commerce.post(url, json={**payload, "scope_value": "Anthropic"})
+    assert capped.status_code == 409 and "Workspace" in capped.json()["detail"]
+    assert commerce.post(url, json=payload).status_code == 429
+    assert commerce.post(stop, data={"List-Unsubscribe": "One-Click"}).status_code == 200
+    assert commerce.get(messages[-1][1]).status_code == 200
+    with database.read_tx() as tx:
+        assert not tx.all("SELECT * FROM email_alert_sent")
+        assert len(tx.all("SELECT id FROM email_alerts")) == 1
+    assert commerce.get("/api/stats/live").json()["events"]["alert_subscribes"] == 3
+
+
+def test_alert_digest_coalesces_and_retries_failed_delivery(commerce, monkeypatch):
+    database = RUNTIME.db
+    database.email = email.Config("resend", "from@example.test", key="re_fake")
+    messages = []
+    monkeypatch.setattr(email, "send", lambda cfg, to, subject, text, **kw: messages.append(text))
+    for scope in ("rareword", "campus"):
+        payload = {"email": "join@example.test", "scope_type": "query", "scope_value": scope}
+        assert commerce.post("/api/alerts/subscribe", json=payload).status_code == 202
+        assert commerce.get(messages[-1].splitlines()[1]).status_code == 200
+    assert len(messages) == 2
+    for i, title in enumerate(("Rareword Intern", "Campus Hire", "Rareword Campus Engineer")):
+        add_listing(f"combo-{i}", title)
+    with monkeypatch.context() as failed:
+        failed.setattr(email, "send", lambda *args, **kw: (_ for _ in ()).throw(OSError("unavailable")))
+        alerts.dispatch(database)
+    alerts.dispatch(database)
+    alerts.dispatch(database)
+    assert len(messages) == 3 and messages[-1].count("https://boards.greenhouse.io/") == 3
+    assert "Rareword Intern" in messages[-1] and "Campus Hire" in messages[-1]
+
+
+def test_alerts_fail_cleanly_and_reject_bad_input(server, monkeypatch):
+    path = "/api/alerts/subscribe"
+    payload = {"email": "guest@example.test", "scope_type": "region", "scope_value": "india"}
+    assert server.post(path, json=payload).status_code == 503
+    monkeypatch.setattr(RUNTIME.db, "email", email.Config("resend", "from@example.test", key="re_fake"))
+    monkeypatch.setattr(email, "send", lambda *a, **kw: pytest.fail("unexpected delivery"))
+    assert server.post(path, json=payload, headers={"Origin": "https://other.example"}).status_code == 403
+    for change in ({"email": "invalid"}, {"scope_value": "invalid"}, {"email": "a@example.test\nBcc: b@example.test"},
+                   {"scope_type": "company", "scope_value": "Not in catalog"}, {"scope_value": ""}):
+        assert server.post(path, json={**payload, **change}).status_code == 422
+    assert server.post(path, json=payload).status_code == 429
+
+
+def test_guest_unsubscribe_headers(monkeypatch):
+    requests = []
+    transport(monkeypatch, lambda req: requests.append(req) or httpx.Response(202))
+    stop = "https://ghostless.test/alerts/unsubscribe/opaque"
+    email.send(email.Config("resend", "from@example.test", key="re_fake"),
+               "to@example.test", "New roles", "One match", unsubscribe=stop)
+    assert json.loads(requests[0].content)["headers"] == {
+        "List-Unsubscribe": f"<{stop}>", "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+    }
+
+
+def test_public_events_and_discovery_are_aggregate_only(commerce, monkeypatch):
+    from jobos import checker
+
+    checker._cache.clear()
+    monkeypatch.setattr(checker, "_fetch", lambda url: {"id": 55, "title": "Engineer", "first_published": "2026-01-01"})
+    headers = {"User-Agent": "Mozilla/5.0"}
+    for event in ("apply", "share_card", "copy_summary"):
+        assert commerce.post("/api/events", json={"event": event}, headers=headers).json()["counted"]
+    for _ in range(2):
+        assert commerce.post("/api/check-url", json={"url": "https://boards.greenhouse.io/extra-board/jobs/55?private=1"},
+                             headers=headers).status_code == 200
+    counts = commerce.get("/api/stats/live").json()["events"]
+    assert counts["applies"] == counts["share_card"] == counts["copy_summary"] == 1 and counts["url_checks"] == 2
+    if RUNTIME.db.postgres:
+        with RUNTIME.db.read_tx() as tx:
+            [board] = tx.all("SELECT ats,slug,check_count FROM discovered_boards")
+            assert board == {"ats": "greenhouse", "slug": "extra-board", "check_count": 2}
+            events = tx.all("SELECT event_name,count FROM public_daily_events")
+            assert {r["event_name"]: r["count"] for r in events} == {
+                "url_checks": 2, "applies": 1, "share_card": 1, "copy_summary": 1}
 
 
 def test_mail_destinations_reject_nonpublic_addresses(monkeypatch):

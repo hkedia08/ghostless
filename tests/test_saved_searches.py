@@ -28,6 +28,7 @@ SCOUT_KEY = "ghostless_scout_v1"
 def browser_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request):
     demo = getattr(request, "param", "live") == "demo"
     monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "searches.db"))
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://ghostless.test")
     monkeypatch.setenv("JOBOS_DISABLE_SCHEDULER", "1")
     monkeypatch.setenv("JOBOS_LIVE_INDEX", "0" if demo else "1")
     monkeypatch.setenv("JOBOS_DEMO", "1" if demo else "0")
@@ -90,7 +91,6 @@ def select_hyderabad(page):
 
 
 def open_resume(page):
-    page.locator("#toolbox > summary").click()
     page.locator("#resumeBtn").click()
 
 
@@ -1565,6 +1565,25 @@ def test_resume_matching_upload_reload_clear_and_export_filters(browser_app, wid
     assert "q=engineer+Hyderabad" in href and "freshness=no_ghost" in href
 
 
+def test_readiness_clipboard_and_alert_only_use_curated_skills(browser_app):
+    page, requests = browser_app
+    page.set_viewport_size({"width": 390, "height": 844})
+    open_app(page)
+    page.evaluate("() => { navigator.clipboard.writeText = async text => { window.copied = text; }; }")
+    page.get_by_role("button", name="Match Resume (100% Local PDF)").click()
+    page.locator("#resumeTextarea").fill("CONFIDENTIAL_MARKER person@example.test Python Kubernetes")
+    page.get_by_role("button", name="Score & Rank Jobs Locally").click()
+    playwright.expect(page.locator(".readiness")).to_contain_text("skills detected locally")
+    page.get_by_role("button", name="Copy Skill-Gap Snapshot").click()
+    copied = page.evaluate("window.copied")
+    assert "fresh ≤7d matches" in copied and "CONFIDENTIAL_MARKER" not in copied and "person@" not in copied
+    page.get_by_role("button", name="Email me ≤72h matches").click()
+    playwright.expect(page.locator("#searchAlert input")).to_be_focused()
+    assert "python" in page.locator("#searchAlert strong").inner_text().lower()
+    assert not any("CONFIDENTIAL_MARKER" in url or "/api/alerts/" in url for url in requests)
+    assert page.evaluate("document.documentElement.scrollWidth") == 390
+
+
 def test_unreadable_pdf_keeps_existing_resume_and_offers_paste(browser_app):
     page, _ = browser_app
     open_app(page)
@@ -1791,9 +1810,10 @@ def test_drawer_keyboard_trap_escape_and_return_focus(browser_app):
     assert page.locator("#sheet").evaluate("el => el.inert")
     open_resume(page)
     page.keyboard.press("Escape")
-    playwright.expect(page.locator("#toolbox > summary")).to_be_focused()
+    playwright.expect(page.locator("#resumeBtn")).to_be_focused()
+    page.locator("#toolbox > summary").focus()
     page.keyboard.press("Enter")
-    playwright.expect(page.locator("#resumeBtn")).to_be_visible()
+    playwright.expect(page.locator("#exportCsv")).to_be_visible()
     page.keyboard.press("Escape")
     playwright.expect(page.locator("#toolbox")).not_to_have_attribute("open", "")
 

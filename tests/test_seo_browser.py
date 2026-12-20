@@ -1,14 +1,15 @@
 """Check server-rendered discovery, filtered search, and explicit account handoff in Chromium."""
 
 from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit
 
 import pytest
 
 import test_accounts_browser as accounts
-from jobos import seo
+from jobos import checker, seo
 from jobos.db import get_conn
-from jobos.saas import billing
+from jobos.saas import billing, email
 from jobos.saas.routes import RUNTIME
 
 live = accounts.live
@@ -131,8 +132,8 @@ def test_company_to_workspace_handoff(live, width, height, theme):
     expect(page.get_by_label("Required phrases")).to_have_value("stripe")
     with RUNTIME.db.read_tx() as tx:
         assert not tx.one("SELECT * FROM scouts")
-    page.get_by_role("button", name="Save scout", exact=True).click()
-    expect(page.locator(".ws-badge")).to_have_text("Checks off")
+    page.get_by_role("button", name="Save scout & set baseline", exact=True).click()
+    expect(page.locator(".ws-badge")).to_contain_text("Watching")
     page.locator('[data-view="jobs"]').click()
     page.goto(origin + "/")
     expect(page.locator("#wsTab")).to_be_visible()
@@ -207,10 +208,64 @@ def test_study_works_without_javascript(live):
     expect(page.locator("h1")).to_have_text("2026 Tech ATS Listing-Age Report")
     expect(page.locator(".study-lead")).to_contain_text("14 active roles")
     expect(page.get_by_role("link", name="Download Full CSV")).to_have_attribute("href", "/api/ghost-index.csv")
-    expect(page.locator("button[data-copy-summary]")).to_be_hidden()
+    expect(page.locator("button[data-copy-summary]:visible")).to_have_count(0)
     expect(page.locator("#methodology")).to_contain_text("evergreen")
     accounts.no_horizontal_overflow(page)
     assert not page.context.cookies()
+
+
+@pytest.mark.parametrize("width,height", [(390, 844), (1366, 900)])
+def test_url_receipt_guest_alert_and_radar(live, monkeypatch, width, height):
+    browser, origin = live
+    posted = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+    checker._cache.clear()
+    monkeypatch.setattr(checker, "_fetch", lambda url: {"id": 42, "title": "Software Engineer Intern", "first_published": posted})
+    sent = []
+    monkeypatch.setattr(RUNTIME.db, "email", email.Config("resend", "from@example.test", key="re_fake"))
+    monkeypatch.setattr(email, "send", lambda cfg, to, subject, text, **kw: sent.append((text, kw["unsubscribe"])))
+    accounts.add_listing("student-42", "Software Engineer Intern")
+    with closing(get_conn()) as conn, conn:
+        conn.execute("UPDATE jobs SET url='https://boards.greenhouse.io/stripe/jobs/42' WHERE job_hash='student-42'")
+    seo.rebuild_seo_snapshot()
+    page, errors = accounts.new_page(browser, origin, width=width, height=height)
+    page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+    page.on("request", lambda req: errors.append(req.url) if urlsplit(req.url).hostname != "localhost" else None)
+    page.get_by_label("Ghost-check any job URL").fill("https://boards.greenhouse.io/stripe/jobs/42")
+    page.get_by_role("button", name="Check age").click()
+    expect(page).to_have_url(origin + "/check/greenhouse/stripe/42")
+    expect(page.locator("h2")).to_contain_text("FRESH")
+    accounts.no_horizontal_overflow(page)
+    page.get_by_label("Alert email").fill("student@example.test")
+    page.get_by_role("button", name="Alert me free").click()
+    expect(page.locator(".alert-form [role=status]")).to_contain_text("Check your email")
+    page.goto(sent[0][0].splitlines()[1])
+    expect(page.locator("h1")).to_have_text("Alert confirmed")
+    assert "Software Engineer Intern" in sent[1][0]
+    page.goto(sent[1][1])
+    expect(page.locator("h1")).to_have_text("Unsubscribed")
+    page.goto(origin + "/")
+    page.get_by_role("link", name="Intern / New Grad").click()
+    expect(page).to_have_url(origin + "/internships")
+    expect(page.locator(".job-listing").first).to_contain_text("Software Engineer Intern")
+    page.get_by_text("Embed live badge").click()
+    page.evaluate("() => { navigator.clipboard.writeText = async text => { window.copied = text; }; }")
+    page.get_by_role("button", name="Copy Markdown").click()
+    expect(page.get_by_role("button", name="Copied!")).to_be_visible()
+    assert origin + "/internships/badge.svg" in page.evaluate("window.copied")
+    accounts.no_horizontal_overflow(page)
+    page.locator("#themeBtn").click()
+    accounts.no_horizontal_overflow(page)
+    page.get_by_role("link", name="Match Resume").click()
+    expect(page.get_by_label("Close drawer")).to_be_visible()
+    page.keyboard.press("Escape")
+    page.get_by_role("textbox", name="Search openings").fill("intern")
+    card = page.locator(".job-card").filter(has_text="Software Engineer Intern")
+    card.get_by_role("button", name="Date evidence").click()
+    page.get_by_role("button", name="Receipt Card").click()
+    expect(page).to_have_url(origin + "/check/greenhouse/stripe/42")
+    expect(page.locator("html")).to_have_attribute("data-theme", "light")
+    accounts.no_horizontal_overflow(page)
+    assert not errors, errors
 
 
 def test_untrusted_listing_text_is_inert_and_checkout_wall_is_actionable(live, monkeypatch):
