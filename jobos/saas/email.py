@@ -49,6 +49,15 @@ def valid_address(value: str) -> bool:
                                       for label in domain.split(".")))
 
 
+def canonical_email_hash(address: str) -> str:
+    """Group delivery budgets, never identity or consent, across common mailbox aliases."""
+    local, _, domain = address.strip().lower().partition("@")
+    local = local.partition("+")[0]
+    if domain in {"gmail.com", "googlemail.com"}:
+        local, domain = local.replace(".", ""), "gmail.com"
+    return hashlib.sha256(f"{local}@{domain}".encode()).hexdigest()
+
+
 def load() -> Config | None:
     provider = os.getenv("EMAIL_PROVIDER", "").strip()
     if not provider:

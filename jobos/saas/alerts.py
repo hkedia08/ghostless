@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import re
 import secrets
 import smtplib
 from contextlib import closing
@@ -12,13 +14,15 @@ from html import escape
 from typing import Literal
 
 import httpx
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from .. import scout, seo
 from ..db import get_conn
 from ..ghost_xray import _safe_http_url, parse_iso_datetime
+from ..http_policy import client_ip, require_origin
+from ..scanner import INTERN_TITLE_RE
 from . import email
 from .data import token_hash
 from .routes import NO_STORE, RUNTIME, _json
@@ -28,7 +32,7 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 _MAIL_ERRORS = (httpx.HTTPError, OSError, ValueError, smtplib.SMTPException)
 _TTL = timedelta(hours=24)
-_PENDING = "Check your email to confirm. If this alert is already active, no action is needed."
+_PENDING = "Check your email to confirm. Existing alerts and addresses at the free limit need no action."
 _CAP = "Three free alerts per address. Create a Workspace for more saved Scouts."
 
 
@@ -48,10 +52,15 @@ def _scope(body: Subscription) -> tuple[str, str]:
     snap = seo.get_seo_snapshot()
     companies = {c.name.lower(): c.name for c in snap.companies.values()} if snap else {}
     if kind == "company" and value.lower() in companies:
+        if body.loc in seo.REGIONS:
+            return "search", json.dumps(["", value.lower(), body.loc])
         return kind, companies[value.lower()]
     if (kind == "region" and value in seo.REGIONS) or (kind == "segment" and value == "internships"):
         return kind, value
     if kind == "query" and (not body.loc or body.loc in seo.REGIONS) and (not body.company or body.company.lower() in companies):
+        if (not re.fullmatch(r"[A-Za-z0-9 +.#,/&-]{1,100}", body.scope_value) or not value
+                or re.search(r"://|@|\b[a-z0-9-]+\.[a-z]{2,}\b", value, re.I)):
+            raise HTTPException(422, "Use up to 100 characters of job keywords, without website or email addresses.")
         query = " ".join(value.lower().split())
         if body.company or body.loc:
             return "search", json.dumps([query, body.company.lower(), body.loc])
@@ -60,52 +69,68 @@ def _scope(body: Subscription) -> tuple[str, str]:
     raise HTTPException(422, "Choose a company, region, search or internship alert first.")
 
 
-def _describe(kind: str, value: str) -> str:
-    if kind == "search":
-        return " · ".join(filter(None, json.loads(value)))
-    return value
-
-
 def _used(tx, key: str, kind: str, since: str) -> int:
-    return tx.one("SELECT COUNT(*) AS n FROM alert_deliveries WHERE email_hash=? AND kind=? AND sent_at>?",
-                  (key, kind, since))["n"]
+    return tx.one("SELECT COUNT(*) AS n FROM alert_deliveries WHERE recipient_hash=? AND kind IN (?,?) AND sent_at>?",
+                  (key, kind, "reserved" if kind == "verify" else kind, since))["n"]
+
+
+def _global_limit(db: Database, tx) -> bool:
+    if db.postgres:
+        tx.run("SELECT pg_advisory_xact_lock(?)", (7262_0002,))
+    for name, default, window in (("HOURLY", 60, timedelta(hours=1)), ("DAILY", 250, _TTL)):
+        raw = os.getenv(f"SAAS_ALERT_GLOBAL_{name}_CAP", str(default))
+        if not raw.isdecimal() or len(raw) > 9:
+            raise HTTPException(503, "Alert delivery limits are misconfigured.")
+        used = tx.one("SELECT COUNT(*) AS n FROM alert_deliveries WHERE kind IN ('verify','reserved') AND sent_at>?",
+                      (iso_now(-window),))["n"]
+        if used >= int(raw):
+            return True
+    return False
 
 
 @router.post("/api/alerts/subscribe")
-def subscribe(request: Request, body: Subscription):
+def subscribe(request: Request, body: Subscription, background: BackgroundTasks):
     db = RUNTIME.db
     if not RUNTIME.ready or not db.email or not seo.get_seo_snapshot():
         raise HTTPException(503, "Email alerts are unavailable right now. Try the RSS feed instead.")
-    if request.headers.get("origin") not in (None, db.public_origin, seo._public_base_url()):
-        raise HTTPException(403, "Submit this form from Ghostless.")
-    RUNTIME.throttle("subscribe", request.client.host if request.client else "unknown", 5)
+    require_origin(request, db.public_origin)
+    RUNTIME.throttle("subscribe", client_ip(request), 5)
     address = body.email.strip().lower()
     if not email.valid_address(address):
         raise HTTPException(422, "Enter a valid email address.")
     kind, value = _scope(body)
-    key = token_hash(address)
+    key, recipient = token_hash(address), email.canonical_email_hash(address)
     verify, unsub, alert_id = (secrets.token_urlsafe(32) for _ in range(3))
     stamp = iso_now()
     with db.tx() as tx:
-        tx.lock_recipient(key)
-        tx.run("DELETE FROM email_alerts WHERE email_hash=? AND verified_at IS NULL AND created_at<=?",
-               (key, iso_now(-_TTL)))
-        existing = tx.all("SELECT id,scope_type,scope_value,verified_at,created_at FROM email_alerts WHERE email_hash=?", (key,))
-        prior = next((r for r in existing if (r["scope_type"], r["scope_value"]) == (kind, value)), None)
-        if not prior and len(existing) >= 3:
-            return _json({"detail": _CAP, "workspace": "/auth/login?next=/?workspace=scouts"}, 409)
-        if _used(tx, key, "verify", iso_now(-timedelta(minutes=15))) >= 3:
-            return _json({"detail": "Please wait 15 minutes before requesting another alert."}, 429)
-        tx.run("INSERT INTO alert_deliveries VALUES (?,?,'verify',?)", (token_hash(verify), key, stamp))
+        tx.lock_recipient(recipient)
+        if _used(tx, recipient, "verify", iso_now(-timedelta(minutes=15))) >= 3 or _global_limit(db, tx):
+            return _json({"detail": _PENDING}, 202)
+        tx.run("DELETE FROM email_alerts WHERE recipient_hash=? AND verified_at IS NULL AND created_at<=?",
+               (recipient, iso_now(-_TTL)))
+        existing = tx.all("SELECT id,email_hash,scope_type,scope_value,verified_at,created_at FROM email_alerts WHERE recipient_hash=?",
+                          (recipient,))
+        prior = next((r for r in existing if (r["email_hash"], r["scope_type"], r["scope_value"]) == (key, kind, value)), None)
+        if sum(bool(r["verified_at"]) for r in existing) >= 3:
+            return _json({"detail": _PENDING}, 202)
         if prior:
             if prior["verified_at"] or prior["created_at"] > iso_now(-timedelta(minutes=5)):
                 return _json({"detail": _PENDING}, 202)
             tx.run("DELETE FROM email_alerts WHERE id=?", (prior["id"],))
-        tx.run("INSERT INTO email_alerts(id,email,email_hash,scope_type,scope_value,verify_token_hash,unsub_token_hash,created_at)"
-               " VALUES (?,?,?,?,?,?,?,?)", (alert_id, address, key, kind, value, token_hash(verify), token_hash(unsub), stamp))
+        # Reserve both budgets atomically, but do not hold a database connection during delivery.
+        tx.run("INSERT INTO alert_deliveries(token_hash,email_hash,kind,sent_at,recipient_hash) VALUES (?,?,'reserved',?,?)",
+               (token_hash(verify), key, stamp, recipient))
+        tx.run("INSERT INTO email_alerts(id,email,email_hash,scope_type,scope_value,verify_token_hash,unsub_token_hash,created_at,recipient_hash)"
+               " VALUES (?,?,?,?,?,?,?,?,?)", (alert_id, address, key, kind, value, token_hash(verify), token_hash(unsub), stamp, recipient))
+    background.add_task(_send_confirmation, db, alert_id, address, kind, value, verify, unsub)
+    return _json({"detail": _PENDING}, 202)
+
+
+def _send_confirmation(db: Database, alert_id: str, address: str, kind: str, value: str, verify: str, unsub: str) -> None:
     base = seo._public_base_url()
     stop = f"{base}/alerts/unsubscribe/{unsub}"
-    text = (f"Confirm your Ghostless alert for {_describe(kind, value)} within 24 hours:\n"
+    description = "your custom search alert" if kind in {"search", "query"} else f"your alert for {value}"
+    text = (f"Confirm {description} on Ghostless within 24 hours:\n"
             f"{base}/alerts/confirm/{verify}\n\nOnly roles posted within 72 hours. At most two digests a day.\n"
             f"Didn’t request this? Ignore this email or cancel the request:\n{stop}")
     try:
@@ -114,9 +139,11 @@ def subscribe(request: Request, body: Subscription):
         logger.warning("Alert confirmation failed (%s)", type(exc).__name__)
         with db.tx() as tx:
             tx.run("DELETE FROM email_alerts WHERE id=? AND verified_at IS NULL", (alert_id,))
-        raise HTTPException(502, "The provider did not accept the email. Please try again later.") from exc
+            tx.run("DELETE FROM alert_deliveries WHERE token_hash=?", (token_hash(verify),))
+        return
+    with db.tx() as tx:
+        tx.run("UPDATE alert_deliveries SET kind='verify' WHERE token_hash=?", (token_hash(verify),))
     RUNTIME.record_event("alert_subscribes")
-    return _json({"detail": _PENDING}, 202)
 
 
 def _fresh_jobs() -> list[dict]:
@@ -160,8 +187,16 @@ def _matches(alert: dict, job: dict) -> bool:
         # The local skills handoff uses an explicit comma-separated list of alternatives.
         text = job["text"] + " " + (job["description_snippet"] or "").lower()
         return any(term.strip() in text for term in query.split(",") if term.strip())
-    return all(term in job["text"] or term in {"bangalore", "bengaluru"} and
-               any(city in job["text"] for city in ("bangalore", "bengaluru")) for term in query.split())
+    for term in query.split():
+        if term in {"intern", "interns", "internship"}:
+            if not INTERN_TITLE_RE.search(job["title"]):
+                return False
+        elif term in {"bangalore", "bengaluru"}:
+            if not any(city in job["text"] for city in ("bangalore", "bengaluru")):
+                return False
+        elif term not in job["text"]:
+            return False
+    return True
 
 
 def _deliver(db: Database, key: str, jobs: list[dict], *, initial: str = "") -> bool:
@@ -169,8 +204,12 @@ def _deliver(db: Database, key: str, jobs: list[dict], *, initial: str = "") -> 
         return False
     stamp, unsub = iso_now(), secrets.token_urlsafe(32)
     with db.tx() as tx:
-        tx.lock_recipient(key)
-        if _used(tx, key, "digest", iso_now(-timedelta(days=1))) >= 2:
+        row = tx.one("SELECT recipient_hash FROM email_alerts WHERE email_hash=? LIMIT 1", (key,))
+        if not row:
+            return False
+        recipient = row["recipient_hash"]
+        tx.lock_recipient(recipient)
+        if _used(tx, recipient, "digest", iso_now(-timedelta(days=1))) >= 2:
             return False
         alerts = tx.all("SELECT * FROM email_alerts WHERE email_hash=? AND verified_at IS NOT NULL", (key,))
         if initial:
@@ -197,7 +236,8 @@ def _deliver(db: Database, key: str, jobs: list[dict], *, initial: str = "") -> 
             return False
         for alert_id in matched_ids:
             tx.run("UPDATE email_alerts SET last_sent_at=? WHERE id=?", (stamp, alert_id))
-        tx.run("INSERT INTO alert_deliveries VALUES (?,?,'digest',?)", (token_hash(unsub), key, stamp))
+        tx.run("INSERT INTO alert_deliveries(token_hash,email_hash,kind,sent_at,recipient_hash) VALUES (?,?,'digest',?,?)",
+               (token_hash(unsub), key, stamp, recipient))
     base = seo._public_base_url()
     stop = f"{base}/alerts/unsubscribe/{unsub}"
     lines = ["New matches on Ghostless. Check availability on the employer’s site.", ""]
@@ -213,7 +253,7 @@ def _deliver(db: Database, key: str, jobs: list[dict], *, initial: str = "") -> 
     except _MAIL_ERRORS as exc:
         logger.warning("Guest digest failed; releasing matches for retry (%s)", type(exc).__name__)
         with db.tx() as tx:
-            tx.lock_recipient(key)
+            tx.lock_recipient(recipient)
             tx.run("DELETE FROM alert_deliveries WHERE token_hash=?", (token_hash(unsub),))
             for alert in alerts:
                 tx.run("DELETE FROM email_alert_sent WHERE alert_id=? AND sent_at=?", (alert["id"], stamp))
@@ -228,7 +268,7 @@ def dispatch(db: Database) -> None:
         return
     with db.tx() as tx:
         tx.run("DELETE FROM email_alerts WHERE verified_at IS NULL AND created_at<=?", (iso_now(-_TTL),))
-        tx.run("DELETE FROM alert_deliveries WHERE (kind='verify' AND sent_at<=?) OR sent_at<=?",
+        tx.run("DELETE FROM alert_deliveries WHERE (kind IN ('verify','reserved') AND sent_at<=?) OR sent_at<=?",
                (iso_now(-_TTL), iso_now(-timedelta(days=30))))
         tx.run("DELETE FROM email_alert_sent WHERE sent_at<=?", (iso_now(-timedelta(days=7)),))
         recipients = tx.all("SELECT DISTINCT email_hash FROM email_alerts WHERE verified_at IS NOT NULL")
@@ -238,22 +278,37 @@ def dispatch(db: Database) -> None:
             _deliver(db, recipient["email_hash"], jobs)
 
 
-def _page(title: str, message: str, status: int = 200) -> HTMLResponse:
+def _page(title: str, message: str, status: int = 200, *, action: str = "") -> HTMLResponse:
     body = (f"<p>{escape(message)}</p>" '<div class="cta"><a class="action primary" href="/">Explore openings</a>'
             '<a href="/companies">Add another alert</a><a href="/report">Share the public report</a></div>')
-    return HTMLResponse(seo.public_page("/", title, message, body, noindex=True), status, headers=NO_STORE)
+    if action:
+        body = (f'<p>{escape(message)}</p><form method="post" action="{escape(action)}">'
+                f'<button class="primary" type="submit">{escape(title)}</button></form>')
+    # Form POSTs need an Origin header. Never send the token-bearing path as a referrer.
+    headers = {**NO_STORE, "Referrer-Policy": "strict-origin" if action else "no-referrer"}
+    return HTMLResponse(seo.public_page("/", title, message, body, noindex=True), status, headers=headers)
 
 
 @router.get("/alerts/confirm/{token}")
-def confirm(token: str):
+@router.post("/alerts/confirm/{token}")
+def confirm(token: str, request: Request):
     db = RUNTIME.db
     if not db or not db.email:
         return _page("Alerts unavailable", "Please try again later.", 503)
-    with db.tx() as tx:
-        pending = tx.one("SELECT email_hash FROM email_alerts WHERE verify_token_hash=?", (token_hash(token),))
+    if request.method == "POST":
+        require_origin(request, db.public_origin)
+    with db.tx(read_only=request.method == "GET") as tx:
+        pending = tx.one("SELECT recipient_hash FROM email_alerts WHERE verify_token_hash=? AND created_at>?",
+                         (token_hash(token), iso_now(-_TTL)))
         if not pending:
             return _page("Link unavailable", "This confirmation link has expired or was already used.", 410)
-        tx.lock_recipient(pending["email_hash"])
+        if request.method == "GET":
+            return _page("Confirm alert", "Confirm to receive fresh job matches by email.",
+                         action=f"/alerts/confirm/{token}")
+        tx.lock_recipient(pending["recipient_hash"])
+        if tx.one("SELECT COUNT(*) AS n FROM email_alerts WHERE recipient_hash=? AND verified_at IS NOT NULL",
+                  (pending["recipient_hash"],))["n"] >= 3:
+            return _page("Alert limit reached", _CAP, 409)
         row = tx.one("UPDATE email_alerts SET verified_at=?,verify_token_hash=NULL"
                      " WHERE verify_token_hash=? AND verified_at IS NULL AND created_at>?"
                      " RETURNING id,email_hash", (iso_now(), token_hash(token), iso_now(-_TTL)))
@@ -266,16 +321,19 @@ def confirm(token: str):
 
 @router.get("/alerts/unsubscribe/{token}")
 @router.post("/alerts/unsubscribe/{token}")
-def unsubscribe(token: str):
+def unsubscribe(token: str, request: Request):
     db = RUNTIME.db
     if not db:
         return _page("Alerts unavailable", "Please try again later.", 503)
     digest = token_hash(token)
-    with db.tx() as tx:
-        alert = tx.one("SELECT email_hash FROM email_alerts WHERE unsub_token_hash=?", (digest,))
-        delivery = tx.one("SELECT email_hash,sent_at FROM alert_deliveries WHERE token_hash=? AND kind='digest'", (digest,))
+    with db.tx(read_only=request.method == "GET") as tx:
+        alert = tx.one("SELECT recipient_hash FROM email_alerts WHERE unsub_token_hash=?", (digest,))
+        delivery = tx.one("SELECT email_hash,recipient_hash,sent_at FROM alert_deliveries WHERE token_hash=? AND kind='digest'", (digest,))
         if alert or delivery:
-            tx.lock_recipient((alert or delivery)["email_hash"])
+            if request.method == "GET":
+                message = "Stop this guest alert." if alert else "Stop the guest alerts covered by this digest."
+                return _page("Unsubscribe", message, action=f"/alerts/unsubscribe/{token}")
+            tx.lock_recipient((alert or delivery)["recipient_hash"])
             if alert:
                 tx.run("DELETE FROM email_alerts WHERE unsub_token_hash=?", (digest,))
             else:

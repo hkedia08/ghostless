@@ -25,12 +25,12 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from . import cards
 from .db import active_db_path, get_conn, utc_now
 from .ghost_xray import _safe_http_url, compute_company_grade, parse_iso_datetime
+from .http_policy import script_nonce, trusted_scripts
 from .live_index import LIVE_INDEX_STATE, company_summaries, flagged_split
-from .scanner import EUROPE_LOC_RE, INDIA_LOC_RE, REMOTE_LOC_RE, US_ONLY_RE
+from .scanner import EUROPE_LOC_RE, INDIA_LOC_RE, REMOTE_LOC_RE, SOFTWARE_ROLE, STUDENT_ROLE, US_ONLY_RE
 
 router = APIRouter()
 SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
-STUDENT_ROLE = re.compile(r"\b(intern|internship|co-op|new grad|university grad|campus)\b", re.I)
 GRAD_ROLE = re.compile(r"\b(new grad|university grad)\b", re.I)
 REGIONS = {"india": "India", "us": "US", "europe": "Europe", "remote": "Remote"}
 _RULES = {"india": INDIA_LOC_RE, "us": US_ONLY_RE, "europe": EUROPE_LOC_RE, "remote": REMOTE_LOC_RE}
@@ -65,9 +65,8 @@ def canonical_slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.lower().replace("&", "and")).strip("-")
 
 
-@lru_cache(maxsize=1)
 def theme_head() -> str:
-    return _PUBLIC.with_name("theme.html").read_text(encoding="utf-8")
+    return trusted_scripts(_template("theme.html"))
 
 
 THEME_BUTTON = """<button id="themeBtn" type="button" aria-label="Toggle Light or Dark theme">
@@ -235,6 +234,7 @@ class SeoSnapshot:
     longest_sitting: tuple[CompanySeoRecord, ...]
     internships: InternshipSeoRecord
     greenhouse_links: Mapping[tuple[str, str], str]
+    check_examples: Mapping[str, str]
 
 
 _SNAPSHOT: SeoSnapshot | None = None
@@ -280,6 +280,8 @@ def in_region(job, region: str) -> bool:
 
 
 def rebuild_seo_snapshot() -> SeoSnapshot:
+    from .checker import parse_job_url
+
     global _SNAPSHOT
     by_company = defaultdict(list)
     by_region = defaultdict(list)
@@ -290,6 +292,7 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
     platform_ages = defaultdict(list)
     student_jobs = []
     greenhouse_links = {}
+    examples = {}
     with closing(get_conn()) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
         rows = conn.execute("SELECT name, slug, tier, domain, ats_type, ats_slug, career_url, health_ok, last_checked_at"
@@ -298,12 +301,13 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
         slugs = {r["name"]: r["slug"] or canonical_slug(r["name"]) for r in rows}
         platforms = {r["name"]: (r["ats_type"] or "").lower() for r in rows}
         greenhouse = {r["name"]: r["ats_slug"] for r in rows if r["ats_type"] == "greenhouse" and r["ats_slug"]}
+        healthy = {r["name"] for r in rows if r["health_ok"] == 1}
         summaries = {r["company_name"]: r for r in company_summaries(conn, public=True)}
         for job in conn.execute("""
             SELECT company_name, title, location, region, work_mode, salary_text, ats_type, url, freshness_tier, days_open, date_known,
                    first_published_at, updated_at FROM jobs WHERE status='NEW' AND is_synthetic=0
             ORDER BY CASE freshness_tier WHEN 'FRESH' THEN 0 WHEN 'ACTIVE' THEN 1 WHEN 'AGING' THEN 2
-                     WHEN 'GHOST' THEN 3 ELSE 4 END, days_open ASC NULLS LAST, fit_score DESC, job_hash"""):
+                     WHEN 'GHOST' THEN 3 ELSE 4 END, days_open ASC NULLS LAST, tech_priority(title) DESC, fit_score DESC, job_hash"""):
             slug = slugs.get(job["company_name"])
             if slug and job["date_known"] and job["days_open"] is not None:
                 platform_ages[platforms[job["company_name"]]].append(job["days_open"])
@@ -322,6 +326,21 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
             card = JobCard(job["title"], job["company_name"], loc, url, tier,
                            job["days_open"] if job["date_known"] else None, gap, job["work_mode"] or "",
                            job["salary_text"] or "", job["ats_type"] or "")
+            if len(examples) < 3 and card.days_open is not None and card.company_name in healthy:
+                label = ""
+                if tier == "FRESH" and card.days_open <= 3 and SOFTWARE_ROLE.search(card.title):
+                    label = "Fresh ≤3d"
+                elif tier == "GHOST" and card.days_open <= 45 and gap and gap >= 21:
+                    label = "Refreshed ≤45d"
+                elif card.days_open > 90:
+                    label = "Long-open >90d"
+                if label and label not in examples:
+                    try:
+                        parts = parse_job_url(url, greenhouse_links=greenhouse_links)
+                    except ValueError:
+                        pass  # Not all indexed employer landing pages have an ATS identifier.
+                    else:
+                        examples[label] = "/check/" + "/".join(parts)
             if len(by_company[slug]) < 50:
                 by_company[slug].append(card)
             if STUDENT_ROLE.search(card.title):
@@ -384,7 +403,7 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
     snap = SeoSnapshot(active_db_path(), utc_now(), report.total_roles,
                        MappingProxyType(companies), MappingProxyType(aliases), MappingProxyType(regions),
                        report, tuple(freshest[:10]), tuple(longest[:10]), _student_stats(student_jobs),
-                       MappingProxyType(greenhouse_links))
+                       MappingProxyType(greenhouse_links), MappingProxyType(examples))
     _SNAPSHOT = snap
     return snap
 
@@ -392,7 +411,7 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
 def jsonld(schema: dict) -> str:
     safe = json.dumps({"@context": "https://schema.org", **schema}).replace(
         "&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
-    return f'<script type="application/ld+json">{safe}</script>'
+    return f'<script type="application/ld+json" nonce="{script_nonce.get()}">{safe}</script>'
 
 
 def emit_job_posting_jsonld(job: dict) -> str:
@@ -406,9 +425,9 @@ def emit_job_posting_jsonld(job: dict) -> str:
                    "description": description, "hiringOrganization": {"@type": "Organization", "name": job["company_name"]}})
 
 
-@lru_cache(maxsize=1)
-def _layout() -> str:
-    return _PUBLIC.read_text(encoding="utf-8")
+@lru_cache(maxsize=3)
+def _template(name: str) -> str:
+    return _PUBLIC.with_name(name).read_text(encoding="utf-8")
 
 
 def site_verification() -> str:
@@ -416,9 +435,8 @@ def site_verification() -> str:
     return f'<meta name="google-site-verification" content="{escape(token)}" />' if token else ""
 
 
-@lru_cache(maxsize=1)
 def actions() -> str:
-    return _PUBLIC.with_name("actions.html").read_text(encoding="utf-8")
+    return trusted_scripts(_template("actions.html"))
 
 
 def public_page(path: str, title: str, description: str, content: str, *, extra: str = "", noindex: bool = False) -> str:
@@ -444,12 +462,16 @@ def public_page(path: str, title: str, description: str, content: str, *, extra:
         "title": escape(title), "content": content, "support": escape(support), "mailto": mailto,
         "metadata": site_verification() + jsonld(schema) + extra + ('<meta name="robots" content="noindex, follow">' if noindex else ""),
     }
-    return re.sub(r"{{(\w+)}}", lambda m: fields[m[1]], _layout())
+    return re.sub(r"{{(\w+)}}", lambda m: fields[m[1]], trusted_scripts(_template("public.html")))
 
 
 def _cached(request: Request, response: Response, ttl: int = 900) -> Response:
-    etag = 'W/"' + hashlib.sha256(response.body).hexdigest()[:24] + '"'
-    headers = {"ETag": etag, "Cache-Control": f"public, max-age={ttl}, stale-while-revalidate=3600"}
+    # Never share a nonce-bearing response. A 304 keeps the browser's original body and matching CSP.
+    html = response.media_type == "text/html"
+    body = response.body.replace(script_nonce.get().encode(), b"") if html else response.body
+    etag = 'W/"' + hashlib.sha256(body).hexdigest()[:24] + '"'
+    policy = "private, no-cache" if html else f"public, max-age={ttl}, stale-while-revalidate=3600"
+    headers = {"ETag": etag, "Cache-Control": policy}
     tags = [t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(",")]
     if "*" in tags or etag[2:] in tags:
         return Response(status_code=304, headers=headers)

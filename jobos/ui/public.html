@@ -175,7 +175,7 @@
     @media(max-width:690px) {
       .topbar,nav,main { width:calc(100% - 32px) }
       .topbar nav { justify-content:space-between; flex-wrap:nowrap; gap:1px; }
-      .topbar nav a { font-size:clamp(10px,2.85vw,13px); padding:6px clamp(2px,calc(6vw - 19px),12px); letter-spacing:-.025em; }
+      .topbar nav a { font-size:clamp(10px,2.75vw,13px); padding:6px clamp(2px,calc(4vw - 14px),10px); letter-spacing:-.025em; }
       .plans, .directory.hubs { grid-template-columns:minmax(0,1fr) }
       .stat { padding:12px; gap:5px }
       .stat dt { font-size:11px }
@@ -245,14 +245,6 @@
           copyButton.replaceWith(field);
           field.focus();
           field.select();
-        }
-        for (const button of document.querySelectorAll('[data-example]')) {
-          button.addEventListener('click', () => {
-            const input = document.querySelector('.check-form input');
-            input.value = button.dataset.example;
-            input.focus();
-            input.select();
-          });
         }
       });
     }

@@ -62,7 +62,7 @@ def browser_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request):
                 route.request.method,
                 url.path + ("?" + url.query if url.query else ""),
                 content=route.request.post_data,
-                headers={"content-type": route.request.headers.get("content-type", "")},
+                headers={key: value for key, value in route.request.headers.items() if key in ("content-type", "origin")},
             )
             route.fulfill(status=response.status_code, headers=dict(response.headers), body=response.content)
 

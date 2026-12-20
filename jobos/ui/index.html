@@ -438,6 +438,7 @@
   .eyebrow { color: var(--blue); font-size: 11px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; margin: 0 0 8px; }
   .hero-title { font-size: clamp(26px, 3.1vw, 40px); font-weight: 710; line-height: 1.14; letter-spacing: -.042em; text-wrap:balance; }
   .hero-sub { font-size: 15px; line-height: 1.55; margin-top: 10px; max-width: 920px; }
+  .hero-short { display:none }
   .index-context { margin: 12px 0 0; color: var(--text-2); font-size: 12px; display: flex; align-items: center; gap: 9px; }
   .index-context .live-dot { box-shadow:0 0 0 4px var(--green-soft); margin-left:4px; }
   .index-context .live-dot.online { animation:pulse 2.6s ease-in-out infinite; }
@@ -477,6 +478,11 @@
   .quick-scroll { grid-area:1/2; display:flex; align-items:center; gap:6px; min-width:0; overflow-x:auto; white-space:nowrap; scrollbar-width:none; overscroll-behavior-inline:contain; z-index:1; }
   .quick-scroll::-webkit-scrollbar { display:none }
   .quick-scroll > * { flex:none }
+  .quick-first,.quick-regions { display:contents }
+  .short-label { display:none }
+  .criteria-line { grid-column:1 / -1; display:flex; align-items:center; gap:6px; justify-content:space-between; }
+  .criteria-line .search-examples { flex:none; }
+  .criteria-line .text-action { min-height:24px; padding-block:0 }
   .quick-scroll .chip { border-radius:999px; background:var(--surface); font-size:12px; color:var(--text-2); padding:8px 10px; }
   .quick-scroll .chip[aria-pressed=true] { color:var(--blue); background:var(--blue-soft); border-color:var(--accent); }
   .quick-scroll .chip:hover, .filter-disclosure summary:hover { color:var(--text); background:var(--surface-hover); }
@@ -612,25 +618,42 @@
     .nav-right { gap: 2px; }
     .tool-menu { position: fixed; top: 56px; right: 16px; }
     .container { padding: 12px 16px 40px; }
-    .hero-strip { margin-bottom: 10px; }
+    .hero-strip { margin-bottom: 8px; }
     .eyebrow { display:none; }
     .spotlights { grid-template-columns:minmax(0,1fr); }
     .spotlight { padding:14px; }
     .spot-entry { gap:7px; grid-template-columns:28px minmax(0,1fr) 19% auto; }
     .ws-form .pill-btn { white-space:normal }
     .hero-title { font-size: clamp(22px, 6.3vw, 28px); }
-    .hero-sub { font-size: 13px; margin-top: 8px; line-height: 1.5; }
-    .index-context { font-size: 11px; margin-top: 10px; }
+    .hero-sub { font-size: 13px; margin-top: 5px; line-height: 1.4; }
+    .hero-long { display:none }
+    .hero-short { display:inline }
+    .index-context { font-size: 11px; margin-top: 6px; }
     .search-input { padding-left: 34px; padding-right: 8px; font-size: 14px; }
     .search-form { gap: 4px; }
     .search-form .pill-btn { min-width: 64px; padding: 10px; font-size: 12px; }
     .search-box .ico { left: 10px; }
     .kbd { display: none; }
-    .filter-shell { display:flex; gap:6px; margin-bottom:4px; }
+    .filter-shell { display:flex; gap:4px; margin-bottom:0; }
     .filter-shell:not(:has(.search-form)) { margin-bottom:14px; }
     .filter-row > .select { font-size:12px; padding-inline:8px; }
     .filter-content { padding:14px; }
-    .search-toolbar { grid-template-columns:88px minmax(0,1fr) 44px auto; gap:4px; }
+    .search-toolbar { grid-template-columns:80px minmax(0,1fr) 44px auto; grid-template-rows:44px auto; gap:4px; }
+    .filter-disclosure[open] { grid-row:1 / 3; }
+    .filter-disclosure[open] .filter-content { margin-top:52px; }
+    .quick-scroll { display:contents; }
+    .quick-first,.quick-regions { display:flex; gap:4px; min-width:0; z-index:1; }
+    .quick-first { grid-area:1/2 }
+    .quick-regions { grid-row:2; grid-column:1/-1; }
+    .quick-scroll .chip { flex:1 1 auto; justify-content:center; font-size:11px; padding:6px 3px; min-height:40px; }
+    .quick-first .chip { min-height:44px; }
+    .quick-first .full-label { display:none }
+    .short-label { display:inline }
+    .criteria-line .search-examples { font-size:10px }
+    .criteria-line .text-action { padding-inline:0 }
+    .criteria-line .active-criteria { flex:1; min-width:0; }
+    .search-form { padding:3px; }
+    .search-form .search-input, .search-form .pill-btn { min-height:44px; }
     .alert-toggle { font-size:12px; padding:8px; }
     .utility-row { gap:4px }
     .utility-row .entry { gap:4px }
@@ -638,14 +661,13 @@
     .utility-row .entry button, #resumeBtn { font-size:12px; padding:8px }
     #resumeBtn .compact { display:inline }
     #resumeBtnTxt { display:none }
-    .sub-meta { margin-bottom:6px }
-    .filter-disclosure > summary { width:88px; gap:4px; padding:6px; font-size:12px; }
+    .sub-meta { margin-bottom:2px }
+    .filter-disclosure > summary { width:80px; gap:4px; padding:4px; font-size:11px; }
     .filter-disclosure > summary > span[aria-hidden] { display:none; }
     .save-search { padding:0; width:44px; }
     .save-search span { display:none; }
     .save-search svg { width:17px; height:17px; }
-    .quick-scroll .chip { padding:8px 11px; }
-    .filter-shell .active-criteria { font-size:11px; align-self:start; }
+    .filter-shell .active-criteria { font-size:10px; }
     .sub-meta { font-size: 12px; gap: 4px; }
     .sub-meta .privacy-note { display: none; }
     .job-card { grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 12px; }
@@ -659,7 +681,7 @@
     .job-card .card-top { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 10px; align-items: center; }
     .job-card .job-info { display: contents; }
     .job-card .job-info > :not(.company-heading) { grid-column: 1 / -1; }
-    .job-signals { margin-top:8px; gap:5px; }
+    .job-signals { margin-top:6px; gap:5px; }
     .job-signals .t-sal { font-size:10.5px; padding-inline:6px; }
     .job-card > .card-actions { grid-column: 1; grid-row: auto; margin: 0; width: 100%; align-self: auto; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; }
     .job-card .apply-link { width: 100%; min-width: 0; }
@@ -678,6 +700,14 @@
     .xray-cell { padding: 9px; overflow-wrap: anywhere; }
     .saved-search-row { align-items: stretch; }
     .saved-search-row .pill-btn { font-size: 11px; padding: 8px; }
+  }
+  @media (max-width:365px) {
+    .quick-scroll .chip { font-size:10px; padding-inline:2px }
+    .search-toolbar { grid-template-columns:64px minmax(0,1fr) 44px auto; gap:3px }
+    .filter-disclosure > summary { width:64px }
+    .filter-disclosure > summary svg { display:none }
+    .alert-toggle { padding-inline:5px }
+    .criteria-line { flex-wrap:wrap }
   }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
@@ -726,7 +756,7 @@
   <a class="skip-link" href="#main">Skip to results</a>
   <header class="nav">
     <div class="brand-wrap">
-      <button class="brand-link" onclick="switchView('jobs')" title="Ghostless — Job dates. Less guesswork." aria-label="Ghostless home">
+      <button class="brand-link" data-command="home" title="Ghostless — Job dates. Less guesswork." aria-label="Ghostless home">
         <div class="app-icon">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <path d="M6 17V8a6 6 0 0 1 12 0v9l-3-2-3 2-3-2-3 2Z" stroke="white" stroke-width="1.8" stroke-linejoin="round"/>
@@ -742,19 +772,19 @@
     </div>
 
     <nav class="seg-nav" aria-label="Primary sections">
-      <button class="seg-tab active" data-view="jobs" onclick="switchView('jobs')" aria-current="page">Openings <span class="n" id="cnt-jobs">–</span></button>
-      <button class="seg-tab" data-view="ghost-index" onclick="switchView('ghost-index')">Ghost Index <span class="n" id="cnt-ghost">–</span></button>
+      <button class="seg-tab active" data-view="jobs" aria-current="page">Openings <span class="n" id="cnt-jobs">–</span></button>
+      <button class="seg-tab" data-view="ghost-index">Ghost Index <span class="n" id="cnt-ghost">–</span></button>
       <a class="seg-tab" href="/report">Report</a>
-      <button class="seg-tab" data-view="tracker" onclick="switchView('tracker')">Tracker <span class="n" id="cnt-tracker">0</span></button>
-      <button class="seg-tab" data-view="companies" onclick="switchView('companies')">Companies <span class="n" id="cnt-comps">–</span></button>
-      <button class="seg-tab" id="wsTab" onclick="switchView('workspace')" hidden>Workspace <span class="n" id="cnt-inbox"></span></button>
+      <button class="seg-tab" data-view="tracker">Tracker <span class="n" id="cnt-tracker">0</span></button>
+      <button class="seg-tab" data-view="companies">Companies <span class="n" id="cnt-comps">–</span></button>
+      <button class="seg-tab" id="wsTab" data-command="workspace" hidden>Workspace <span class="n" id="cnt-inbox"></span></button>
     </nav>
 
     <div class="nav-right">
       <details class="toolbox" id="toolbox">
         <summary>Tools <span aria-hidden="true">⌄</span></summary>
         <div class="tool-menu">
-      <button class="pill-btn" onclick="copyRssFeed()" title="Copy filtered RSS feed URL for your feed reader or Slack/Discord">
+      <button class="pill-btn" data-command="rss" title="Copy filtered RSS feed URL for your feed reader or Slack/Discord">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/></svg>
         <span>Copy filtered RSS feed</span>
       </button>
@@ -765,7 +795,7 @@
           <p class="saved-search-note">CSV: up to 500 rows. Resume keywords and private tracker data stay on this browser.</p>
         </div>
       </details>
-      <button class="pill-btn primary" id="accountBtn" type="button" hidden onclick="accountButton()">Sign in</button>
+      <button class="pill-btn primary" id="accountBtn" type="button" hidden data-command="account">Sign in</button>
       <!-- THEME_BUTTON -->
     </div>
   </header>
@@ -786,14 +816,14 @@
     <a href="/terms#employer-policy">Support &amp; Corrections</a>
   </footer>
 
-  <div class="backdrop" id="backdrop" onclick="closeSheet()"></div>
+  <div class="backdrop" id="backdrop" data-command="close"></div>
   <aside class="sheet" id="sheet" aria-modal="true" role="dialog" aria-labelledby="s-title" aria-describedby="s-sub" tabindex="-1" aria-hidden="true" inert>
     <div class="sheet-hdr">
       <div style="min-width:0">
         <div class="sheet-title" id="s-title">Details</div>
         <div class="sheet-sub" id="s-sub"></div>
       </div>
-      <button class="icon-btn" onclick="closeSheet()" title="Close (Esc)" aria-label="Close drawer">
+      <button class="icon-btn" data-command="close" title="Close (Esc)" aria-label="Close drawer">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
       </button>
     </div>
@@ -1051,7 +1081,7 @@ function renderSavedSearches() {
     <details class="saved-searches" ${S.savedSearches.length || S.savedSearchError ? 'open' : 'hidden'}>
       <summary>Saved searches (${S.savedSearches.length})</summary>
       <p class="saved-search-note">Reopen saved searches here, choose Email alerts for fresh matches, or sync Scouts in Workspace.</p>
-      ${S.savedSearchError ? `<p class="saved-search-note saved-search-error" role="alert">${esc(S.savedSearchError)}</p><button class="pill-btn" onclick="loadSavedSearches(); renderSavedSearches()">Retry storage</button>` : ''}
+      ${S.savedSearchError ? `<p class="saved-search-note saved-search-error" role="alert">${esc(S.savedSearchError)}</p><button class="pill-btn" data-command="retry-storage">Retry storage</button>` : ''}
       ${!S.savedSearchError && !S.savedSearches.length ? '<p class="saved-search-note">No saved searches yet. Choose your query and filters, then save this search.</p>' : ''}
       <ul class="saved-search-list">
         ${S.savedSearches.map((item, i) => `<li class="saved-search-row">
@@ -1243,7 +1273,8 @@ function showSearchAlert(skills = false) {
     toast('Enter a search or choose a location or company for your alert.');
     return;
   }
-  form.dataset.value = query;
+  form.dataset.scope = query ? 'query' : company ? 'company' : 'region';
+  form.dataset.value = query || company || loc;
   form.dataset.company = company;
   form.dataset.loc = loc;
   form.querySelector('strong').textContent = (skills ? 'Email matches for any of these skills: ' : 'Email new ≤72h matches: ') +
@@ -1560,7 +1591,7 @@ function renderHero() {
   if (S.view === 'workspace') {
     renderWorkspaceHero(el);
   } else if (S.view === 'scout') {
-    el.innerHTML = `<div><button class="text-action" onclick="switchView('jobs')">← Back to openings</button>
+    el.innerHTML = `<div><button class="text-action" data-command="home">← Back to openings</button>
       <h1 class="hero-title">Career scout</h1>
       <p class="hero-sub">Check up to 1,000 recently indexed roles. Your goal and criteria stay in this browser<span id="scoutAiDisclosure"></span>. Ranking uses keyword rules, not AI or a hiring prediction.</p></div>`;
     scoutAiDisclosure();
@@ -1571,7 +1602,7 @@ function renderHero() {
         <p class="hero-sub">A closer look at company listing dates. Signals, not verdicts on active hiring.</p>
       </div>
       <div class="hero-kpis">
-        <button class="pill-btn primary" onclick="copyShareableGhostReport()">${ICON.copy} Copy Shareable Ghost Report</button>
+        <button class="pill-btn primary" data-command="report">${ICON.copy} Copy Shareable Ghost Report</button>
       </div>`;
   } else if (S.view === 'tracker') {
     el.innerHTML = `
@@ -1590,7 +1621,7 @@ function renderHero() {
       <div>
         ${S.mode === 'live_index' ? '<p class="eyebrow">DIRECT FROM 200+ OFFICIAL COMPANY ATS FEEDS</p>' : ''}
         <h1 class="hero-title">See how old a job really is before you apply.</h1>
-        <p class="hero-sub">${S.mode === 'demo' ? 'Explore sample openings' : 'Search live Greenhouse, Ashby, Lever &amp; SmartRecruiters openings'} with listing-age X-Ray, without a login or resume.</p>
+        <p class="hero-sub">${S.mode === 'demo' ? 'Explore sample openings' : '<span class="hero-long">Search live Greenhouse, Ashby, Lever &amp; SmartRecruiters openings</span><span class="hero-short">Search official ATS feeds</span>'} with listing-age X-Ray, without a login or resume.</p>
         ${(m.example_jobs || 0) > 0 ? `<p class="listing-evidence" role="status">Index includes ${m.example_jobs} illustrative example(s), not confirmed openings. Examples have no application links and are included in these counts.</p>` : ''}
         <p class="index-context tnum" role="status"><span class="live-dot ${m.active_jobs && S.mode === 'live_index' ? 'online' : 'idle'}" aria-hidden="true"></span>${S.mode === 'demo' ? 'Demo sandbox · illustrative listings' : Number.isFinite(m.active_jobs) ? `${m.active_jobs.toLocaleString()} indexed · ${m.companies_indexed ?? m.companies ?? 0} ATS feeds · ${S.freshness === 'no_ghost' ? `${(m.ghost_jobs ?? 0).toLocaleString()} older/flagged hidden` : `${(m.fresh_72h_jobs ?? 0).toLocaleString()} fresh ≤3d`}` : 'Direct from company career feeds'}</p>
       </div>`;
@@ -1686,10 +1717,10 @@ function renderDock() {
     ];
     dock.innerHTML = `
       <div class="filter-shell">
-        <form class="search-form" role="search" onsubmit="event.preventDefault(); clearTimeout(debounceTimer); pingEvent('filter_search'); S.page=1; renderMain()">
+        <form class="search-form" role="search">
           <div class="search-box">
             <span class="ico">${ICON.search}</span>
-            <input id="searchInput" class="search-input" aria-label="Search openings" aria-describedby="searchHelp" placeholder="Role, skill or city" value="${esc(S.q)}" oninput="S.q=this.value; debouncedRender()" autocomplete="off" />
+            <input id="searchInput" class="search-input" aria-label="Search openings" aria-describedby="searchHelp" placeholder="Role, skill or city" value="${esc(S.q)}" autocomplete="off" />
             <span class="kbd" aria-hidden="true">/</span>
           </div>
           <button type="submit" class="pill-btn primary">Search</button>
@@ -1701,24 +1732,24 @@ function renderDock() {
               <button type="submit" title="Check the listing age on the official ATS">Check age</button></div>
             <span role="status"></span>
           </form>
-          <button class="pill-btn" id="resumeBtn" aria-label="Match Resume (100% Local PDF)" onclick="openResumeDrawer()">
+          <button class="pill-btn" id="resumeBtn" aria-label="Match Resume (100% Local PDF)" data-command="resume">
             <span id="resumeBtnTxt">Match Resume (100% Local PDF)</span><span class="compact">Match PDF</span>
           </button>
         </div>
         <div class="search-toolbar">
-        <details class="filter-disclosure" id="filtersPanel" ${S.filtersOpen ? 'open' : ''} ontoggle="S.filtersOpen=this.open">
+        <details class="filter-disclosure" id="filtersPanel" ${S.filtersOpen ? 'open' : ''}>
           <summary>${ICON.filter} Filters <span class="filter-count" id="filterCount">1</span><span aria-hidden="true">⌄</span></summary>
           <div class="filter-content">
           <div class="filter-row">
           <label class="field-label">Company
-          <select id="companySelect" class="select" aria-label="Company filter" onchange="clearTimeout(debounceTimer); S.company=this.value; S.page=1; renderMain()">
+          <select id="companySelect" class="select" aria-label="Company filter">
             <option value="">All Companies (${S.companyOptions.length})</option>
             ${S.company && !S.companyOptions.some(c => c.name === S.company) ? `<option value="${esc(S.company)}" selected>${esc(S.company)} (saved filter)</option>` : ''}
             ${S.companyOptions.map(c => `<option value="${esc(c.name)}" ${S.company === c.name ? 'selected' : ''}>${esc(c.name)} (${c.jobs})</option>`).join('')}
           </select>
           </label>
           <label class="field-label">Sort by
-          <select class="select" onchange="S.sort=this.value; S.page=1; renderMain()" aria-label="Sort openings">
+          <select class="select" id="sortSelect" aria-label="Sort openings">
             <option value="freshest" ${S.sort==='freshest'?'selected':''}>Sort: Recent date first</option>
             <option value="match" ${S.sort==='match'?'selected':''}>Sort: Resume keywords (optional)</option>
             <option value="score" ${S.sort==='score'?'selected':''}>Sort: Listing priority</option>
@@ -1742,16 +1773,21 @@ function renderDock() {
           </div>
         </details>
         <div class="quick-scroll" role="group" aria-label="Quick filters">
-          <button type="button" class="chip" data-quick="freshness" data-value="fresh_72h">Fresh ≤3d</button>
-          <a class="chip" href="/internships">Intern / New Grad</a>
-          ${locs.slice(1).map(([k,l]) => `<button type="button" class="chip" data-quick="loc" data-value="${k}">${l}</button>`).join('')}
-          <button type="button" class="chip" data-quick="one_per_company" data-value="group">1 per company</button>
-          <span class="search-examples">Try <button class="text-action" onclick="tryCitySearch()" aria-label="Try engineer Hyderabad">engineer Hyderabad ↗</button></span>
+          <div class="quick-first">
+            <button type="button" class="chip" data-quick="freshness" data-value="fresh_72h">Fresh ≤3d</button>
+            <a class="chip" href="/internships" aria-label="Intern / New Grad"><span class="full-label">Intern / New Grad</span><span class="short-label">Interns</span></a>
+          </div>
+          <div class="quick-regions">
+            ${locs.slice(1).map(([k,l]) => `<button type="button" class="chip" data-quick="loc" data-value="${k}">${l}</button>`).join('')}
+            <button type="button" class="chip" data-quick="one_per_company" data-value="group">1 per company</button>
+          </div>
         </div>
-        <button type="button" class="pill-btn save-search" onclick="saveCurrentSearch()" aria-label="Save this search" title="Save this search">${ICON.bookmark}<span>Save this search</span></button>
+        <button type="button" class="pill-btn save-search" data-command="save-search" aria-label="Save this search" title="Save this search">${ICON.bookmark}<span>Save this search</span></button>
         <button type="button" class="pill-btn alert-toggle" aria-label="Email alerts" aria-controls="searchAlert" aria-expanded="false">Alerts</button>
         </div>
-        <p class="active-criteria" id="activeCriteria"></p>
+        <div class="criteria-line"><p class="active-criteria" id="activeCriteria"></p>
+          <span class="search-examples">Try <button class="text-action" data-command="try-city" aria-label="Try engineer Hyderabad">engineer Hyderabad ↗</button></span>
+        </div>
         <section id="savedSearches" aria-label="Saved searches"></section>
       </div>`;
     renderSavedSearches();
@@ -1759,7 +1795,7 @@ function renderDock() {
     updateFilterSummary();
     sb.innerHTML = `
       <span id="resultMeta" class="tnum">Loading openings…</span>
-      ${S.mode === 'live_index' ? '<button class="text-action" id="watchScout" aria-label="Career scout" onclick="openScoutFromSearch()">Career scout →</button>' : ''}`;
+      ${S.mode === 'live_index' ? '<button class="text-action" id="watchScout" aria-label="Career scout" data-command="scout">Career scout →</button>' : ''}`;
     updateFilterSummary();
   } else if (S.view === 'scout') {
     renderScoutForm(dock);
@@ -1770,17 +1806,17 @@ function renderDock() {
         <div class="filter-row">
           <div class="search-box">
             <span class="ico">${ICON.search}</span>
-            <input id="searchInput" class="search-input" aria-label="Filter Ghost Index companies" placeholder="Filter company or domain…" value="${esc(S.ghostQ)}" oninput="S.ghostQ=this.value; debouncedRender()" />
+            <input id="searchInput" class="search-input" aria-label="Filter Ghost Index companies" placeholder="Filter company or domain…" value="${esc(S.ghostQ)}" />
             <span class="kbd">/</span>
           </div>
-          <select class="select" aria-label="Rank companies" onchange="S.ghostSort=this.value; renderMain()">
+          <select class="select" aria-label="Rank companies" id="ghostSortSelect">
             <option value="ghost_pct" ${S.ghostSort==='ghost_pct'?'selected':''}>Rank: Older / Flagged (%)</option>
             <option value="cleanest" ${S.ghostSort==='cleanest'?'selected':''}>Rank: Lowest flagged share</option>
             <option value="fresh_pct" ${S.ghostSort==='fresh_pct'?'selected':''}>Rank: Freshest (% ≤7d)</option>
             <option value="total_open" ${S.ghostSort==='total_open'?'selected':''}>Rank: Most Open Roles</option>
             <option value="median_days_open" ${S.ghostSort==='median_days_open'?'selected':''}>Rank: Oldest Median Age</option>
           </select>
-          <select class="select" aria-label="Minimum open roles" onchange="S.ghostMinJobs=Number(this.value); renderMain()">
+          <select class="select" aria-label="Minimum open roles" id="ghostMinJobsSelect">
             <option value="1" ${S.ghostMinJobs===1?'selected':''}>Min Roles: 1+</option>
             <option value="5" ${S.ghostMinJobs===5?'selected':''}>Min Roles: 5+</option>
             <option value="10" ${S.ghostMinJobs===10?'selected':''}>Min Roles: 10+</option>
@@ -1802,10 +1838,10 @@ function renderDock() {
         <div class="filter-row">
           <div class="search-box">
             <span class="ico">${ICON.search}</span>
-            <input id="searchInput" class="search-input" aria-label="Search companies" placeholder="Company or domain" value="${esc(S.compQ)}" oninput="S.compQ=this.value; debouncedRender()" />
+            <input id="searchInput" class="search-input" aria-label="Search companies" placeholder="Company or domain" value="${esc(S.compQ)}" />
             <span class="kbd">/</span>
           </div>
-          <button class="chip ${S.compHasJobs?'active':''}" aria-pressed="${S.compHasJobs}" onclick="S.compHasJobs=!S.compHasJobs; S.page=1; renderDock(); renderMain()">With Open Roles</button>
+          <button class="chip ${S.compHasJobs?'active':''}" aria-pressed="${S.compHasJobs}" data-command="open-only">With Open Roles</button>
         </div>
       </div>`;
     sb.innerHTML = `<span id="resultMeta" class="tnum"></span><span class="privacy-note">Greenhouse · Ashby · Lever · SmartRecruiters</span>`;
@@ -2208,7 +2244,7 @@ function renderScoutForm(dock) {
     }
   } catch {
     dock.innerHTML = `<p role="alert">Cannot read your scout. Browser data was not changed.</p>
-      <button class="pill-btn" onclick="renderDock()">Retry storage</button>`;
+      <button class="pill-btn" data-command="retry-dock">Retry storage</button>`;
     return;
   }
   dock.innerHTML = `
@@ -2441,7 +2477,7 @@ function renderScoutResults(main) {
       ? `${indexed} newly indexed · ${changed.length - indexed} other changes since ${esc(new Date(run.since).toLocaleString())}`
       : 'First check for this goal'}</p>
     <p class="saved-search-note">Reviewed ${run.scanned} of ${run.total} indexed roles; excluded ${run.excluded} with failed or unknown source checks. Missing feeds may not be represented. Newly indexed does not mean newly posted. Other changes include older matches entering or re-entering this window.</p>
-    ${run.since ? `<button class="text-action" aria-pressed="${run.onlyChanged}" onclick="scoutRun.onlyChanged=!scoutRun.onlyChanged; renderMain()">${run.onlyChanged ? 'Show all matches' : `Changes only (${changed.length})`}</button>` : ''}
+    ${run.since ? `<button class="text-action" aria-pressed="${run.onlyChanged}" data-command="changes">${run.onlyChanged ? 'Show all matches' : `Changes only (${changed.length})`}</button>` : ''}
     ${W.enabled ? `<div class="panel" id="watchMatches">
       <p class="saved-search-note">Watch these criteria across the full index. Background checks are optional. Nothing from this browser is copied automatically.</p>
       ${W.authed ? '<button class="pill-btn primary" data-ws="save-scout-run">Save to workspace inbox</button>'
@@ -2453,10 +2489,10 @@ function renderScoutResults(main) {
         <br>${esc(sources.join(' · '))}
         ${notFound.length ? `<br>Not found in checked fields: ${esc(notFound.join(', '))}` : ''}
         ${unclear.length ? `<br>Unclear work-mode mention, not counted: ${esc(unclear.join(' · '))}. Check the employer listing.` : ''}
-        <br><button class="text-action" onclick="openPrep(this.closest('article').dataset.job)">Prepare application</button></div>`)).join('')}
-    ${results.length > run.limit ? '<button class="pill-btn" onclick="scoutRun.limit+=20; renderMain()">Show more matches</button>' : ''}
+        <br><button class="text-action" data-command="prepare">Prepare application</button></div>`)).join('')}
+    ${results.length > run.limit ? '<button class="pill-btn" data-command="more-matches">Show more matches</button>' : ''}
     <p class="saved-search-note">Monitor these criteria in any RSS reader. The feed URL contains your phrases, so the reader sends them to this server on each refresh. Ghostless does not store them. Matching uses the same text rules.</p>
-    <button class="pill-btn" onclick="copyScoutFeed()">Copy RSS link for these criteria</button>`;
+    <button class="pill-btn" data-command="scout-feed">Copy RSS link for these criteria</button>`;
   if (run.undo) {
     const {jobHash, previous, version} = run.undo;
     const undo = document.createElement('button');
@@ -2508,14 +2544,14 @@ function renderJobCard(j, matchInfo, proof = '') {
         </div>
     </div>
       <div class="card-actions">
-        ${isExampleJob(j) ? '<span class="saved-search-note">Example only · no application link</span>' : safeUrl(j.url) ? `<a class="pill-btn primary apply-link" href="${safeUrl(j.url)}" target="_blank" rel="noopener noreferrer" onclick="pingEvent('apply')">Direct Apply ${ICON.ext}<span class="sr-only"> at ${esc(j.company_name)} (opens in a new tab)</span></a>` : '<span>Link unavailable</span>'}
+        ${isExampleJob(j) ? '<span class="saved-search-note">Example only · no application link</span>' : safeUrl(j.url) ? `<a class="pill-btn primary apply-link" href="${safeUrl(j.url)}" target="_blank" rel="noopener noreferrer" data-event="apply">Direct Apply ${ICON.ext}<span class="sr-only"> at ${esc(j.company_name)} (opens in a new tab)</span></a>` : '<span>Link unavailable</span>'}
         <button class="pill-btn ${localSt==='SAVED'?'matched':''}" data-action="save" data-set-status="${localSt==='SAVED'?'NEW':'SAVED'}" title="Save role" aria-pressed="${localSt==='SAVED'}">
           ${ICON.bookmark} ${localSt==='SAVED'?'Saved':'Save'}
         </button>
         <details class="job-more">
           <summary data-action="more" aria-label="More actions for ${esc(j.title)}"><span aria-hidden="true">⋯</span></summary>
           <div class="more-actions">
-        <a class="pill-btn" href="${esc(referrerUrl(j.company_name, j.location))}" target="_blank" rel="noopener noreferrer" onclick="pingEvent('referral_click')" title="Find engineers &amp; recruiters at ${esc(j.company_name)}">
+        <a class="pill-btn" href="${esc(referrerUrl(j.company_name, j.location))}" target="_blank" rel="noopener noreferrer" data-event="referral_click" title="Find engineers &amp; recruiters at ${esc(j.company_name)}">
           ${ICON.users} Referrer
         </a>
         <button class="pill-btn ${localSt==='APPLIED'?'matched':''}" data-set-status="${localSt==='APPLIED'?'NEW':'APPLIED'}" title="Mark Applied">
@@ -2580,7 +2616,7 @@ async function renderMain() {
       S.loadedJobs = [];
       const rm = document.getElementById('resultMeta');
       if (rm) rm.textContent = 'Openings unavailable';
-      m.innerHTML = '<div class="empty" role="alert">Could not load current jobs. Your search and filters are still here.<br><button class="pill-btn" style="margin-top:12px" onclick="renderMain()">Retry jobs</button></div>';
+      m.innerHTML = '<div class="empty" role="alert">Could not load current jobs. Your search and filters are still here.<br><button class="pill-btn" style="margin-top:12px" data-command="retry">Retry jobs</button></div>';
       return;
     }
     if (request !== renderRequest) return;
@@ -2618,17 +2654,17 @@ async function renderMain() {
           <strong>${indexing ? 'Indexing company listings...' : 'Live listings unavailable'}</strong>
           <p>${indexing ? 'No live listings have loaded yet. Results will appear as indexing progresses.' : 'No live listings are available in this index right now. The next successful refresh may bring results.'}
           We do not substitute example jobs. Your query, saved searches and tracker are unchanged.</p>
-          <button class="pill-btn" onclick="retryLiveJobs()">Check again</button>
+          <button class="pill-btn" data-command="retry-live">Check again</button>
         </div>`;
         if (rm) rm.textContent = indexing ? 'Waiting for indexed listings' : 'No live listings available';
         return;
       }
       m.innerHTML = `<div class="empty" role="status">No roles match these filters.<p>Try fewer words or another city. Every search word must match. This only covers indexed listings, not every job available.</p>
         <div class="card-actions" style="justify-content:center;flex-wrap:wrap">
-          ${S.company || S.loc || S.freshness || S.one_per_company ? '<button class="pill-btn" onclick="broadenSearch()">Keep query, clear filters</button>' : ''}
-          ${S.q ? '<button class="pill-btn" onclick="S.q=\'\'; S.page=1; renderDock(); renderMain()">Clear query, keep filters</button>' : ''}
+          ${S.company || S.loc || S.freshness || S.one_per_company ? '<button class="pill-btn" data-command="broaden">Keep query, clear filters</button>' : ''}
+          ${S.q ? '<button class="pill-btn" data-command="clear-query">Clear query, keep filters</button>' : ''}
           ${S.q || S.company || S.loc ? '<button class="pill-btn" data-search-alert>Email me new ≤72h matches</button>' : ''}
-          <button class="pill-btn" onclick="resetFilters()">Reset Filters</button>${presets}
+          <button class="pill-btn" data-command="reset">Reset Filters</button>${presets}
         </div></div>`;
       return;
     }
@@ -2639,8 +2675,8 @@ async function renderMain() {
       <div class="pager tnum">
         <span>Page ${S.page} of ${totalPages}</span>
         <div class="card-actions">
-          <button class="pill-btn" ${S.page<=1?'disabled':''} onclick="S.page--; renderMain(); window.scrollTo({top:0,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'})">Previous</button>
-          <button class="pill-btn" ${S.page>=totalPages?'disabled':''} onclick="S.page++; renderMain(); window.scrollTo({top:0,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'})">Next</button>
+          <button class="pill-btn" ${S.page<=1?'disabled':''} data-page="-1">Previous</button>
+          <button class="pill-btn" ${S.page>=totalPages?'disabled':''} data-page="1">Next</button>
         </div>
       </div>`;
   } else if (S.view === 'ghost-index') {
@@ -2661,7 +2697,7 @@ async function renderMain() {
       if (request !== renderRequest) return;
       const rm = document.getElementById('resultMeta');
       if (rm) rm.textContent = 'Ghost Index unavailable';
-      m.innerHTML = '<div class="empty" role="alert">Could not load the Ghost Index. Your filters are unchanged.<br><button class="pill-btn" style="margin-top:12px" onclick="renderMain()">Retry Ghost Index</button></div>';
+      m.innerHTML = '<div class="empty" role="alert">Could not load the Ghost Index. Your filters are unchanged.<br><button class="pill-btn" style="margin-top:12px" data-command="retry">Retry Ghost Index</button></div>';
       return;
     }
     if (request !== renderRequest) return;
@@ -2759,7 +2795,7 @@ async function renderMain() {
       if (request !== renderRequest) return;
       const rm = document.getElementById('resultMeta');
       if (rm) rm.textContent = 'Companies unavailable';
-      m.innerHTML = '<div class="empty" role="alert">Could not load companies. Your filters are unchanged.<br><button class="pill-btn" style="margin-top:12px" onclick="renderMain()">Retry companies</button></div>';
+      m.innerHTML = '<div class="empty" role="alert">Could not load companies. Your filters are unchanged.<br><button class="pill-btn" style="margin-top:12px" data-command="retry">Retry companies</button></div>';
       return;
     }
     if (request !== renderRequest) return;
@@ -2786,8 +2822,8 @@ async function renderMain() {
       <div class="pager tnum">
         <span>Page ${S.page} of ${totalPages}</span>
         <div class="card-actions">
-          <button class="pill-btn" ${S.page<=1?'disabled':''} onclick="S.page--; renderMain()">Previous</button>
-          <button class="pill-btn" ${S.page>=totalPages?'disabled':''} onclick="S.page++; renderMain()">Next</button>
+          <button class="pill-btn" ${S.page<=1?'disabled':''} data-page="-1">Previous</button>
+          <button class="pill-btn" ${S.page>=totalPages?'disabled':''} data-page="1">Next</button>
         </div>
       </div>`;
   }
@@ -3084,7 +3120,7 @@ function openJobDetail(jobHash) {
       </div>` : `
       <div class="panel" style="display:flex;align-items:center;justify-content:space-between;gap:10px">
         <div style="font-size:12.5px;color:var(--text-2)">No resume needed to apply. Optional: compare resume keywords privately on this browser.</div>
-        <button class="pill-btn" onclick="openResumeDrawer()">Match Resume</button>
+        <button class="pill-btn" data-command="resume">Match Resume</button>
       </div>`}
 
     ${j.description_snippet ? `
@@ -3096,9 +3132,9 @@ function openJobDetail(jobHash) {
     <div class="panel">
       <div class="panel-title">Direct Apply &amp; Warm Referral</div>
       <div class="card-actions">
-        ${isExampleJob(j) ? '<p class="saved-search-note">Example only, not an available application.</p>' : safeUrl(j.url) ? `<a class="pill-btn primary" href="${safeUrl(j.url)}" target="_blank" rel="noopener noreferrer" onclick="pingEvent('apply')">Direct ATS Apply ${ICON.ext}</a>` : '<span>Link unavailable</span>'}
-        <a class="pill-btn" href="${esc(referrerUrl(j.company_name, j.location))}" target="_blank" rel="noopener noreferrer" onclick="pingEvent('referral_click')">${ICON.users} Find Engineers ${ICON.ext}</a>
-        <a class="pill-btn" href="${esc(recruiterUrl(j.company_name))}" target="_blank" rel="noopener noreferrer" onclick="pingEvent('referral_click')">Recruiters &amp; EMs ${ICON.ext}</a>
+        ${isExampleJob(j) ? '<p class="saved-search-note">Example only, not an available application.</p>' : safeUrl(j.url) ? `<a class="pill-btn primary" href="${safeUrl(j.url)}" target="_blank" rel="noopener noreferrer" data-event="apply">Direct ATS Apply ${ICON.ext}</a>` : '<span>Link unavailable</span>'}
+        <a class="pill-btn" href="${esc(referrerUrl(j.company_name, j.location))}" target="_blank" rel="noopener noreferrer" data-event="referral_click">${ICON.users} Find Engineers ${ICON.ext}</a>
+        <a class="pill-btn" href="${esc(recruiterUrl(j.company_name))}" target="_blank" rel="noopener noreferrer" data-event="referral_click">Recruiters &amp; EMs ${ICON.ext}</a>
         <button class="pill-btn" data-dm="${esc(dm)}">${ICON.copy} Copy DM</button>
       </div>
     </div>
@@ -3151,11 +3187,11 @@ function openResumeDrawer() {
       <span>100% local in your browser — never uploaded to any server.</span>
     </div>
 
-    <button class="dropzone" id="resumeDropzone" type="button" onclick="document.getElementById('resumeFileInput').click()">
+    <button class="dropzone" id="resumeDropzone" type="button" data-command="choose-file">
       <span class="dropzone-title">Drop your resume or browse files</span>
       <span class="dropzone-sub">PDF, TXT or Markdown · read on this browser only</span>
     </button>
-      <input id="resumeFileInput" type="file" accept=".pdf,.txt,.md" style="display:none" onchange="handleResumeFile(this.files[0])" />
+      <input id="resumeFileInput" type="file" accept=".pdf,.txt,.md" style="display:none" />
 
     <div>
       <label class="panel-title" for="resumeTextarea">Or paste resume text</label>
@@ -3163,8 +3199,8 @@ function openResumeDrawer() {
     </div>
 
     <div class="card-actions" style="justify-content:space-between">
-      <button class="pill-btn" onclick="clearResume()">Clear Resume</button>
-      <button class="pill-btn primary" onclick="applyResumeFromDrawer()">Score &amp; Rank Jobs Locally</button>
+      <button class="pill-btn" data-command="clear-resume">Clear Resume</button>
+      <button class="pill-btn primary" data-command="apply-resume">Score &amp; Rank Jobs Locally</button>
     </div>
 
     ${S.resumeSkills.size ? `
@@ -3638,7 +3674,7 @@ function wsTrackedHtml() {
   if (!items.length) {
     return `<div class="empty"><p><strong>No tracked roles yet.</strong> Use Track on an inbox match, or ⋯ → Track in workspace on any opening.</p>
       <p class="saved-search-note">Roles in this browser’s guest tracker are not copied automatically.</p>
-      <button class="pill-btn" onclick="switchView('jobs')">Browse openings</button></div>`;
+      <button class="pill-btn" data-command="home">Browse openings</button></div>`;
   }
   return `<div class="chip-group" role="group" aria-label="Filter by status">${chips}</div>
     ${shown.map(r => {
@@ -4079,10 +4115,71 @@ async function wsAction(el, event) {
   }
 }
 
+document.getElementById('backdrop').addEventListener('click', closeSheet);
+document.addEventListener('toggle', event => {
+  if (event.target.id === 'filtersPanel') S.filtersOpen = event.target.open;
+}, true);
+document.addEventListener('input', event => {
+  if (event.target.id !== 'searchInput') return;
+  if (S.view === 'jobs') S.q = event.target.value;
+  else if (S.view === 'ghost-index') S.ghostQ = event.target.value;
+  else if (S.view === 'companies') S.compQ = event.target.value;
+  debouncedRender();
+});
+document.addEventListener('change', event => {
+  const field = event.target;
+  switch (field.id) {
+    case 'resumeFileInput': return handleResumeFile(field.files[0]);
+    case 'companySelect': S.company = field.value; break;
+    case 'sortSelect': S.sort = field.value; break;
+    case 'ghostSortSelect': S.ghostSort = field.value; break;
+    case 'ghostMinJobsSelect': S.ghostMinJobs = Number(field.value); break;
+    default: return;
+  }
+  clearTimeout(debounceTimer);
+  S.page = 1;
+  renderMain();
+});
 document.addEventListener('click', event => {
+  const link = event.target.closest('a[data-event]');
+  if (link) pingEvent(link.dataset.event);
   const button = event.target.closest('button');
   if (button && !button.disabled) {
     const d = button.dataset;
+    if (d.view) return switchView(d.view);
+    if (d.page) {
+      S.page += Number(d.page);
+      renderMain();
+      if (S.view === 'jobs') window.scrollTo({top:0,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+      return;
+    }
+    switch (d.command) {
+      case 'home': return switchView('jobs');
+      case 'workspace': return switchView('workspace');
+      case 'account': return accountButton();
+      case 'close': return closeSheet();
+      case 'rss': return copyRssFeed();
+      case 'report': return copyShareableGhostReport();
+      case 'resume': return openResumeDrawer();
+      case 'choose-file': return document.getElementById('resumeFileInput').click();
+      case 'clear-resume': return clearResume();
+      case 'apply-resume': return applyResumeFromDrawer();
+      case 'try-city': return tryCitySearch();
+      case 'save-search': return saveCurrentSearch();
+      case 'retry-storage': loadSavedSearches(); return renderSavedSearches();
+      case 'retry-dock': return renderDock();
+      case 'retry': return renderMain();
+      case 'retry-live': return retryLiveJobs();
+      case 'scout': return openScoutFromSearch();
+      case 'scout-feed': return copyScoutFeed();
+      case 'changes': scoutRun.onlyChanged = !scoutRun.onlyChanged; return renderMain();
+      case 'more-matches': scoutRun.limit += 20; return renderMain();
+      case 'prepare': return openPrep(button.closest('article').dataset.job);
+      case 'broaden': return broadenSearch();
+      case 'reset': return resetFilters();
+      case 'clear-query': S.q = ''; S.page = 1; renderDock(); return renderMain();
+      case 'open-only': S.compHasJobs = !S.compHasJobs; S.page = 1; renderDock(); return renderMain();
+    }
     if (button.matches('.alert-toggle')) {
       const box = document.getElementById('searchAlert');
       if (box.hidden) return showSearchAlert();
@@ -4117,6 +4214,13 @@ document.addEventListener('click', event => {
   if (el && !el.disabled) wsAction(el, event);
 });
 document.addEventListener('submit', event => {
+  if (event.target.matches('.search-form')) {
+    event.preventDefault();
+    clearTimeout(debounceTimer);
+    pingEvent('filter_search');
+    S.page = 1;
+    return renderMain();
+  }
   const form = event.target.closest('form[data-wsform]');
   if (!form) return;
   event.preventDefault();

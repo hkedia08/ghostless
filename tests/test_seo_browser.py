@@ -16,6 +16,53 @@ live = accounts.live
 expect = accounts.expect
 
 
+@pytest.mark.parametrize("width,height", [(390, 844), (430, 932), (1366, 900)])
+def test_nonce_pages_complete_pills_and_one_click_receipt(live, monkeypatch, width, height):
+    browser, origin = live
+    checker._cache.clear()
+    posted = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+    monkeypatch.setattr(checker, "_fetch", lambda url: {"id": 991, "title": "Software Engineer Intern", "first_published": posted})
+    accounts.add_listing("student-991", "Software Engineer Intern")
+    with closing(get_conn()) as conn, conn:
+        conn.execute("UPDATE jobs SET url='https://boards.greenhouse.io/stripe/jobs/991',first_published_at=?"
+                     " WHERE job_hash='student-991'", (posted,))
+    seo.rebuild_seo_snapshot()
+    page, errors = accounts.new_page(browser, origin, width=width, height=height)
+    page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+    page.on("response", lambda res: errors.append((res.url, res.status)) if res.status >= 400 else None)
+    page.emulate_media(reduced_motion="reduce")
+    for theme in ("dark", "light"):
+        if theme == "light":
+            page.locator("#themeBtn").click()
+        for path in ("/", "/internships", "/report", "/ghost-index", "/companies/stripe", "/jobs/india", "/check"):
+            page.goto(origin + path)
+            expect(page.locator("html")).to_have_attribute("data-theme", theme)
+            expect(page.locator("h1")).to_be_visible()
+            if path == "/":
+                expect(page.locator("#main .apply-link").first).to_be_visible()
+                expect(page.locator(".quick-scroll .chip")).to_have_count(7)
+                if width == 390:
+                    box = page.locator("#main .apply-link").first.bounding_box()
+                    assert box["y"] + box["height"] <= 760
+                for _ in range(2):
+                    clipped = page.locator(".quick-scroll .chip").evaluate_all("""chips => chips.filter(chip => {
+                      const box = chip.getBoundingClientRect();
+                      const visible = x => chip.contains(document.elementFromPoint(x, box.y + box.height/2));
+                      return box.width <= 0 || chip.scrollWidth > chip.clientWidth + 1 ||
+                        !visible(box.left + 3) || !visible(box.right - 3);
+                    }).map(chip => chip.innerText)""")
+                    assert clipped == [], (width, theme, clipped)
+                    page.locator("#filtersPanel summary").click()
+            if path == "/ghost-index":
+                expect(page.locator(".flag-split")).to_be_visible()
+            if path == "/check":
+                page.get_by_role("link", name="Fresh ≤3d").click()
+                expect(page).to_have_url(origin + "/check/greenhouse/stripe/991")
+                expect(page.locator("h2")).to_contain_text("FRESH")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (path, width, theme)
+    assert not errors, errors
+
+
 @pytest.mark.parametrize("width,height", [(390, 844), (1366, 900)])
 def test_policy_navigation_and_contacts(live, width, height, monkeypatch):
     browser, origin = live
@@ -239,9 +286,13 @@ def test_url_receipt_guest_alert_and_radar(live, monkeypatch, width, height):
     page.get_by_role("button", name="Alert me free").click()
     expect(page.locator(".alert-form [role=status]")).to_contain_text("Check your email")
     page.goto(sent[0][0].splitlines()[1])
+    expect(page.locator("h1")).to_have_text("Confirm alert")
+    assert len(sent) == 1
+    page.get_by_role("button", name="Confirm alert").click()
     expect(page.locator("h1")).to_have_text("Alert confirmed")
     assert "Software Engineer Intern" in sent[1][0]
     page.goto(sent[1][1])
+    page.get_by_role("button", name="Unsubscribe").click()
     expect(page.locator("h1")).to_have_text("Unsubscribed")
     page.goto(origin + "/")
     page.get_by_role("link", name="Intern / New Grad").click()

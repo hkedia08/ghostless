@@ -16,12 +16,13 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
 from . import cards, saas, seo
 from .db import utc_now
 from .ghost_xray import GHOST_AGE_THRESHOLD_DAYS, compute_ghost_xray, parse_iso_datetime, validate_ats_url
+from .http_policy import client_ip, require_origin
 from .live_index import MAX_BOARD_BYTES, load_public_catalog
 
 router = APIRouter()
@@ -37,7 +38,9 @@ _HOSTS = {"boards.greenhouse.io": "greenhouse", "job-boards.greenhouse.io": "gre
 _UUID = re.compile(r"[a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12}")
 _NUMERIC = re.compile(r"[0-9]{1,30}")
 _SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
-_INVALID = "Paste an HTTPS job link from Greenhouse, Lever, Ashby or SmartRecruiters."
+_INVALID = ("This isn’t a supported job link. On LinkedIn, Indeed, Workday or the company site, click Apply. "
+            "If it opens Greenhouse, Lever, Ashby or SmartRecruiters, copy that HTTPS job link here.")
+MAX_DISCOVERED_BOARDS = 5000
 _NOT_FOUND = "The ATS did not return this listing. Check the job link; this does not prove the role closed."
 
 
@@ -54,7 +57,7 @@ def _identifier(ats: str, slug: str, job_id: str) -> tuple[str, str, str]:
     return ats, board["slug"] if board else slug, job_id.lower()
 
 
-def parse_job_url(value: str) -> tuple[str, str, str]:
+def parse_job_url(value: str, *, greenhouse_links=None) -> tuple[str, str, str]:
     if not value or len(value) > 2048 or re.search(r'[\s\\<>"\x00-\x1f\x7f]', value):
         raise ValueError(_INVALID)
     parts = urlsplit(value)
@@ -71,8 +74,10 @@ def parse_job_url(value: str) -> tuple[str, str, str]:
         return _identifier(ats, path[1], job_id)
     ids = parse_qs(parts.query, keep_blank_values=True).get("gh_jid", [])
     if not ats and len(ids) == 1:
-        snap = seo.get_seo_snapshot()
-        slug = snap.greenhouse_links.get((parts.hostname, ids[0])) if snap else None
+        if greenhouse_links is None:
+            snap = seo.get_seo_snapshot()
+            greenhouse_links = snap.greenhouse_links if snap else {}
+        slug = greenhouse_links.get((parts.hostname, ids[0]))
         if slug and ("greenhouse", slug.lower()) in _catalog():
             return _identifier("greenhouse", slug, ids[0])
         for (kind, _), board in _catalog().items():
@@ -157,6 +162,7 @@ _lock = threading.Lock()
 
 
 def lookup(ats: str, slug: str, job_id: str, request: Request, *, submitted: bool = False) -> Verdict:
+    ip = client_ip(request)
     try:
         ats, slug, job_id = _identifier(ats, slug, job_id)
     except ValueError as exc:
@@ -170,7 +176,7 @@ def lookup(ats: str, slug: str, job_id: str, request: Request, *, submitted: boo
                 raise HTTPException(404, _NOT_FOUND)
             return hit[1][job_id]
     if not submitted:
-        saas.RUNTIME.throttle("url_check", request.client.host if request.client else "unknown", 20)
+        saas.RUNTIME.throttle("url_check", ip, 20)
     try:
         data = _fetch(url)
         if ats == "ashby":
@@ -194,7 +200,27 @@ def lookup(ats: str, slug: str, job_id: str, request: Request, *, submitted: boo
             _cache.popitem(last=False)
     if job_id not in result:
         raise HTTPException(404, _NOT_FOUND)
+    if submitted:
+        _record_discovery(ats, slug)
     return result[job_id]
+
+
+def _record_discovery(ats: str, slug: str) -> None:
+    db = saas.RUNTIME.db
+    slug = slug.lower()
+    if not db or not db.postgres or (ats, slug) in _catalog():
+        return
+    from psycopg import Error
+
+    try:
+        with db.tx() as tx:
+            tx.run("SELECT pg_advisory_xact_lock(?)", (7262_0003,))
+            if not tx.run("UPDATE discovered_boards SET check_count=check_count+1,last_seen_at=? WHERE ats=? AND slug=?",
+                          (utc_now(), ats, slug)):
+                tx.run("INSERT INTO discovered_boards(ats,slug,last_seen_at) SELECT ?,?,?"
+                       " WHERE (SELECT COUNT(*) FROM discovered_boards) < ?", (ats, slug, utc_now(), MAX_DISCOVERED_BOARDS))
+    except Error as exc:
+        logger.warning("Could not record board discovery (%s)", type(exc).__name__)
 
 
 class Submission(BaseModel):
@@ -203,53 +229,37 @@ class Submission(BaseModel):
 
 @router.post("/api/check-url")
 def check_url(request: Request, body: Submission):
-    saas.RUNTIME.throttle("url_check", request.client.host if request.client else "unknown", 20)
+    require_origin(request, saas.RUNTIME.config.public_origin if saas.RUNTIME.ready else "")
+    saas.RUNTIME.throttle("url_check", client_ip(request), 20)
     try:
         ats, slug, job_id = parse_job_url(body.url.strip())
     except ValueError as exc:
         raise HTTPException(422, _INVALID) from exc
     result = lookup(ats, slug, job_id, request, submitted=True)
-    db = saas.RUNTIME.db
-    if db and db.postgres and (ats, slug.lower()) not in _catalog():
-        from psycopg import Error
-        try:
-            with db.tx() as tx:
-                tx.run("INSERT INTO discovered_boards(ats,slug,last_seen_at) VALUES (?,?,?)"
-                       " ON CONFLICT(ats,slug) DO UPDATE SET check_count=discovered_boards.check_count+1,"
-                       " last_seen_at=excluded.last_seen_at", (ats, slug, utc_now()))
-        except Error as exc:
-            logger.warning("Could not record board discovery (%s)", type(exc).__name__)
     saas.RUNTIME.record_event("url_checks")
     return asdict(result)
 
 
 @router.get("/check")
-def landing():
-    examples = {}
+def landing(url: str | None = None):
+    tip = ""
+    if url is not None:
+        try:
+            parts = parse_job_url(url.strip())
+        except ValueError:
+            tip = f'<p role="status">{_INVALID} <a href="/companies">Browse the company directory</a></p>'
+        else:
+            return RedirectResponse("/check/" + "/".join(parts), status_code=302, headers={"Cache-Control": "no-store"})
     snap = seo.get_seo_snapshot()
-    for c in snap.companies.values() if snap else ():
-        for job in c.jobs:
-            try:
-                ats, _, _ = parse_job_url(job.url)
-            except ValueError:
-                continue
-            examples.setdefault(ats, job.url)
-            break
-        if len(examples) == 3:
-            break
-    for ats, url in (("greenhouse", "https://boards.greenhouse.io/your-board/jobs/123456"),
-                     ("lever", "https://jobs.lever.co/your-board/00000000-0000-0000-0000-000000000000"),
-                     ("ashby", "https://jobs.ashbyhq.com/your-board/00000000-0000-0000-0000-000000000000")):
-        if len(examples) < 3:
-            examples.setdefault(ats, url)
-    buttons = "".join(f'<button type="button" data-example="{escape(url)}">{seo.PLATFORMS[ats]}'
-                      f' {"format" if "/your-board/" in url else "example"}</button>' for ats, url in examples.items())
+    examples = snap.check_examples if snap else {}
+    buttons = "".join(f'<a class="action" data-example="{escape(label)}" href="{path}">{escape(label)}</a>'
+                      for label, path in examples.items())
+    intro = "Try a real listing from the latest index:" if buttons else "Live examples will appear after the next successful refresh."
     content = f"""<p>Paste a Greenhouse, Lever, Ashby or SmartRecruiters posting. We look up the listing
         on the official ATS API, not the pasted page. Tracking parameters are not shared.</p>
         <form class="check-form" method="post"><div class="entry"><input type="url" required name="url" maxlength="2048"
         aria-label="Job URL" placeholder="https://boards.greenhouse.io/…"><button class="primary">Check real age</button></div>
-        <span role="status"></span></form><div class="cta">{buttons}</div>
-        <p>Examples fill the box. Replace sample formats with a real listing before checking.</p>
+        <span role="status"></span></form>{tip}<p>{intro}</p><div class="cta">{buttons}</div>
         <p>{seo.DISCLAIMER}</p>"""
     return HTMLResponse(seo.public_page("/check", "Ghost-check any job URL", "Check public ATS posting dates and updates.", content))
 
@@ -271,12 +281,15 @@ def receipt(request: Request, ats: str, slug: str, job_id: str):
         return HTMLResponse(seo.public_page("/check", "Listing unavailable", "Job date check unavailable",
                             f'<p>{escape(exc.detail)}</p><a href="/check">Check another link</a>', noindex=True),
                             status_code=exc.status_code, headers={"Cache-Control": "no-store", **(exc.headers or {})})
+    known = (job.ats, job.slug.lower()) in _catalog()
     if image:
         png = _png(job, urlsplit(seo._public_base_url()).netloc)
-        return seo._cached(request, Response(png, media_type="image/png"), 1800)
+        response = seo._cached(request, Response(png, media_type="image/png"), 1800)
+        if not known:
+            response.headers["X-Robots-Tag"] = "noindex, nofollow"
+        return response
     label = f"{job.company} · {job.title}"
     summary = f"{label}: {job.verdict}. ATS date signals, not proof of fake jobs."
-    known = (job.ats, job.slug.lower()) in _catalog()
     markdown = f"**{job.verdict}** · {job.company} ({seo.PLATFORMS[ats]}). ATS date signals only."
     query = " ".join(job.title.split()[:4])[:100]
     alert = seo.alert_form("company", job.company, f"Get fresh ≤72h roles at {job.company}") if known else (
@@ -291,4 +304,7 @@ def receipt(request: Request, ats: str, slug: str, job_id: str):
         <div class="cta">{seo.share_x(job.path, summary)}
         {seo._share_links(job.path, "Download PNG", markdown, "Copy Markdown")}
         <a href="/check">Check another link</a></div>{alert}"""
-    return seo._cached(request, HTMLResponse(seo.public_page(job.path, label, summary, body)), 1800)
+    response = seo._cached(request, HTMLResponse(seo.public_page(job.path, label, summary, body, noindex=not known)), 1800)
+    if not known:
+        response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    return response

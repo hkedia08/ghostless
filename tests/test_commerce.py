@@ -456,6 +456,7 @@ def test_acs_accepts_regional_endpoint(monkeypatch):
 
 
 def test_guest_alert_confirmation_cap_dedup_and_one_click_unsubscribe(commerce, monkeypatch):
+    commerce.headers["Origin"] = ORIGIN
     database = RUNTIME.db
     database.email = email.Config("resend", "from@example.test", key="re_fake")
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://public.example.test/")
@@ -473,7 +474,9 @@ def test_guest_alert_confirmation_cap_dedup_and_one_click_unsubscribe(commerce, 
         assert not row["verified_at"] and row["verify_token_hash"] != confirm.split("/")[-1]
     alerts.dispatch(database)
     assert len(messages) == 1
-    response = commerce.get(confirm)
+    assert "Confirm alert" in commerce.get(confirm).text
+    assert len(messages) == 1
+    response = commerce.post(confirm)
     assert response.status_code == 200 and "no-store" in response.headers["cache-control"]
     assert "Alert confirmed" in response.text and confirm not in response.text
     assert commerce.get(confirm).status_code == 410
@@ -491,10 +494,10 @@ def test_guest_alert_confirmation_cap_dedup_and_one_click_unsubscribe(commerce, 
     for company in ("Databricks", "Cloudflare"):
         assert commerce.post(url, json={**payload, "email": "guest@example.test", "scope_value": company}).status_code == 202
     capped = commerce.post(url, json={**payload, "scope_value": "Anthropic"})
-    assert capped.status_code == 409 and "Workspace" in capped.json()["detail"]
-    assert commerce.post(url, json=payload).status_code == 429
+    assert capped.status_code == 202 and capped.json() == result.json()
+    assert commerce.post(url, json=payload).json() == result.json()
     assert commerce.post(stop, data={"List-Unsubscribe": "One-Click"}).status_code == 200
-    assert commerce.get(messages[-1][1]).status_code == 200
+    assert commerce.post(messages[-1][1]).status_code == 200
     with database.read_tx() as tx:
         assert not tx.all("SELECT * FROM email_alert_sent")
         assert len(tx.all("SELECT id FROM email_alerts")) == 1
@@ -502,6 +505,7 @@ def test_guest_alert_confirmation_cap_dedup_and_one_click_unsubscribe(commerce, 
 
 
 def test_alert_digest_coalesces_and_retries_failed_delivery(commerce, monkeypatch):
+    commerce.headers["Origin"] = ORIGIN
     database = RUNTIME.db
     database.email = email.Config("resend", "from@example.test", key="re_fake")
     messages = []
@@ -509,7 +513,7 @@ def test_alert_digest_coalesces_and_retries_failed_delivery(commerce, monkeypatc
     for scope in ("rareword", "campus"):
         payload = {"email": "join@example.test", "scope_type": "query", "scope_value": scope}
         assert commerce.post("/api/alerts/subscribe", json=payload).status_code == 202
-        assert commerce.get(messages[-1].splitlines()[1]).status_code == 200
+        assert commerce.post(messages[-1].splitlines()[1]).status_code == 200
     assert len(messages) == 2
     for i, title in enumerate(("Rareword Intern", "Campus Hire", "Rareword Campus Engineer")):
         add_listing(f"combo-{i}", title)
@@ -523,6 +527,7 @@ def test_alert_digest_coalesces_and_retries_failed_delivery(commerce, monkeypatc
 
 
 def test_alerts_fail_cleanly_and_reject_bad_input(server, monkeypatch):
+    server.headers["Origin"] = ORIGIN
     path = "/api/alerts/subscribe"
     payload = {"email": "guest@example.test", "scope_type": "region", "scope_value": "india"}
     assert server.post(path, json=payload).status_code == 503
@@ -551,7 +556,7 @@ def test_public_events_and_discovery_are_aggregate_only(commerce, monkeypatch):
 
     checker._cache.clear()
     monkeypatch.setattr(checker, "_fetch", lambda url: {"id": 55, "title": "Engineer", "first_published": "2026-01-01"})
-    headers = {"User-Agent": "Mozilla/5.0"}
+    headers = {"User-Agent": "Mozilla/5.0", "Origin": ORIGIN}
     for event in ("apply", "share_card", "copy_summary"):
         assert commerce.post("/api/events", json={"event": event}, headers=headers).json()["counted"]
     for _ in range(2):
@@ -560,9 +565,10 @@ def test_public_events_and_discovery_are_aggregate_only(commerce, monkeypatch):
     counts = commerce.get("/api/stats/live").json()["events"]
     assert counts["applies"] == counts["share_card"] == counts["copy_summary"] == 1 and counts["url_checks"] == 2
     if RUNTIME.db.postgres:
+        RUNTIME.flush_events()
         with RUNTIME.db.read_tx() as tx:
             [board] = tx.all("SELECT ats,slug,check_count FROM discovered_boards")
-            assert board == {"ats": "greenhouse", "slug": "extra-board", "check_count": 2}
+            assert board == {"ats": "greenhouse", "slug": "extra-board", "check_count": 1}
             events = tx.all("SELECT event_name,count FROM public_daily_events")
             assert {r["event_name"]: r["count"] for r in events} == {
                 "url_checks": 2, "applies": 1, "share_card": 1, "copy_summary": 1}

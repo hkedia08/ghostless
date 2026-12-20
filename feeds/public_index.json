@@ -2001,6 +2001,50 @@
       "career_url": "https://hevodata.com/careers"
     },
     {
+      "name": "HighRadius",
+      "ats_type": "greenhouse",
+      "slug": "highradius",
+      "url": "https://boards-api.greenhouse.io/v1/boards/highradius/jobs?content=false",
+      "tier": "Tier 2 - India Tech",
+      "domain": "Finance Automation",
+      "market": "India / Global",
+      "regions": "India,Global",
+      "career_url": "https://job-boards.greenhouse.io/highradius"
+    },
+    {
+      "name": "Tekion",
+      "ats_type": "ashby",
+      "slug": "tekion",
+      "url": "https://api.ashbyhq.com/posting-api/job-board/tekion",
+      "tier": "Tier 2 - India Tech",
+      "domain": "Automotive Cloud",
+      "market": "India / Global",
+      "regions": "India,Global",
+      "career_url": "https://jobs.ashbyhq.com/tekion"
+    },
+    {
+      "name": "Zenoti",
+      "ats_type": "greenhouse",
+      "slug": "zenoti",
+      "url": "https://boards-api.greenhouse.io/v1/boards/zenoti/jobs?content=false",
+      "tier": "Tier 2 - India Tech",
+      "domain": "Wellness Software",
+      "market": "India / Global",
+      "regions": "India,Global",
+      "career_url": "https://job-boards.greenhouse.io/zenoti"
+    },
+    {
+      "name": "Agoda",
+      "ats_type": "greenhouse",
+      "slug": "agoda",
+      "url": "https://boards-api.greenhouse.io/v1/boards/agoda/jobs?content=false",
+      "tier": "Tier 2 - Tech",
+      "domain": "Travel Technology",
+      "market": "India / Global",
+      "regions": "India,Global",
+      "career_url": "https://job-boards.greenhouse.io/agoda"
+    },
+    {
       "name": "Paytm",
       "ats_type": "lever",
       "slug": "paytm",

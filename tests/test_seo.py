@@ -105,8 +105,9 @@ def test_transport_and_content_policy(client, monkeypatch, source):
     headers = {"X-Forwarded-Proto": "https"} if source == "forwarded" else {}
     response = client.get("https://testserver/" if source == "direct" else "/", headers=headers)
     assert response.headers["x-frame-options"] == "DENY"
+    nonce = next(attrs["nonce"] for tag, attrs in PageMetadata(response.text).tags if tag == "script")
     assert response.headers["content-security-policy"] == (
-        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+        f"default-src 'self'; script-src 'self' 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
     )
     assert response.headers.get("strict-transport-security") == (
@@ -287,7 +288,7 @@ def live_index(tmp_path, monkeypatch):
 def test_canonical_catalog_and_cold_start(live_index, monkeypatch):
     boards = load_public_catalog()
     names = {seo.canonical_slug(b["name"]) for b in boards}
-    assert len(names) == len(boards) == 201
+    assert len(names) == len(boards) == 205
     snapshot = seo.get_seo_snapshot()
     assert set(snapshot.companies) == names
     with pytest.raises(TypeError):
@@ -380,9 +381,11 @@ def test_directory_hubs_metadata_and_sitemap_are_snapshot_only(live_index, monke
                  "/api/jobs/hubs/remote", "/sitemap.xml", "/og-image.png", "/report", "/api/report",
                  "/report/card.png", "/companies/stripe/card.png", "/api/ghost-index.csv"):
         res = live_index.get(path)
-        assert res.headers["etag"].startswith('W/"') and "public" in res.headers["cache-control"]
+        assert res.headers["etag"].startswith('W/"')
         assert "set-cookie" not in res.headers and "Cookie" not in res.headers.get("vary", "")
-        if path != "/og-image.png":
+        if res.headers["content-type"].startswith("text/html"):
+            assert res.headers["cache-control"] == "private, no-cache"
+        elif path != "/og-image.png":
             assert res.headers["cache-control"] == "public, max-age=900, stale-while-revalidate=3600"
         cached = live_index.get(path, headers={"If-None-Match": res.headers["etag"]})
         assert cached.status_code == 304 and not cached.content
@@ -513,6 +516,45 @@ def test_student_radar_and_embeddable_badges(live_index):
     assert "segment=internships" in rss.find("./channel/{http://www.w3.org/2005/Atom}link").attrib["href"]
 
 
+def test_india_student_ingestion_search_and_ranking(live_index):
+    from jobos.scanner import parse_jobs_from_response
+
+    catalog = {b["name"]: b for b in load_public_catalog()}
+    for name, ats in (("HighRadius", "greenhouse"), ("Agoda", "greenhouse"), ("Tekion", "ashby"), ("Zenoti", "greenhouse")):
+        assert catalog[name]["ats_type"] == ats and catalog[name]["slug"] == name.lower()
+    cities = ["Noida", "Bengaluru", "Bangalore", "Gurugram", "Gurgaon", "Hyderabad", "Mumbai", "Pune",
+              "Chennai", "Delhi", "Kolkata", "IN", "India"]
+    sources = []
+    for name in ("Paytm", "Meesho", "Zeta"):
+        board = catalog[name]
+        assert board["url"] == f"https://api.lever.co/v0/postings/{name.lower()}?mode=json"
+        jobs = [
+            {"text": f"{['Intern', 'Internship', 'Interns'][i % 3]} - Operations {i}",
+             "categories": {"location": city}, "hostedUrl": f"https://jobs.lever.co/{board['slug']}/{i}",
+             "createdAt": int(datetime.now(UTC).timestamp() * 1000)} for i, city in enumerate(cities)
+        ]
+        jobs[0]["categories"] = {"location": "Remote", "allLocations": ["Remote", "Noida"]}
+        jobs[-1].update(country="in", categories={"location": "Remote"})
+        parsed = parse_jobs_from_response("lever", board, json.dumps(jobs), 200)
+        sources.append((board, parsed, True))
+    tech = [{**_role(i, "India"), "title": title} for i, title in enumerate((
+        "Senior Manufacturing Engineer, Electrical Systems", "Engineering Manager - Internal Systems",
+        "Senior Product Manager - International", "Heat Pump Mechanical Engineering Intern",
+    ))]
+    swe = [{**_role(9, "Noida"), "title": "Software Engineer Intern"}]
+    _persist_batch_results([*sources, (catalog["Agoda"], tech, True), (catalog["Zenoti"], swe, True)])
+    snap = seo.rebuild_seo_snapshot()
+    result = live_index.get("/api/jobs?q=intern&loc=india&page_size=100&sort=freshest").json()
+    assert result["total"] == snap.internships.total_open == len(cities) * 3 + 2
+    assert not any("Internal" in row["title"] or "International" in row["title"] for row in result["items"])
+    assert snap.internships.jobs[0].title == result["items"][0]["title"] == "Software Engineer Intern"
+    for grouped in ("true", "false"):
+        jobs = live_index.get(f"/api/jobs?one_per_company={grouped}&sort=freshest").json()["items"]
+        assert jobs[0]["title"] == "Software Engineer Intern"
+    assert live_index.get("/api/jobs?q=manufacturing").json()["total"] == 1
+    assert live_index.get("/api/jobs?q=international").json()["total"] == 1
+
+
 def test_real_social_card_and_gated_posting_schema(client):
     png = client.get("/og-image.png")
     assert png.headers["content-type"] == "image/png" and png.content[:8] == b"\x89PNG\r\n\x1a\n"
@@ -566,7 +608,7 @@ def test_probes_do_not_scan_index_and_funnel_is_cookieless(live_index, monkeypat
     events = ["filter_search", "scout_check", "saved_search", "signin_click", "pricing_view", "checkout_click", "seo_landing_cta"]
     for event in events:
         for ua, counted in (("Mozilla/5.0", True), ("Googlebot", False)):
-            res = live_index.post("/api/events", headers={"User-Agent": ua}, json={"event": event})
+            res = live_index.post("/api/events", headers={"User-Agent": ua, "Origin": "https://jobs.example.test"}, json={"event": event})
             assert res.json()["counted"] is counted and "set-cookie" not in res.headers
     counters = live_index.get("/api/stats/live").json()["events"]
     assert all(counters[name] == 1 for name in events)

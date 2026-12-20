@@ -14,7 +14,7 @@ import re
 import secrets
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit
@@ -25,9 +25,10 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from .. import scout
+from .. import scout, seo
 from ..db import get_conn, get_event_counters, increment_event, visible_jobs_sql
 from ..ghost_xray import _safe_http_url
+from ..http_policy import client_ip
 from . import billing, data, email, inbox
 from .config import PRODUCT, SaasConfig
 from .storage import Database, iso_now
@@ -45,6 +46,8 @@ class Runtime:
     problems: list[str] = field(default_factory=list)
     attempts: dict[tuple[str, str], deque] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
+    pending: Counter = field(default_factory=Counter)
+    flush_lock: threading.Lock = field(default_factory=threading.Lock)
 
     def reset_limits(self):
         with self.lock:
@@ -52,30 +55,48 @@ class Runtime:
 
     def record_event(self, event: str) -> None:
         if self.ready and self.db.postgres:
-            from psycopg import Error
+            with self.lock:
+                self.pending[iso_now()[:10], event] += 1
+        else:
+            increment_event(event)
 
+    def flush_events(self) -> None:
+        if not self.ready or not self.db.postgres:
+            return
+        from psycopg import Error
+
+        with self.flush_lock:
+            with self.lock:
+                pending, self.pending = self.pending, Counter()
+            if not pending:
+                return
             try:
                 with self.db.tx() as tx:
-                    tx.run("INSERT INTO public_daily_events(day,event_name,count) VALUES (?,?,1)"
-                           " ON CONFLICT(day,event_name) DO UPDATE SET count=public_daily_events.count+1",
-                           (iso_now()[:10], event))
-                return
+                    for (day, name), count in sorted(pending.items()):
+                        tx.run("INSERT INTO public_daily_events(day,event_name,count) VALUES (?,?,?)"
+                               " ON CONFLICT(day,event_name) DO UPDATE SET count=public_daily_events.count+excluded.count",
+                               (day, name, count))
             except Error as exc:
-                logger.warning("Public counter unavailable; retaining locally (%s)", type(exc).__name__)
-        increment_event(event)
+                with self.lock:
+                    self.pending.update(pending)
+                logger.warning("Public counter flush delayed (%s)", type(exc).__name__)
 
     def event_totals(self) -> dict[str, int]:
         totals = get_event_counters()
         if self.ready and self.db.postgres:
             from psycopg import Error
 
-            try:
-                with self.db.read_tx() as tx:
-                    for row in tx.all("SELECT event_name,SUM(count) AS n FROM public_daily_events GROUP BY event_name"):
-                        name = row["event_name"]
-                        totals[name] = totals.get(name, 0) + int(row["n"])
-            except Error as exc:
-                logger.warning("Only local counters available (%s)", type(exc).__name__)
+            with self.flush_lock:
+                try:
+                    with self.db.read_tx() as tx:
+                        for row in tx.all("SELECT event_name,SUM(count) AS n FROM public_daily_events GROUP BY event_name"):
+                            name = row["event_name"]
+                            totals[name] = totals.get(name, 0) + int(row["n"])
+                except Error as exc:
+                    logger.warning("Only local counters available (%s)", type(exc).__name__)
+                with self.lock:
+                    for (_, name), count in self.pending.items():
+                        totals[name] = totals.get(name, 0) + count
         return totals
 
     def throttle(self, action: str, key: str, limit: int):
@@ -192,11 +213,16 @@ async def auth_login(request: Request):
     from .oidc import OidcError
 
     next_path = _next_path(request.query_params.get("next"))
-    host = (request.headers.get("x-forwarded-host") or request.headers.get("host", "")).split(",")[0].strip()
-    if host.lower() != urlsplit(config.public_origin).netloc.lower():
+    ip = client_ip(request)
+    expected = urlsplit(config.public_origin).netloc.lower()
+    host = request.headers.get("host", "").lower()
+    forwarded = request.headers.getlist("x-forwarded-host")
+    if len(forwarded) == 1 and forwarded[0].lower() in {expected, urlsplit(seo._public_base_url()).netloc.lower()}:
+        host = forwarded[0].lower()
+    if host != expected:
         return RedirectResponse(config.public_origin + "/auth/login?" + urlencode({"next": next_path}),
                                 status_code=302, headers=NO_STORE)
-    RUNTIME.throttle("login", request.client.host if request.client else "unknown", 15)
+    RUNTIME.throttle("login", ip, 15)
     state, nonce = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
     code_verifier = secrets.token_urlsafe(64)
     try:

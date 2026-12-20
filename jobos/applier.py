@@ -21,16 +21,20 @@ def append_to_job_tracker(company: str, title: str, location: str, url: str, sta
     next_num = next_row - 1
     today = datetime.now().strftime("%Y-%m-%d")
     ws.cell(row=next_row, column=1, value=next_num)
-    ws.cell(row=next_row, column=2, value=company)
-    ws.cell(row=next_row, column=3, value=title)
+    fields = [(2, company), (3, title), (5, location), (8, status)]
+    if ws.max_column >= 9:
+        fields.append((9, url))
+    for column, value in fields:
+        text = str(value or "")
+        if text.lstrip().startswith(("=", "+", "-", "@")):
+            text = "'" + text
+        cell = ws.cell(row=next_row, column=column, value=text)
+        cell.data_type = "s"
     ws.cell(row=next_row, column=4, value="")
-    ws.cell(row=next_row, column=5, value=location)
     ws.cell(row=next_row, column=6, value="JobOS Auto-Apply")
     ws.cell(row=next_row, column=7, value=today)
-    ws.cell(row=next_row, column=8, value=status)
-    if ws.max_column >= 9:
-        ws.cell(row=next_row, column=9, value=url)
     wb.save(TRACKER_XLSX)
+    wb.close()
 
 
 async def fill_ats_form(page, ats_type: str, url: str, profile: dict, live: bool) -> tuple[str, str]:

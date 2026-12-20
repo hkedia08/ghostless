@@ -52,10 +52,10 @@
         return;
       }
       status.textContent = typeof result.detail === 'string' ? result.detail : 'Check the values and try again.';
-      if (response.status === 409 && result.workspace) {
+      if (check && response.status === 422) {
         const link = document.createElement('a');
-        link.href = result.workspace;
-        link.textContent = ' Open Workspace';
+        link.href = '/companies';
+        link.textContent = ' Browse the company directory';
         status.append(link);
       }
       if (response.ok) form.reset();

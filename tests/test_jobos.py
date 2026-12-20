@@ -657,6 +657,8 @@ def test_public_demo_session_isolation_autofill_and_scan(tmp_path: Path, monkeyp
         assert visitor_b.get("/api/preferences").json()["include_keywords"] == []
 
         r_add = visitor_a.post("/api/companies", json={"name": "Acme Demo", "career_url": "http://127.0.0.1:1/nope"})
+        assert r_add.status_code == 422
+        r_add = visitor_a.post("/api/companies", json={"name": "Acme Demo", "career_url": "https://careers.example.test/"})
         assert r_add.status_code == 200 and r_add.json()["ok"] is True
         assert visitor_a.get("/api/stats").json()["total_companies"] == 11
         assert visitor_b.get("/api/stats").json()["total_companies"] == 10
@@ -764,6 +766,7 @@ def test_live_index_isolation_ghost_index_rss_events_and_ui(tmp_path: Path, monk
     from jobos.db import get_conn
 
     db_file = tmp_path / "live_public.db"
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://jobs.example.test")
     monkeypatch.setenv("JOBOS_LIVE_INDEX", "1")
     monkeypatch.setenv("JOBOS_DISABLE_SCHEDULER", "1")
     monkeypatch.setenv("JOBOS_DB_PATH", str(db_file))
@@ -935,10 +938,10 @@ def test_live_index_isolation_ghost_index_rss_events_and_ui(tmp_path: Path, monk
         assert "Stripe" in (items[0].findtext("title") or "")
 
         # Cookieless events: real browser UA counted, bot UA & /healthz ignored
-        r_bot = client.post("/api/events", json={"event": "apply"}, headers={"User-Agent": "curl/8.5"})
+        r_bot = client.post("/api/events", json={"event": "apply"}, headers={"User-Agent": "curl/8.5", "Origin": "https://jobs.example.test"})
         assert r_bot.status_code == 200 and r_bot.json()["counted"] is False
         r_human = client.post(
-            "/api/events", json={"event": "apply"}, headers={"User-Agent": "Mozilla/5.0 Safari/537.36"}
+            "/api/events", json={"event": "apply"}, headers={"User-Agent": "Mozilla/5.0 Safari/537.36", "Origin": "https://jobs.example.test"}
         )
         assert r_human.status_code == 200 and r_human.json()["counted"] is True
         events = client.get("/api/stats/live").json()["events"]

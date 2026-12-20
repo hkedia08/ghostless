@@ -133,7 +133,7 @@ def main():
         os.environ["JOBOS_DEMO"] = "1"
         os.environ["JOBOS_DISABLE_SCHEDULER"] = "1"
         print(f"[Ghostless Synthetic Demo] http://{args.host}:{args.port} (isolated temp DB, zero personal data)")
-        uvicorn.run("jobos.server:app", host=args.host, port=args.port, log_level="warning")
+        uvicorn.run("jobos.server:app", host=args.host, port=args.port, log_level="warning", proxy_headers=False)
         return
 
     if args.cmd == "live":
@@ -142,7 +142,7 @@ def main():
         os.environ["JOBOS_LIVE_INDEX"] = "1"
         os.environ.setdefault("JOBOS_DB_PATH", os.path.join(tempfile.gettempdir(), "ghostless_live.db"))
         print(f"[Ghostless Live Public Index] http://{args.host}:{args.port} (200+ verified ATS boards, zero PII)")
-        uvicorn.run("jobos.server:app", host=args.host, port=args.port, log_level="warning")
+        uvicorn.run("jobos.server:app", host=args.host, port=args.port, log_level="warning", proxy_headers=False)
         return
 
     if args.cmd == "accounts-report":
@@ -165,7 +165,7 @@ def main():
         import uvicorn
 
         print(f"[JobOS Web App] http://{args.host}:{args.port}")
-        uvicorn.run("jobos.server:app", host=args.host, port=args.port, log_level="warning")
+        uvicorn.run("jobos.server:app", host=args.host, port=args.port, log_level="warning", proxy_headers=False)
         return
 
     if args.cmd == "discover":

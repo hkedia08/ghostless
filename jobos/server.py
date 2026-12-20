@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import sqlite3
 import tempfile
@@ -27,9 +28,11 @@ from pydantic import BaseModel, Field
 
 from .applier import append_to_job_tracker, fill_ats_form, load_profile
 from .bootstrap import (
+    career_host,
     detect_ats_from_url,
     norm_name,
     probe_company,
+    public_address,
     run_ats_discovery,
     sync_master_and_existing_feeds,
 )
@@ -46,6 +49,7 @@ from .db import (
     visible_jobs_sql,
 )
 from .ghost_xray import _safe_http_url, parse_iso_datetime
+from .http_policy import client_ip, require_origin, script_nonce, trusted_scripts
 from .live_index import (
     LIVE_INDEX_STATE,
     live_index_background_loop,
@@ -174,6 +178,7 @@ async def _flush_loop():
     while True:
         await asyncio.sleep(20)
         await asyncio.to_thread(flush_events)
+        await asyncio.to_thread(saas.RUNTIME.flush_events)
 
 
 @asynccontextmanager
@@ -219,6 +224,7 @@ async def _lifespan(_app: FastAPI):
             except asyncio.CancelledError:
                 pass
         await asyncio.to_thread(flush_events)
+        await asyncio.to_thread(saas.RUNTIME.flush_events)
         if saas.RUNTIME.db:
             await asyncio.to_thread(saas.RUNTIME.db.close)
 
@@ -242,9 +248,12 @@ async def _security_headers(request: Request, call_next):
         tok = set_session_db_path(db_file)
         if is_new:
             new_sid = sid
+    nonce = secrets.token_urlsafe(24)
+    nonce_token = script_nonce.set(nonce)
     try:
         response = await call_next(request)
     finally:
+        script_nonce.reset(nonce_token)
         if tok is not None:
             reset_session_db_path(tok)
     if new_sid is not None:
@@ -259,10 +268,16 @@ async def _security_headers(request: Request, call_next):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "no-referrer")
     response.headers["X-Frame-Options"] = "DENY"
-    response.headers["Content-Security-Policy"] = (
-        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
-        "img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
-    )
+    content_type = response.headers.get("content-type", "").split(";")[0]
+    if content_type == "image/svg+xml":
+        response.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+    elif response.status_code != 304:
+        response.headers["Content-Security-Policy"] = (
+            f"default-src 'self'; script-src 'self' 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+        )
+        if content_type == "text/html" and "no-store" not in response.headers.get("cache-control", ""):
+            response.headers["Cache-Control"] = "private, no-cache"
     forwarded = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
     secure_origin = any(os.getenv(name, "").strip().lower().startswith("https://")
                         for name in ("SAAS_PUBLIC_ORIGIN", "PUBLIC_BASE_URL"))
@@ -280,7 +295,7 @@ class ApplyRequest(BaseModel):
 
 
 class EventPing(BaseModel):
-    event: str
+    event: str = Field(max_length=40)
 
 
 class PreferencesUpdate(BaseModel):
@@ -372,6 +387,9 @@ def _build_jobs_where(
         where.append("j.company_name = ?")
         params.append(company)
     for term in q.lower().split():
+        if term in {"intern", "interns", "internship"}:
+            where.append("intern_title(j.title)")
+            continue
         alternatives = ("bangalore", "bengaluru") if term in ("bangalore", "bengaluru") else (term,)
         clauses = []
         for word in alternatives:
@@ -386,9 +404,7 @@ def _build_jobs_where(
 
     loc_norm = (loc or "").strip().lower()
     if loc_norm == "india":
-        where.append(
-            "(j.region = 'India' OR LOWER(j.location) LIKE '%india%' OR LOWER(j.location) LIKE '%bengaluru%' OR LOWER(j.location) LIKE '%bangalore%' OR LOWER(j.location) LIKE '%hyderabad%' OR LOWER(j.location) LIKE '%pune%' OR LOWER(j.location) LIKE '%gurgaon%' OR LOWER(j.location) LIKE '%gurugram%' OR LOWER(j.location) LIKE '%mumbai%' OR LOWER(j.location) LIKE '%noida%' OR LOWER(j.location) LIKE '%chennai%')"
-        )
+        where.append("(j.region = 'India' OR indian_location(j.location))")
     elif loc_norm == "us":
         where.append(
             "(j.region = 'US' OR LOWER(j.location) LIKE '%united states%' OR LOWER(j.location) LIKE '%usa%' OR LOWER(j.location) LIKE '%san francisco%' OR LOWER(j.location) LIKE '%new york%' OR LOWER(j.location) LIKE '%seattle%' OR LOWER(j.location) LIKE '%austin%' OR LOWER(j.location) LIKE '%boston%' OR LOWER(j.location) LIKE '%california%' OR LOWER(j.location) LIKE '%texas%')"
@@ -523,7 +539,7 @@ def serve_sitemap(request: Request):
 def serve_ui(request: Request):
     if not UI_PATH.exists():
         raise HTTPException(status_code=404, detail="UI not found")
-    return (UI_PATH.read_text(encoding="utf-8")
+    return (trusted_scripts(UI_PATH.read_text(encoding="utf-8"))
             .replace("<!-- THEME_HEAD -->", seo.theme_head(), 1)
             .replace("<!-- ACTIONS -->", seo.actions(), 1)
             .replace("<!-- SEARCH_ALERT -->", seo.alert_form("query", "", "Email me new ≤72h matches for this search"), 1)
@@ -537,7 +553,7 @@ def serve_ui(request: Request):
 def serve_public_page(request: Request):
     path = request.scope["route"].path
     title = {"/pricing": "Pricing", "/privacy": "Privacy policy", "/terms": "Terms of use"}[path]
-    content = UI_PATH.with_name(path[1:] + ".html").read_text(encoding="utf-8")
+    content = trusted_scripts(UI_PATH.with_name(path[1:] + ".html").read_text(encoding="utf-8"))
     description = {
         "/pricing": "Compare Ghostless Free and Pro plans for saved Scouts, tracked roles, your in-app inbox, email digests and data export.",
         "/privacy": "See where Ghostless stores data, how to withdraw consent, export or delete your Workspace and contact the Grievance Officer.",
@@ -640,6 +656,8 @@ def api_stats_live():
 @app.post("/api/events")
 def api_track_event(body: EventPing, request: Request):
     """Lightweight cookieless aggregate counter — ignores bots and stores zero PII."""
+    require_origin(request, saas.RUNTIME.config.public_origin if saas.RUNTIME.ready else "")
+    saas.RUNTIME.throttle("events", client_ip(request), 120)
     col = _ALLOWED_EVENT_MAP.get(body.event.strip().lower())
     if not col:
         raise HTTPException(status_code=400, detail="Unsupported event type")
@@ -714,7 +732,6 @@ def api_rss_feed(
     conn = get_conn()
     try:
         if segment:
-            conn.create_function("student_role", 1, lambda title: bool(seo.STUDENT_ROLE.search(title or "")), deterministic=True)
             where_sql += " AND student_role(j.title)"
         rows = conn.execute(
             f"""
@@ -725,7 +742,7 @@ def api_rss_feed(
             FROM jobs j
             JOIN companies c ON c.name = j.company_name
             WHERE {where_sql}
-            ORDER BY j.days_open ASC NULLS LAST, j.fit_score DESC
+            ORDER BY j.days_open ASC NULLS LAST, tech_priority(j.title) DESC, j.fit_score DESC, j.job_hash
             LIMIT ?
             """,
             params + [limit],
@@ -824,7 +841,7 @@ def api_export_csv(
     one_per_company: bool = False,
     sort: str = "score",
 ):
-    saas.RUNTIME.throttle("csv", request.client.host if request.client else "unknown", 10)
+    saas.RUNTIME.throttle("csv", client_ip(request), 10)
     if _is_live_index():
         limit = min(limit, 1000)
     where_sql, params = _build_jobs_where(
@@ -980,12 +997,12 @@ def _query_job_rows(
     """Keep opening pages and filtered exports on identical ordering and grouping."""
     if one_per_company:
         rank_order = (
-            "j.days_open ASC NULLS LAST, j.repost_count ASC, j.fit_score DESC, j.job_hash"
+            "j.days_open ASC NULLS LAST, tech_priority(j.title) DESC, j.repost_count ASC, j.fit_score DESC, j.job_hash"
             if sort in ("freshest", "newest")
             else "j.fit_score DESC, j.days_open ASC NULLS LAST, j.job_hash"
         )
         outer_order = (
-            "days_open ASC NULLS LAST, fit_score DESC, company_name ASC"
+            "days_open ASC NULLS LAST, tech_priority(title) DESC, fit_score DESC, company_name ASC"
             if sort in ("freshest", "newest")
             else "fit_score DESC, days_open ASC, company_name ASC"
         )
@@ -1008,8 +1025,8 @@ def _query_job_rows(
         ).fetchall()
     else:
         order_sql = {
-            "freshest": "j.days_open ASC NULLS LAST, j.repost_count ASC, j.fit_score DESC, j.company_name ASC",
-            "newest": "j.days_open ASC NULLS LAST, j.first_seen_at DESC, j.fit_score DESC",
+            "freshest": "j.days_open ASC NULLS LAST, tech_priority(j.title) DESC, j.repost_count ASC, j.fit_score DESC, j.company_name ASC, j.job_hash",
+            "newest": "j.days_open ASC NULLS LAST, tech_priority(j.title) DESC, j.first_seen_at DESC, j.fit_score DESC, j.job_hash",
             "score": "j.is_new_this_run DESC, j.fit_score DESC, j.days_open ASC, j.company_name ASC",
             "company": "j.company_name ASC, j.days_open ASC, j.fit_score DESC",
         }.get(sort, "j.fit_score DESC, j.days_open ASC")
@@ -1060,7 +1077,7 @@ def api_scout_plan(body: ScoutPlanRequest, request: Request):
     try:
         if not scout_ai.config()["enabled"]:
             raise scout_ai.PlannerError(404, "Server AI planning is not configured.")
-        scout_ai.check_rate(request.client.host if request.client else "unknown")
+        scout_ai.check_rate(client_ip(request))
         proposal = scout_ai.plan(body.goal)
     except scout_ai.PlannerError as exc:
         return Response(
@@ -1354,8 +1371,13 @@ async def api_add_company(req: AddCompanyRequest):
             "message": "Public Live Index refreshes 200+ verified ATS boards automatically every 6h. Run Ghostless locally to add private boards.",
         }
     url = _safe_http_url(req.career_url)
-    if req.career_url and not url:
-        raise HTTPException(422, "A valid HTTP or HTTPS career URL is required.")
+    if req.career_url and not career_host(url):
+        raise HTTPException(422, "A public HTTPS career URL is required.")
+    if url and not _is_demo():
+        try:
+            await public_address(career_host(url))
+        except (scout_ai.PlannerError, ValueError) as exc:
+            raise HTTPException(422, "The career host must resolve to a public address.") from exc
     ats_type, cfg = detect_ats_from_url(url)
     cfgs = [cfg] if cfg else []
 
@@ -1363,7 +1385,7 @@ async def api_add_company(req: AddCompanyRequest):
     if ats_type == "portal_only" and not _is_demo():
         sem = asyncio.Semaphore(5)
         async with httpx.AsyncClient(
-            headers={"User-Agent": "Mozilla/5.0 Chrome/131.0"}, follow_redirects=True
+            headers={"User-Agent": "Mozilla/5.0 Chrome/131.0"}, follow_redirects=False, trust_env=False
         ) as client:
             res = await probe_company(client, sem, {"name": name, "career_url": url})
             if res:
@@ -1399,7 +1421,7 @@ async def api_add_company(req: AddCompanyRequest):
     if ats_type != "portal_only" and cfgs and not _is_demo():
         comp_row = dict(cur.execute("SELECT * FROM companies WHERE name = ?", (name,)).fetchone())
         async with httpx.AsyncClient(
-            headers={"User-Agent": "Mozilla/5.0 Chrome/131.0"}, follow_redirects=True
+            headers={"User-Agent": "Mozilla/5.0 Chrome/131.0"}, follow_redirects=False, trust_env=False
         ) as client:
             _, _, raw_jobs, ok = await fetch_feed(client, {}, asyncio.Semaphore(4), comp_row, cfgs[0])
         if ok:

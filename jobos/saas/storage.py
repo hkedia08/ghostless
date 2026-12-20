@@ -209,6 +209,13 @@ MIGRATIONS: list[list[str]] = [
         "CREATE INDEX alert_window_idx ON alert_deliveries(email_hash, kind, sent_at)",
         "CREATE INDEX alerts_pending_idx ON email_alerts(created_at) WHERE verified_at IS NULL",
     ],
+    [
+        "ALTER TABLE email_alerts ADD COLUMN recipient_hash TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE alert_deliveries ADD COLUMN recipient_hash TEXT NOT NULL DEFAULT ''",
+        "CREATE INDEX alerts_recipient_idx ON email_alerts(recipient_hash)",
+        "CREATE INDEX deliveries_recipient_idx ON alert_deliveries(recipient_hash,kind,sent_at)",
+        "CREATE INDEX deliveries_global_idx ON alert_deliveries(kind,sent_at)",
+    ],
 ]
 
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -355,5 +362,19 @@ class Database:
                         # SQLite ascending indexes already store NULL first.
                         statement = statement.replace(" ASC NULLS FIRST", " ASC")
                     tx.run(statement)
+                if version == 5:
+                    from .email import canonical_email_hash
+
+                    for row in tx.all("SELECT DISTINCT email,email_hash FROM email_alerts"):
+                        params = (canonical_email_hash(row["email"]), row["email_hash"])
+                        tx.run("UPDATE email_alerts SET recipient_hash=? WHERE email_hash=?", params)
+                        tx.run("UPDATE alert_deliveries SET recipient_hash=? WHERE email_hash=?", params)
+                    tx.run("INSERT INTO discovered_boards(ats,slug,check_count,last_seen_at)"
+                           " SELECT ats,LOWER(slug),SUM(check_count),MAX(last_seen_at) FROM discovered_boards"
+                           " WHERE slug<>LOWER(slug) GROUP BY ats,LOWER(slug)"
+                           " ON CONFLICT(ats,slug) DO UPDATE SET check_count=discovered_boards.check_count+excluded.check_count,"
+                           " last_seen_at=CASE WHEN discovered_boards.last_seen_at>excluded.last_seen_at"
+                           " THEN discovered_boards.last_seen_at ELSE excluded.last_seen_at END")
+                    tx.run("DELETE FROM discovered_boards WHERE slug<>LOWER(slug)")
                 tx.run("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)", (version, iso_now()))
         return SCHEMA_VERSION

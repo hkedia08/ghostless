@@ -79,10 +79,14 @@ def visible_jobs_sql(alias: str = "") -> str:
 
 
 def get_conn() -> sqlite3.Connection:
-    from .scanner import EUROPE_LOC_RE
+    from .scanner import EUROPE_LOC_RE, INDIA_LOC_RE, INTERN_TITLE_RE, STUDENT_ROLE, tech_priority
 
     conn = sqlite3.connect(str(active_db_path()), timeout=10.0)
     conn.create_function("european_location", 1, lambda value: bool(EUROPE_LOC_RE.search(value or "")), deterministic=True)
+    conn.create_function("indian_location", 1, lambda value: bool(INDIA_LOC_RE.search(value or "")), deterministic=True)
+    conn.create_function("intern_title", 1, lambda value: bool(INTERN_TITLE_RE.search(value or "")), deterministic=True)
+    conn.create_function("student_role", 1, lambda value: bool(STUDENT_ROLE.search(value or "")), deterministic=True)
+    conn.create_function("tech_priority", 1, tech_priority, deterministic=True)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA synchronous=NORMAL;")
     conn.execute("PRAGMA busy_timeout=10000;")

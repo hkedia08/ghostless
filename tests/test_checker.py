@@ -23,7 +23,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("SAAS_ENABLED", "0")
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://jobs.example.test")
     checker._cache.clear()
-    with TestClient(app) as tc:
+    with TestClient(app, headers={"Origin": "https://jobs.example.test"}) as tc:
         yield tc
     checker._cache.clear()
 
@@ -38,6 +38,36 @@ def client(tmp_path, monkeypatch):
 ])
 def test_supported_links(url, expected):
     assert checker.parse_job_url(url) == expected
+
+
+def test_live_examples_and_check_link_handoff(client, monkeypatch):
+    from html import unescape
+
+    from test_seo import PageMetadata
+
+    board = next(b for b in load_public_catalog() if b["name"] == "Stripe")
+    now = datetime.now(UTC)
+    roles = []
+    for i, days in enumerate([1] * 55 + [32, 103]):
+        stamp = (now - timedelta(days=days)).isoformat()
+        roles.append({"title": f"Software Engineer {i}", "location": "Noida",
+                      "first_published_at": stamp, "updated_at": now.isoformat() if days == 32 else stamp,
+                      "url": f"https://boards.greenhouse.io/stripe/jobs/{i}"})
+    _persist_batch_results([(board, roles, True)])
+    seo.rebuild_seo_snapshot()
+    page = client.get("/check")
+    links = {attrs["data-example"]: attrs["href"] for tag, attrs in PageMetadata(page.text).tags if "data-example" in attrs}
+    assert len(links) == 3 and "your-board" not in page.text
+    assert links["Refreshed ≤45d"] == "/check/greenhouse/stripe/55"
+    assert links["Long-open >90d"] == "/check/greenhouse/stripe/56"
+    assert int(links["Fresh ≤3d"].split("/")[-1]) < 55
+    monkeypatch.setattr(checker, "_fetch", lambda url: {"title": "Software Engineer", "first_published": stamp})
+    res = client.get("/check", params={"url": roles[-1]["url"] + "?ref=private"}, follow_redirects=False)
+    assert res.status_code == 302 and res.headers["location"] == links["Long-open >90d"]
+    assert "Open 103 days" in client.get(res.headers["location"]).text
+    for link in ("https://www.linkedin.com/jobs/view/1", "https://careers.example.test/"):
+        prompt = unescape(client.get("/check", params={"url": link}).text)
+        assert "click Apply" in prompt and 'href="/companies"' in prompt and link not in prompt
 
 
 def test_greenhouse_custom_domain_requires_a_matching_indexed_board(client):
@@ -81,7 +111,7 @@ def test_ats_lookup_receipt_metadata_and_cache(client, monkeypatch):
 
     original = httpx.Client
     monkeypatch.setattr(checker.httpx, "Client", lambda **kw: original(transport=httpx.MockTransport(handler), **kw))
-    assert client.get("/check").text.count("data-example=") == 3
+    assert "Live examples will appear" in client.get("/check").text
     for url, tier in (("https://stripe.com/jobs/list?gh_jid=123&private=marker", "GHOST"),
                       (f"https://jobs.ashbyhq.com/demo/{ID}", "AGING"), (f"https://jobs.ashbyhq.com/demo/{OTHER}", "AGING"),
                       (f"https://jobs.lever.co/demo/{ID}", "FRESH"), ("https://jobs.smartrecruiters.com/Acme/555", "AGING")):
@@ -90,7 +120,7 @@ def test_ats_lookup_receipt_metadata_and_cache(client, monkeypatch):
         path = res.json()["path"]
         assert path.startswith("/check/") and "private" not in path
         html = client.get(path)
-        assert html.status_code == 200 and "max-age=1800" in html.headers["cache-control"]
+        assert html.status_code == 200 and html.headers["cache-control"] == "private, no-cache"
         assert f'property="og:image" content="https://jobs.example.test{path}/card.png"' in html.text
         assert "Share on X" in html.text and "Alert me free" in html.text and "<script>demo" not in html.text
         if tier == "GHOST":

@@ -1,12 +1,48 @@
 import asyncio
+import ipaddress
 import json
+import logging
 import re
 import glob
 import time
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 import httpx
 import openpyxl
 from .db import init_db, get_conn, utc_now, ROOT_DIR, MASTER_XLSX, LINKEDIN_XLSX
+from . import scout_ai
+
+logger = logging.getLogger(__name__)
+
+
+def career_host(url: str) -> str:
+    """Only unambiguous DNS names on the standard HTTPS port are career destinations."""
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        if (parts.scheme != "https" or parts.netloc.lower() not in {host, host + ":443"}
+                or not re.fullmatch(r"(?:[a-zA-Z0-9][a-zA-Z0-9-]{0,62}\.)+[a-zA-Z]{2,63}", host)
+                or host.endswith(".localhost") or re.search(r"[\s\\\x00-\x1f\x7f]", url)):
+            return ""
+        return host
+    except ValueError:
+        return ""
+
+
+async def public_address(host: str) -> str:
+    pinned = await asyncio.to_thread(scout_ai.resolve_pinned, host, 443)
+    address = ipaddress.ip_address(pinned[0][1][0])
+    if not address.is_global or address.is_multicast:
+        raise ValueError("Non-public career destination")
+    return str(address)
+
+
+async def pinned_request(client: httpx.AsyncClient, method: str, url: str, **kwargs) -> httpx.Response:
+    host = career_host(url)
+    if not host or client.trust_env:
+        raise ValueError("Career feeds require public HTTPS and a direct client")
+    target = httpx.URL(url).copy_with(host=await public_address(host))
+    return await client.request(method, target, headers={"Host": host, "Connection": "close"},
+                                extensions={"sni_hostname": host}, follow_redirects=False, **kwargs)
 
 
 def norm_name(s: str) -> str:
@@ -17,57 +53,27 @@ def norm_name(s: str) -> str:
 
 def detect_ats_from_url(url: str) -> tuple[str, dict | None]:
     u = str(url or "").strip()
-    low = u.lower()
-    if not u:
+    host = career_host(u)
+    if not host:
         return "portal_only", None
-    if "boards-api.greenhouse.io" in low or "boards.greenhouse.io/" in low or "job-boards.greenhouse.io/" in low:
-        m = re.search(
-            r"(?:boards-api\.greenhouse\.io/v1/boards|job-boards\.greenhouse\.io|boards\.greenhouse\.io)/([a-zA-Z0-9_-]+)",
-            u,
-        )
-        if m:
-            slug = m.group(1)
-            return "greenhouse", {
-                "type": "greenhouse",
-                "slug": slug,
-                "url": f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=false",
-            }
-    if "ashbyhq.com/" in low:
-        m = re.search(r"ashbyhq\.com/(?:posting-api/job-board/)?([a-zA-Z0-9._-]+)", u)
-        if m:
-            slug = m.group(1)
-            return "ashby", {
-                "type": "ashby",
-                "slug": slug,
-                "url": f"https://api.ashbyhq.com/posting-api/job-board/{slug}",
-            }
-    if "lever.co/" in low:
-        m = re.search(r"lever\.co/(?:v0/postings/)?([a-zA-Z0-9._-]+)", u)
-        if m:
-            slug = m.group(1)
-            return "lever", {"type": "lever", "slug": slug, "url": f"https://api.lever.co/v0/postings/{slug}?mode=json"}
-    if "smartrecruiters.com/" in low:
-        m = re.search(r"smartrecruiters\.com/(?:v1/companies/)?([a-zA-Z0-9._-]+)", u)
-        if m:
-            slug = m.group(1)
-            return "smartrecruiters", {
-                "type": "smartrecruiters",
-                "slug": slug,
-                "url": f"https://api.smartrecruiters.com/v1/companies/{slug}/postings",
-            }
-    if "apply.workable.com/" in low:
-        m = re.search(r"apply\.workable\.com/(?:api/v3/accounts/)?([a-zA-Z0-9._-]+)", u)
-        if m:
-            slug = m.group(1)
-            return "workable", {
-                "type": "workable",
-                "slug": slug,
-                "url": f"https://apply.workable.com/api/v3/accounts/{slug}/jobs",
-            }
-    if "myworkdayjobs.com" in low and "/wday/cxs/" in low:
-        return "workday", {"type": "workday", "url": u}
-    if "myworkdayjobs.com/" in low:
-        m = re.search(r"https?://([a-zA-Z0-9-]+)\.(wd\d+)\.myworkdayjobs\.com/(?:[a-z]{2}-[A-Z]{2}/)?([^/?#]+)", u)
+    path = urlsplit(u).path
+    for kind, hosts, prefix, template in (
+        ("greenhouse", {"boards.greenhouse.io", "job-boards.greenhouse.io", "boards-api.greenhouse.io"},
+         "/v1/boards/", "https://boards-api.greenhouse.io/v1/boards/{}/jobs?content=false"),
+        ("ashby", {"jobs.ashbyhq.com", "api.ashbyhq.com"}, "/posting-api/job-board/", "https://api.ashbyhq.com/posting-api/job-board/{}"),
+        ("lever", {"jobs.lever.co", "api.lever.co"}, "/v0/postings/", "https://api.lever.co/v0/postings/{}?mode=json"),
+        ("smartrecruiters", {"jobs.smartrecruiters.com", "careers.smartrecruiters.com", "api.smartrecruiters.com"},
+         "/v1/companies/", "https://api.smartrecruiters.com/v1/companies/{}/postings"),
+        ("workable", {"apply.workable.com"}, "/api/v3/accounts/", "https://apply.workable.com/api/v3/accounts/{}/jobs"),
+    ):
+        if host in hosts:
+            slug = path.removeprefix(prefix).removeprefix("/").split("/")[0]
+            if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", slug):
+                return kind, {"type": kind, "slug": slug, "url": template.format(slug)}
+    if host.endswith(".myworkdayjobs.com"):
+        if path.startswith("/wday/cxs/"):
+            return "workday", {"type": "workday", "url": u}
+        m = re.match(r"([a-zA-Z0-9-]+)\.(wd\d+)\.myworkdayjobs\.com/(?:[a-z]{2}-[A-Z]{2}/)?([A-Za-z0-9_-]+)", host + path)
         if m:
             tenant, wd, site = m.group(1), m.group(2), m.group(3)
             cxs = f"https://{tenant}.{wd}.myworkdayjobs.com/wday/cxs/{tenant}/{site}/jobs"
@@ -77,13 +83,13 @@ def detect_ats_from_url(url: str) -> tuple[str, dict | None]:
                 "body": {"appliedFacets": {}, "limit": 20, "offset": 0, "searchText": ""},
                 "url": cxs,
             }
-    if "oraclecloud.com/hcmRestApi" in low:
+    if host.endswith(".oraclecloud.com") and path.startswith("/hcmRestApi/"):
         return "oracle_hcm", {"type": "oracle_hcm", "url": u}
-    if "higher.gs.com/api/v1/graphql" in low:
+    if host == "higher.gs.com" and path == "/api/v1/graphql":
         return "goldman", {"type": "goldman", "url": u}
-    if "atlassian.com/endpoint/careers/listings" in low:
+    if host in {"atlassian.com", "www.atlassian.com"} and path == "/endpoint/careers/listings":
         return "atlassian", {"type": "atlassian", "url": u}
-    if "google.com/about/careers/applications/jobs/feed.xml" in low:
+    if host in {"google.com", "www.google.com"} and path == "/about/careers/applications/jobs/feed.xml":
         return "google_xml", {"type": "google_xml", "url": u}
     return "portal_only", None
 
@@ -372,6 +378,8 @@ async def probe_company(
 ) -> tuple[str, str, list[dict]] | None:
     name = row["name"]
     url = row["career_url"] or ""
+    if url and not career_host(url):
+        return None
     slugs = generate_slugs(name, url)
 
     async with sem:
@@ -379,7 +387,7 @@ async def probe_company(
         for slug in slugs:
             # Greenhouse
             try:
-                r = await client.get(
+                r = await pinned_request(client, "GET",
                     f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=false", timeout=5.0
                 )
                 if r.status_code == 200 and '"jobs"' in r.text[:200]:
@@ -395,11 +403,11 @@ async def probe_company(
                             }
                         ],
                     )
-            except Exception:
-                pass
+            except (httpx.HTTPError, scout_ai.PlannerError, ValueError) as exc:
+                logger.debug("Greenhouse probe failed (%s)", type(exc).__name__)
             # Ashby
             try:
-                r = await client.get(f"https://api.ashbyhq.com/posting-api/job-board/{slug}", timeout=5.0)
+                r = await pinned_request(client, "GET", f"https://api.ashbyhq.com/posting-api/job-board/{slug}", timeout=5.0)
                 if r.status_code == 200 and '"jobs"' in r.text[:200]:
                     return (
                         name,
@@ -413,11 +421,11 @@ async def probe_company(
                             }
                         ],
                     )
-            except Exception:
-                pass
+            except (httpx.HTTPError, scout_ai.PlannerError, ValueError) as exc:
+                logger.debug("Ashby probe failed (%s)", type(exc).__name__)
             # Lever
             try:
-                r = await client.get(f"https://api.lever.co/v0/postings/{slug}?mode=json", timeout=5.0)
+                r = await pinned_request(client, "GET", f"https://api.lever.co/v0/postings/{slug}?mode=json", timeout=5.0)
                 if r.status_code == 200 and r.text.strip().startswith("[") and len(r.text) > 5:
                     return (
                         name,
@@ -431,16 +439,16 @@ async def probe_company(
                             }
                         ],
                     )
-            except Exception:
-                pass
+            except (httpx.HTTPError, scout_ai.PlannerError, ValueError) as exc:
+                logger.debug("Lever probe failed (%s)", type(exc).__name__)
             # SmartRecruiters
             try:
-                r = await client.get(
+                r = await pinned_request(client, "GET",
                     f"https://api.smartrecruiters.com/v1/companies/{slug}/postings?limit=1", timeout=5.0
                 )
                 if r.status_code == 200 and '"totalFound"' in r.text[:200]:
                     d = r.json()
-                    if d.get("totalFound", 0) > 0:
+                    if isinstance(d, dict) and isinstance(d.get("totalFound"), int) and d["totalFound"] > 0:
                         return (
                             name,
                             "smartrecruiters",
@@ -453,16 +461,15 @@ async def probe_company(
                                 }
                             ],
                         )
-            except Exception:
-                pass
+            except (httpx.HTTPError, scout_ai.PlannerError, ValueError) as exc:
+                logger.debug("SmartRecruiters probe failed (%s)", type(exc).__name__)
 
         # 2. If direct career page URL exists, fetch HTML & detect embedded ATS links
         if url and "google.com/search" not in url and "linkedin.com" not in url:
             try:
-                r = await client.get(url, timeout=6.0, follow_redirects=True)
+                r = await pinned_request(client, "GET", url, timeout=6.0)
                 if r.status_code == 200:
-                    final_url = str(r.url)
-                    ats_t, cfg = detect_ats_from_url(final_url)
+                    ats_t, cfg = detect_ats_from_url(url)
                     if ats_t != "portal_only" and cfg:
                         cfg["region"] = "Global"
                         return (name, ats_t, [cfg])
@@ -503,8 +510,8 @@ async def probe_company(
                                     atype,
                                     [{"type": atype, "slug": slug, "region": "Global", "url": fmt.format(slug)}],
                                 )
-            except Exception:
-                pass
+            except (httpx.HTTPError, scout_ai.PlannerError, ValueError) as exc:
+                logger.warning("Career page probe failed (%s)", type(exc).__name__)
     return None
 
 
@@ -527,7 +534,7 @@ async def run_ats_discovery(tiers: list[str] | None = None, concurrency: int = 4
     by_type: dict[str, int] = {}
 
     async with httpx.AsyncClient(
-        headers=headers, http2=False, limits=httpx.Limits(max_connections=80, max_keepalive_connections=40)
+        headers=headers, http2=False, trust_env=False, follow_redirects=False, limits=httpx.Limits(max_connections=80, max_keepalive_connections=0)
     ) as client:
         tasks = [probe_company(client, sem, r) for r in rows]
         results = await asyncio.gather(*tasks)

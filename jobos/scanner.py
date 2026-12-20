@@ -5,8 +5,8 @@ import re
 import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, UTC
-from urllib.parse import urlparse
 import httpx
+from .bootstrap import career_host, pinned_request
 from .db import get_conn, utc_now
 from .ghost_xray import _safe_http_url, compute_ghost_xray
 
@@ -42,9 +42,27 @@ STRONG_SKILL_RE = re.compile(
 )
 
 INDIA_LOC_RE = re.compile(
-    r"\b(india|bengaluru|bangalore|hyderabad|pune|gurugram|gurgaon|noida|mumbai|chennai|delhi|kolkata|ahmedabad|karnataka|telangana|maharashtra)\b",
+    r"\b(india|bengaluru|bangalore|hyderabad|pune|gurugram|gurgaon|noida|mumbai|chennai|delhi|kolkata|ahmedabad|karnataka|telangana|maharashtra)\b"
+    r"|(?:^|[,(/| -])(?-i:IN)(?=$|[,)/| -])",
     re.I,
 )
+
+INTERN_TITLE_RE = re.compile(r"\bintern(ship|s)?\b", re.I)
+STUDENT_ROLE = re.compile(r"\b(intern(?:ship|s)?|co-op|new grad|university grad|campus)\b", re.I)
+SOFTWARE_ROLE = re.compile(
+    r"\b(software|swe|sde|computer science|cs|developer|programmer|ai|ml|machine learning|llm|data|"
+    r"platform|infra(?:structure)?|cloud|backend|back-end|frontend|front-end|full[ -]?stack|distributed systems|"
+    r"devops|sre|database|cybersecurity|site reliability|android|ios)\b", re.I,
+)
+
+
+def tech_priority(title: str) -> int:
+    if SOFTWARE_ROLE.search(title or ""):
+        return 2
+    if re.search(r"\b(manufacturing|mechanical|electrical|industrial|heat pump|ebike|civil|hardware)\b", title or "", re.I):
+        return 0
+    return int(bool(re.search(r"\b(systems?|engineering|engineer|security|technical)\b", title or "", re.I)))
+
 
 REMOTE_LOC_RE = re.compile(
     r"\b(remote|anywhere|worldwide|global|distributed|work from home|wfh)\b",
@@ -108,7 +126,7 @@ def score_public_job(
     """Broad, high-signal scoring for public Live Index mode (includes India, US, Europe, Remote)."""
     if not title or len(title.strip()) < 3:
         return (-1, "", "", "", "")
-    if not PUBLIC_TECH_TITLE_RE.search(title):
+    if not PUBLIC_TECH_TITLE_RE.search(title) and not STUDENT_ROLE.search(title):
         return (-1, "", "", "", "")
 
     score = 34
@@ -377,6 +395,11 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str, status_code: i
                 for j in data:
                     cats = j.get("categories") or {}
                     loc = cats.get("location", "")
+                    locations = cats.get("allLocations")
+                    if isinstance(locations, list):
+                        loc = " / ".join(dict.fromkeys(v for v in [loc, *locations] if isinstance(v, str) and v))
+                    if str(j.get("country") or "").upper() == "IN" and not INDIA_LOC_RE.search(loc or ""):
+                        loc = f"{loc}, India" if loc else "India"
                     if j.get("workplaceType") == "remote":
                         loc = f"{loc} (Remote)".strip()
                     ts = j.get("createdAt")
@@ -545,9 +568,11 @@ async def fetch_feed(
     url = cfg.get("url", "")
     ats_type = cfg.get("type", company.get("ats_type", "workday"))
     method = str(cfg.get("method", "POST" if ats_type in ("workday", "goldman", "workable") else "GET")).upper()
-    host = urlparse(url).netloc.lower()
+    host = career_host(url)
+    if not host:
+        return (company["name"], cfg, [], False)
     # Strict per-host concurrency for Workday to prevent 429s
-    if "myworkdayjobs.com" in host:
+    if host.endswith(".myworkdayjobs.com"):
         hsem = host_sems.setdefault("workday_global", asyncio.Semaphore(4))
     else:
         hsem = host_sems.setdefault(host, asyncio.Semaphore(12))
@@ -568,7 +593,7 @@ async def fetch_feed(
                     page_ok = False
                     for attempt in range(2):
                         try:
-                            r = await client.post(url, json=base_body, timeout=14.0)
+                            r = await pinned_request(client, "POST", url, json=base_body, timeout=14.0)
                             if r.status_code == 429 and attempt == 0:
                                 await asyncio.sleep(1.5)
                                 continue
@@ -593,9 +618,9 @@ async def fetch_feed(
                         body = cfg.get("body")
                         if body is None and ats_type == "workable":
                             body = {"query": "", "location": [], "department": [], "worktype": [], "remote": []}
-                        r = await client.post(url, json=body, timeout=14.0)
+                        r = await pinned_request(client, "POST", url, json=body, timeout=14.0)
                     else:
-                        r = await client.get(url, timeout=14.0)
+                        r = await pinned_request(client, "GET", url, timeout=14.0)
                     if r.status_code == 429 and attempt == 0:
                         await asyncio.sleep(1.5)
                         continue
@@ -643,8 +668,8 @@ async def run_full_scan(days_filter: int = 30, max_concurrency: int = 50) -> dic
     async with httpx.AsyncClient(
         headers=headers,
         http2=False,
-        follow_redirects=True,
-        limits=httpx.Limits(max_connections=100, max_keepalive_connections=50),
+        follow_redirects=False, trust_env=False,
+        limits=httpx.Limits(max_connections=100, max_keepalive_connections=0),
     ) as client:
         coros = [fetch_feed(client, host_sems, global_sem, c, cfg) for c, cfg in tasks_spec]
         results = await asyncio.gather(*coros)
