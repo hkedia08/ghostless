@@ -1,12 +1,13 @@
 # Ghostless v3 — Job search without a login, with an optional synced Workspace
 
-[![Live App](https://img.shields.io/badge/live%20index-200%2B%20ATS%20boards-0a84ff.svg)](https://getghostless.vercel.app)
+[![Live App](https://img.shields.io/badge/live%20index-314%20ATS%20boards-0a84ff.svg)](https://getghostless.vercel.app)
 [![Live Freshness Report](https://getghostless.vercel.app/report/badge.svg)](https://getghostless.vercel.app/report)
 [![Optional OIDC accounts](https://img.shields.io/badge/OIDC-optional%20accounts-215bd7.svg)](docs/accounts.md)
 [![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-336791.svg)](docs/accounts.md#configuration)
 [![HSTS and CSP](https://img.shields.io/badge/security-HSTS%20%2B%20CSP-23734b.svg)](docs/accounts.md#custom-domain-and-branded-entra-external-id)
 [![PyPI](https://img.shields.io/badge/PyPI-3.2.1-0a84ff.svg)](https://pypi.org/project/ghostless/)
 [![Watch 54s Launch Demo](https://img.shields.io/badge/YouTube-54s%20Launch%20Demo-ff0000.svg)](https://youtu.be/4lV5uaWrlj0)
+[![Listed in ToolIndex](https://toolindex.org/badges/toolindex.svg)](https://toolindex.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-30d158.svg)](LICENSE)
 
 **[Search live openings](https://getghostless.vercel.app)** · [Check Any Job URL](https://getghostless.vercel.app/check) · [Internships Radar](https://getghostless.vercel.app/internships) · [Live Report](https://getghostless.vercel.app/report) · [Pricing](https://getghostless.vercel.app/pricing) · [Privacy](https://getghostless.vercel.app/privacy) · [Terms](https://getghostless.vercel.app/terms)
@@ -111,7 +112,7 @@ module imports the same versioned URL. Unversioned requests revalidate with ETag
 ```bash
 pip install -e ".[dev]"
 
-# Launch Live Public Index (200+ verified ATS boards, zero PII)
+# Launch Live Public Index (314 verified ATS boards, zero PII)
 ghostless live
 
 # Or launch instant offline synthetic demo
