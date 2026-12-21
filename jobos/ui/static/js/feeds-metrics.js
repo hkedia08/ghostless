@@ -47,6 +47,7 @@ export function listingAge(job) {
 }
 
 export function hasAtsDate(job) {
+  if (job.ats_type === 'workday' && listingAge(job) !== null) return true;
   return job.date_known !== 0 && [job.first_published_at, job.updated_at, job.posted_at].some(
     value => atsTime(value) !== null
   );
@@ -55,6 +56,8 @@ export function hasAtsDate(job) {
 export function freshnessExplanation(job) {
   if (isExampleJob(job)) return 'Illustrative example, not a confirmed opening. Dates and salary are synthetic.';
   const days = listingAge(job);
+  if (job.age_clamped && days !== null) return `At least ${days} days old, based on Workday's lower bound and subsequent observations. Exact publication date unknown.`;
+  if (job.ats_type === 'workday' && !job.first_published_at && days !== null) return `Workday relative age: ${days} day(s). Exact publication date unknown.`;
   if (!hasAtsDate(job)) {
     return job.first_seen_at ? 'ATS publication date unavailable. First indexed ' + job.first_seen_at.slice(0, 10) + '; original listing age is unknown.' : 'No publication date available; listing age is unknown.';
   }
@@ -85,7 +88,7 @@ export function monogram(name) {
 }
 
 export function atsLabel(type) {
-  return {greenhouse:'Greenhouse', ashby:'Ashby', lever:'Lever', smartrecruiters:'SmartRecruiters'}[type] || type || 'Company ATS';
+  return {greenhouse:'Greenhouse', ashby:'Ashby', lever:'Lever', smartrecruiters:'SmartRecruiters', workday:'Workday'}[type] || type || 'Company ATS';
 }
 
 export function sourceCheckExplanation(job) {
@@ -94,6 +97,7 @@ export function sourceCheckExplanation(job) {
   const checked = Number.isFinite(seen)
     ? 'Last seen in employer feed: ' + new Date(seen).toISOString().replace('T', ' ').replace('.000Z', ' UTC') + '.'
     : 'Last successful source check unavailable.';
+  if (job.source_truncated) return checked + ' Partial feed coverage. Confirm availability with the employer.';
   return checked + (job.source_health_ok === 0
     ? ' Latest source check failed; availability is unconfirmed, not known closed.'
     : ' A feed observation is not a hiring guarantee.');
@@ -138,7 +142,7 @@ export function freshnessBadge(job, meter = false) {
     : '';
   const bar = meter ? `<span class="age-meter ${cls}" aria-hidden="true" title="Freshness signal · fuller means more recent">
     <i style="width:${freshnessPercent(tier, days)}%"></i></span>` : '';
-  return `<span class="age-signal"><span class="badge signal ${cls}" title="${esc(freshnessExplanation(job))}">${label} · ${days}d</span>${bar}</span>${repost}`;
+  return `<span class="age-signal"><span class="badge signal ${cls}" title="${esc(freshnessExplanation(job))}">${label} · ${days}${job.age_clamped ? '+' : ''}d</span>${bar}</span>${repost}`;
 }
 
 export function gradeClass(g) {

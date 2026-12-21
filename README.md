@@ -11,7 +11,7 @@
 
 **[Search live openings](https://getghostless.vercel.app)** · [Check Any Job URL](https://getghostless.vercel.app/check) · [Internships Radar](https://getghostless.vercel.app/internships) · [Live Report](https://getghostless.vercel.app/report) · [Pricing](https://getghostless.vercel.app/pricing) · [Privacy](https://getghostless.vercel.app/privacy) · [Terms](https://getghostless.vercel.app/terms)
 
-**Search as a guest.** No sign-in, install or résumé required. Ghostless covers 279 employer boards across Greenhouse, Ashby, Lever and SmartRecruiters. Check listing dates with Ghost X-Ray, match résumé keywords locally and track roles in your browser. Coverage depends on successful refreshes. Date signals are heuristics, not proof of active hiring or a ghost job. **Direct Apply** opens the employer’s listing; Ghostless never submits applications.
+**Search as a guest.** No sign-in, install or résumé required. Ghostless covers 314 employer boards across Greenhouse, Ashby, Lever, SmartRecruiters and Workday. Check listing dates with Ghost X-Ray, match résumé keywords locally and track roles in your browser. Coverage depends on successful refreshes. Date signals are heuristics, not proof of active hiring or a ghost job. **Direct Apply** opens the employer’s listing; Ghostless never submits applications.
 
 **Sync across devices.** When [OIDC customer accounts](docs/accounts.md) are enabled, save Scouts and track roles and notes in your Workspace. If two devices edit the same role, you choose which version to keep. Opt in to background checks for new matches in your inbox, and separately to transactional email digests via Azure Communication Services (ACS), Resend or SMTP.
 
@@ -32,7 +32,7 @@ The guest Scout reviews up to 1,000 recent listings. Saved Workspace Scouts chec
 
 ## Core v3 Features
 
-1. **Live Public Index (`JOBOS_LIVE_INDEX=1`)** — Attempts to crawl the public ATS catalog every 6 hours with bounded concurrency and a strict SSRF allowlist (`boards-api.greenhouse.io`, `api.ashbyhq.com`, `api.lever.co`, `api.smartrecruiters.com`). Saved roles, applied status, notes, and resume text stay in your browser in live-index mode. Startup registers companies but never fabricates listings. Known legacy seed URLs (`ghostless_seed` query markers and `https://example.com/demo-jobs/` URLs) remain stored, but are excluded from normal searches, feeds, exports, public counts, company inventory, Ghost Index and MCP results. Counts use visible job rows, not cached company totals. Only explicit demo mode (`JOBOS_DEMO=1` without live mode) exposes illustrative examples; live mode takes precedence if both flags are set.
+1. **Live Public Index (`JOBOS_LIVE_INDEX=1`)** — Attempts to crawl the public ATS catalog every 6 hours with bounded concurrency and a strict SSRF allowlist (`boards-api.greenhouse.io`, `api.ashbyhq.com`, `api.lever.co`, `api.smartrecruiters.com` and curated Workday CXS tenants). Saved roles, applied status, notes, and resume text stay in your browser in live-index mode. Startup registers companies but never fabricates listings. Known legacy seed URLs (`ghostless_seed` query markers and `https://example.com/demo-jobs/` URLs) remain stored, but are excluded from normal searches, feeds, exports, public counts, company inventory, Ghost Index and MCP results. Counts use visible job rows, not cached company totals. Only explicit demo mode (`JOBOS_DEMO=1` without live mode) exposes illustrative examples; live mode takes precedence if both flags are set.
 2. **Ghost X-Ray & Public Ghost Index** — Tracks `first_published_at`, `updated_at`, `first_seen_at`, `repost_count`, and `days_open`:
    - **`FRESH`** (`<=3d` open, 0 reposts)
    - **`ACTIVE`** (`4–21d`)
@@ -173,7 +173,7 @@ and `has_more` for records omitted within the search or Scout snapshot.
 
 ## Observation history and private reports
 
-Live mode keeps public observations, not applications, in schema v6. Back up the
+Live mode keeps public observations, not applications, in schema v7. Back up the
 database before upgrading. When Workspace is enabled the existing account pool
 is reused. Otherwise configure `GHOSTLESS_HISTORY_DATABASE_URL` (or `DATABASE_URL`)
 for a dedicated database, or leave both unset for `ghostless_history.db` beside
@@ -191,7 +191,7 @@ See [observation definitions and sample gates](docs/data-dictionary.md).
 
 `/companies` and `/check` accept a company name or HTTPS careers link. Only
 constructed endpoints on the four public ATS hosts are checked. No submitted
-page is fetched; Workday is not probed. Results are candidates, not proof of
+page is fetched; Workday is catalog-only, not probed on demand. Results are candidates, not proof of
 employer identity. Votes are deduplicated daily and previews cached for 24 hours.
 Review the employer, slug and official careers page before manually promoting an
 export. Requests do not modify `feeds/public_index.json`.
@@ -216,6 +216,26 @@ expire after today and yesterday, and fixed-vocabulary query categories after 30
 days. Reports never store free-text searches or raw network addresses. Event ratios
 are aggregate counts, not user journeys. Cached reads and bots affect coverage.
 
+## Chrome and Edge extension
+
+Open `chrome://extensions` or `edge://extensions`, enable Developer mode and choose
+**Load unpacked** → the repository's `extension` folder. The popup can disable
+badges or switch between the two hosted Ghostless origins. The extension needs
+a live index running this API. It does not sign in or submit applications.
+See [extension privacy](jobos/ui/privacy.html#chrome-extension).
+
+The service worker sends visible listing fields to `/api/ext/lookup` in batches
+of up to 25 (16 KiB, 60 requests/minute/IP). Matching uses the public snapshot:
+exact ATS identifier, employer and title with location tie-break, similar title
+within that employer, then company-only. A possible match is not an identity
+check. Workday dates come from the listing page, not a live URL check.
+`/api/ext/check/{ats}/{slug}/{job_id}` allows 15 requests/minute/IP and can use
+the existing public URL checker for an index miss. Only these extension routes
+allow credential-free extension origins. Set `GHOSTLESS_EXT_ORIGINS` to a
+comma-separated list of exact `chrome-extension://…` or `moz-extension://…`
+origins to restrict the default to specific installs. Rate limits are per process;
+the extension keeps at most 10,000 active rate-limit keys, separate from accounts.
+
 ## Key API Endpoints
 
 | Endpoint | Description |
@@ -223,7 +243,7 @@ are aggregate counts, not user journeys. Cached reads and bots affect coverage.
 | `GET /api/jobs` | Search & filter live openings (`q`, `loc`, `company`, `freshness`, `one_per_company`, `sort`). Search, RSS and CSV accept at most 160 characters and 10 terms in `q`. |
 | `GET /api/companies` | Company directory and picker (`has_jobs`, `q`, `page`, `page_size`; up to 500 companies per page). |
 | `GET /api/ghost-index` | Public company ghost & freshness leaderboard (`sort`, `min_jobs`, `q`) |
-| `GET /check`, `POST /api/check-url` | Paste a Greenhouse, Ashby, Lever or SmartRecruiters posting. Only the official ATS API is queried; checks are limited to 20/minute per IP. Returns a shareable `/check/{ats}/{slug}/{job_id}` path and verdict. Dates do not establish hiring intent. |
+| `GET /check`, `POST /api/check-url` | Paste a Greenhouse, Ashby, Lever or SmartRecruiters posting. Only the official ATS API is queried; checks are limited to 20/minute per IP. Successful verdicts are cached for 10 minutes (up to 500 per process); errors are not cached. Returns a shareable `/check/{ats}/{slug}/{job_id}` path and verdict. Dates do not establish hiring intent. |
 | `GET /internships`, `GET /api/feed.xml?segment=internships&freshness=7d` | Student and new-grad radar and fresh-role RSS. The radar and URL receipts also support `/card.png`. |
 | `GET /companies/{slug}/badge.svg`, `/report/badge.svg`, `/internships/badge.svg` | Embeddable freshness summaries. Company metrics: `grade`, `fresh`, `age`. |
 | `POST /api/alerts/subscribe` | Guest alerts by email, confirmed separately from Workspace, with one-click unsubscribe. |
@@ -296,6 +316,12 @@ Three consecutively exhausted boards pause that provider for 60 seconds in the s
 `/healthz` exposes per-provider counters under `indexing.by_ats`. Failed and skipped
 boards retain prior openings; only a complete successful feed can close them.
 SmartRecruiters is read in pages of 100 up to 1,000 postings per board.
+The 35 Workday boards use up to 120 global postings plus 40 from exact India
+facets per board, deduplicated by requisition. Each Workday cluster runs one
+request at a time. The container installs `curl-cffi` via `requirements-saas.txt`;
+guest installs use HTTPX when it is absent. Both transports pin vetted public
+addresses and reject redirects. A challenge pauses that cluster, not the others.
+`30+d` is a lower bound, never an inferred publication date.
 The report excludes incomplete and failed checks from company rankings and
 platform comparisons. Company and region cards and public RSS collapse duplicate
 titles at the same company and location before applying display limits.

@@ -315,13 +315,13 @@ def live_index(tmp_path, monkeypatch):
 def test_canonical_catalog_and_cold_start(live_index, monkeypatch):
     boards = load_public_catalog()
     names = {seo.canonical_slug(b["name"]) for b in boards}
-    assert len(names) == len(boards) == 279
+    assert len(names) == len(boards) == 314
     snapshot = seo.get_seo_snapshot()
     assert set(snapshot.companies) == names
     with pytest.raises(TypeError):
         snapshot.companies["bad"] = None
     aliases = {b["slug"]: seo.canonical_slug(b["name"]) for b in boards if b["slug"] != seo.canonical_slug(b["name"])}
-    assert len(aliases) == 56
+    assert len(aliases) == 72
     for alias, slug in aliases.items():
         response = live_index.get("/companies/" + alias, follow_redirects=False)
         assert response.status_code == 301 and response.headers["location"] == "/companies/" + slug
@@ -534,7 +534,7 @@ def test_report_age_boundaries_platform_medians_and_full_csv(live_index):
     assert [row["slug"] for row in report["freshest"]] == ["stripe"]
     assert [row["slug"] for row in report["longest_sitting"]] == ["stripe"]
     platform = next(p for p in report["platforms"] if p["ats_type"] == boards["Stripe"]["ats_type"])
-    assert len(report["platforms"]) == 4
+    assert len(report["platforms"]) == 5
     assert (platform["board_count"], platform["total_roles"], platform["median_days_open"]) == (2, 12, 21)
     assert (platform["fresh_pct"], platform["stale_over45_pct"]) == (41.7, 16.7)
     company = live_index.get("/api/companies/stripe").json()

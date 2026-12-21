@@ -13,6 +13,15 @@
   <p>When you request a company, we store its name or a board identifier, votes and public listing previews for catalog review. We use the name or careers domain to look for public ATS boards, without fetching or storing the submitted URL. Do not submit names of individuals or contact details.</p>
   <p>When you check a URL, we use the board and job identifiers to request public listing data from the official ATS. Receipts are public. We can retain the platform, board identifier, check count and last check time for catalog discovery, not the submitted URL or its tracking parameters.</p>
 
+  <h2 id="chrome-extension">Ghostless Browser Extension (Chrome &amp; Edge)</h2>
+  <p>The optional extension adds read-only badges to supported Greenhouse, Ashby, Lever, SmartRecruiters, Workday, LinkedIn Jobs and Indeed pages. Clicking the toolbar icon lets it check the active tab for a public ATS identifier. Turn off inline badges in the popup to stop automatic lookups.</p>
+  <ul>
+    <li><strong>What it sends:</strong> Visible job titles, employer names, optional locations and public ATS identifiers (platform, board and job ID, without tracking parameters) go to <code>/api/ext/*</code> for listing dates and company statistics. Workday dates are read locally; the extension never queries Workday. Title matches are estimates, not verified identities.</li>
+    <li><strong>What it does not collect:</strong> Cookies, sign-in tokens, passwords, résumés, form inputs, private messages and general browsing history. Lookups omit credentials and referrers. We count lookups in aggregate, not by account, and use network addresses for temporary rate limits.</li>
+    <li><strong>Browser storage:</strong> Display settings and a count of flagged listings inspected stay in <code>chrome.storage.local</code>. Public lookup results are cached for up to 15 minutes (500 entries) in memory and <code>chrome.storage.session</code>. Uninstall the extension to remove its data.</li>
+    <li><strong>Chrome Web Store Limited Use:</strong> We use extension data only to display listing-age signals and company statistics, not for ads, credit or lending decisions. We never sell or rent it. If you choose to share a receipt, the destination you select receives the shared text. The rights below apply; contact {{contact}} for help.</li>
+  </ul>
+
   <h2>Why we process data and our lawful bases</h2>
   <p>We apply India’s Digital Personal Data Protection Act, 2023 (DPDP Act) and the EU or UK General Data Protection Regulation (GDPR) where applicable. The GDPR bases below do not replace consent where Indian law requires it.</p>
   <ul>

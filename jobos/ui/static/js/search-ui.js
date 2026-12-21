@@ -42,7 +42,7 @@ export function renderHero() {
     el.innerHTML = `
       <div>
         <h1 class="hero-title">See how old a job really is before you apply.</h1>
-        <p class="hero-sub">${S.mode === 'demo' ? 'Explore sample openings' : '<span class="hero-long">Search live Greenhouse, Ashby, Lever &amp; SmartRecruiters openings</span><span class="hero-short">Search official ATS feeds</span>'} with listing-age X-Ray, without a login or resume.</p>
+        <p class="hero-sub">${S.mode === 'demo' ? 'Explore sample openings' : '<span class="hero-long">Search openings across five ATS platforms</span><span class="hero-short">Search official ATS feeds</span>'} with listing-age X-Ray, without a login or resume.</p>
         ${(m.example_jobs || 0) > 0 ? `<p class="listing-evidence" role="status">Index includes ${m.example_jobs} illustrative example(s), not confirmed openings. Examples have no application links and are included in these counts.</p>` : ''}
         <p class="index-context tnum" role="status"><span class="live-dot ${m.active_jobs && S.mode === 'live_index' ? 'online' : 'idle'}" aria-hidden="true"></span>${S.mode === 'demo' ? 'Demo sandbox · illustrative listings' : Number.isFinite(m.active_jobs) ? `${m.active_jobs.toLocaleString()} indexed · ${m.companies_indexed ?? m.companies ?? 0} ATS feeds · ${S.freshness === 'no_ghost' ? `${(m.ghost_jobs ?? 0).toLocaleString()} older/flagged hidden` : `${(m.fresh_72h_jobs ?? 0).toLocaleString()} fresh ≤3d`}` : 'Direct from company career feeds'}</p>
       </div>`;
@@ -271,6 +271,6 @@ export function renderDock() {
           <button class="chip ${S.compHasJobs?'active':''}" aria-pressed="${S.compHasJobs}" data-command="open-only">With Open Roles</button>
         </div>
       </div>`;
-    sb.innerHTML = `<span id="resultMeta" class="tnum"></span><span class="privacy-note">Greenhouse · Ashby · Lever · SmartRecruiters</span>`;
+    sb.innerHTML = `<span id="resultMeta" class="tnum"></span><span class="privacy-note">Greenhouse · Ashby · Lever · SmartRecruiters · Workday</span>`;
   }
 }

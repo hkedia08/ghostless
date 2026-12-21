@@ -606,7 +606,7 @@ def test_company_to_workspace_handoff(live, width, height, theme):
         elif path == "/report":
             expect(page.get_by_role("heading", level=1)).to_have_text("2026 Tech ATS Listing-Age Report")
             expect(page.locator(".study-kpis .stat")).to_have_count(4)
-            expect(page.locator(".platforms tbody tr")).to_have_count(4)
+            expect(page.locator(".platforms tbody tr")).to_have_count(5)
             expect(page.locator(".study-distribution")).to_contain_text("Refreshed ≤45d")
             expect(page.locator(".share-bar a[download]")).to_have_count(2)
             expect(page.locator("header a[aria-current]")).to_have_text("Report")

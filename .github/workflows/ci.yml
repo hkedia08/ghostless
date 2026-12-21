@@ -81,5 +81,5 @@ jobs:
 
       - name: Run accounts tests against SQLite and Postgres
         run: |
-          pytest -v tests/test_accounts.py tests/test_commerce.py tests/test_security_hardening.py tests/test_history_moat.py tests/test_analytics.py tests/test_company_requests.py --junitxml=contracts.xml
+          pytest -v tests/test_accounts.py tests/test_commerce.py tests/test_security_hardening.py tests/test_history_moat.py tests/test_analytics.py tests/test_company_requests.py tests/test_workday_cxs.py --junitxml=contracts.xml
           python -c "import xml.etree.ElementTree as ET; root=ET.parse('contracts.xml'); assert not root.findall('.//skipped'); assert any('postgres' in case.get('name','') for case in root.iter('testcase'))"

@@ -63,7 +63,11 @@ def _submission(body: CompanyRequestSubmission):
             if not _SLUG.fullmatch(slug):
                 raise HTTPException(422, "Invalid board name.")
         elif kind == "workday":
-            return {"status": "workday_detected", "message": "Workday is not indexed yet."}
+            board = next((b for (ats, _), b in checker._catalog().items()
+                          if ats == "workday" and cfg and b["url"] == cfg["url"]), None)
+            if not board:
+                return {"status": "workday_detected", "message": "Only curated Workday boards are supported."}
+            name = board["name"]
         if name == url:
             name = slug or re.sub(r"^(?:www|careers|jobs|apply)\.", "", host).split(".")[0]
     if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 .&'_-]{1,79}", name) or not re.search("[a-zA-Z]", name)

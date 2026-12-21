@@ -9,11 +9,14 @@ import sqlite3
 import statistics
 import time
 from datetime import datetime, UTC, timedelta
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
+from . import workday_cxs
 from .bootstrap import norm_name
 from .crawl import CrawlPolicy, Oversized, Provider
 from .db import ROOT_DIR, get_conn, init_db, utc_now, visible_jobs_sql
@@ -30,7 +33,6 @@ from .scanner import (
     classify_region,
     make_job_hash,
     normalize_location,
-    parse_age_days,
     parse_jobs_from_response,
     score_public_job,
     smartrecruiters_window,
@@ -42,6 +44,7 @@ if not PUBLIC_INDEX_PATH.exists():
     PUBLIC_INDEX_PATH = Path(__file__).resolve().parent / "_catalog" / "public_index.json"
 DEFAULT_REFRESH_INTERVAL_HOURS = 6.0
 DEFAULT_CONCURRENCY = 10
+PUBLIC_PROVIDERS = ("greenhouse", "ashby", "lever", "smartrecruiters", "workday")
 MAX_BOARD_BYTES = 15 * 1024 * 1024
 logger = logging.getLogger(__name__)
 
@@ -56,7 +59,7 @@ LIVE_INDEX_STATE: dict[str, Any] = {
     "last_finished_at": None,
     "last_duration_sec": None,
     "last_error": None,
-    "by_ats": {name: Provider().report() for name in ("greenhouse", "ashby", "lever", "smartrecruiters")},
+    "by_ats": {name: Provider().report() for name in PUBLIC_PROVIDERS},
 }
 
 def load_public_catalog(catalog_path: Path | None = None) -> list[dict[str, Any]]:
@@ -71,12 +74,23 @@ def load_public_catalog(catalog_path: Path | None = None) -> list[dict[str, Any]
         url = str(b.get("url") or "").strip()
         try:
             clean_url = validate_ats_url(url)
+            if b.get("ats_type") == "workday":
+                ep = workday_cxs.parse_workday_cxs_url(clean_url)
+                if ep.host not in raw.get("allowed_hosts", ()) or ep.tenant != b.get("slug"):
+                    continue
+            elif urlsplit(clean_url).hostname not in ALLOWED_ATS_HOSTS:
+                continue
         except ValueError:
             continue
         item = dict(b)
         item["url"] = clean_url
         validated.append(item)
     return validated
+
+
+@lru_cache(maxsize=1)
+def public_ats_hosts() -> tuple[str, ...]:
+    return tuple(sorted({urlsplit(b["url"]).hostname for b in load_public_catalog()}))
 
 
 def ensure_catalog_companies(boards: list[dict[str, Any]]) -> int:
@@ -152,6 +166,10 @@ async def _fetch_single_board(
 ) -> tuple[dict[str, Any], list[dict[str, Any]], bool]:
     url = validate_ats_url(board["url"])
     ats_type = str(board["ats_type"]).lower()
+    if ats_type == "workday":
+        return await workday_cxs.fetch_board(board, policy or CrawlPolicy(), sem)
+    if urlsplit(url).hostname not in ALLOWED_ATS_HOSTS:
+        raise ValueError("Mismatched ATS endpoint")
     cfg = {"type": ats_type, "slug": board.get("slug", ""), "url": url}
     truncated = False
 
@@ -217,7 +235,7 @@ def _persist_batch_results(
             ok_boards += 1
             comp_matched = 0
             previous = {r["job_hash"]: r for r in cur.execute(
-                "SELECT job_hash, status, external_job_id, first_seen_at, first_published_at, updated_at, repost_count"
+                "SELECT job_hash, status, external_job_id, first_seen_at, first_published_at, updated_at, repost_count, age_floor_since"
                 " FROM jobs WHERE company_name = ?", (cname,))}
             by_external = {r["external_job_id"]: r["job_hash"] for r in previous.values() if r["external_job_id"]}
             unseen = {key for key, row in previous.items() if row["status"] == "NEW"}
@@ -231,12 +249,12 @@ def _persist_batch_results(
                 loc = normalize_location(j.get("location"))
                 posted = str(j.get("posted_at") or "").strip()
                 first_pub = str(j.get("first_published_at", posted) or "").strip()
-                upd_at = str(j.get("updated_at") or first_pub).strip()
+                upd_at = str(j.get("updated_at", first_pub) or "").strip()
                 sal = str(j.get("salary_text") or "").strip()
                 dept = str(j.get("department") or "").strip()
                 snippet = str(j.get("description_snippet") or "").strip()
 
-                age_fallback = parse_age_days(posted)
+                age_fallback = j.get("age_days_fallback")
                 jhash = make_job_hash(cname, title, url)
                 external_id = str(j.get("external_job_id") or "").strip() or jhash
                 if external_id in by_external:
@@ -248,23 +266,21 @@ def _persist_batch_results(
                     continue
                 processed.add(jhash)
                 existing = previous.get(jhash)
-
-                if existing is None:
-                    xray = compute_ghost_xray(first_pub, upd_at, now, age_days_fallback=age_fallback, now=ref_now)
-                else:
+                floor_since = ""
+                if existing is not None:
                     orig_pub = existing["first_published_at"] or first_pub
                     observed_pub = parse_iso_datetime(first_pub)
                     if observed_pub and observed_pub < (parse_iso_datetime(orig_pub) or ref_now):
                         orig_pub = first_pub
-                    xray = compute_ghost_xray(
-                        orig_pub,
-                        upd_at,
-                        existing["first_seen_at"],
-                        prev_updated_at=existing["updated_at"],
-                        prev_repost_count=existing["repost_count"] or 0,
-                        age_days_fallback=age_fallback,
-                        now=ref_now,
-                    )
+                    first_pub = orig_pub
+                if j.get("age_clamped") and not first_pub:
+                    floor_since = (existing["age_floor_since"] if existing else "") or now
+                xray = compute_ghost_xray(
+                    first_pub, upd_at, floor_since or now,
+                    prev_updated_at=existing["updated_at"] if existing else None,
+                    prev_repost_count=(existing["repost_count"] or 0) if existing else 0,
+                    age_days_fallback=age_fallback, age_clamped=bool(floor_since), now=ref_now,
+                )
 
                 score, label, lane, wmode, reasons = score_public_job(
                     board,
@@ -293,8 +309,8 @@ def _persist_batch_results(
                             posted_at, first_published_at, updated_at, first_seen_at, last_seen_at,
                             fit_score, fit_label, apply_lane, status, is_new_this_run,
                             age_days, days_open, date_known, repost_count, freshness_tier, ghost_reason,
-                            work_mode, fit_reasons, salary_text, department, description_snippet, external_job_id, title_location_hash
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            work_mode, fit_reasons, salary_text, department, description_snippet, external_job_id, title_location_hash, age_floor_since
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             jhash,
@@ -326,6 +342,7 @@ def _persist_batch_results(
                             snippet,
                             external_id,
                             identity,
+                            floor_since,
                         ),
                     )
                 else:
@@ -337,7 +354,7 @@ def _persist_batch_results(
                             repost_count=?, freshness_tier=?, ghost_reason=?,
                             fit_score=?, fit_label=?, apply_lane=?, work_mode=?,
                             fit_reasons=?, salary_text=?, department=?, description_snippet=?,
-                            status='NEW', is_new_this_run=0, title=?, url=?, external_job_id=?, title_location_hash=?
+                            status='NEW', is_new_this_run=0, title=?, url=?, external_job_id=?, title_location_hash=?, age_floor_since=?
                         WHERE job_hash=?
                         """,
                         (
@@ -365,6 +382,7 @@ def _persist_batch_results(
                             url,
                             external_id,
                             identity,
+                            floor_since,
                             jhash,
                         ),
                     )
@@ -414,7 +432,7 @@ async def refresh_live_index(
     bounded = max(1, min(12, int(concurrency)))
     policy = policy or CrawlPolicy()
     previous = LIVE_INDEX_STATE["by_ats"]
-    for name in ("greenhouse", "ashby", "lever", "smartrecruiters"):
+    for name in PUBLIC_PROVIDERS:
         policy.providers[name] = Provider(last_good_at=previous.get(name, {}).get("last_good_at"))
 
     LIVE_INDEX_STATE.update(
@@ -597,7 +615,7 @@ def flagged_split(total: int, ghost_count: int, stale: int) -> dict[str, int | f
 def company_summaries(conn, *, public: bool = False) -> list[dict[str, Any]]:
     visible = "j.is_synthetic=0" if public else visible_jobs_sql("j")
     rows = conn.execute(
-        f"""SELECT j.company_name, j.days_open, j.date_known, j.freshness_tier, j.repost_count,
+        f"""SELECT j.company_name, j.days_open, j.date_known, j.freshness_tier, j.repost_count, j.age_floor_since,
                    c.tier, c.ats_type, c.domain, c.career_url, c.comp_band
             FROM jobs j JOIN companies c ON c.name = j.company_name
             WHERE j.status='NEW' AND {visible}"""
@@ -634,7 +652,8 @@ def company_summaries(conn, *, public: bool = False) -> list[dict[str, Any]]:
         entry["total_open"] += 1
         if days is None:
             continue
-        entry["days_list"].append(days)
+        if not r["age_floor_since"]:
+            entry["days_list"].append(days)
         # A recently updated listing may be ACTIVE despite being at most three days old.
         entry["fresh_tier_count"] += int(tier_val == "FRESH")
         entry["active_count"] += int(tier_val == "ACTIVE")
@@ -725,6 +744,6 @@ def query_ghost_index(
         **flagged_split(total_open_all, total_ghost_all, total_stale),
         "overall_fresh_pct": round((total_fresh_all / total_open_all) * 100.0, 1) if total_open_all else 0.0,
         "overall_ghost_pct": round((total_ghost_all / total_open_all) * 100.0, 1) if total_open_all else 0.0,
-        "allowed_ats_hosts": sorted(ALLOWED_ATS_HOSTS),
+        "allowed_ats_hosts": list(public_ats_hosts()),
         "items": items,
     }

@@ -38,8 +38,8 @@ def _sync(db, jobs, when, monkeypatch, *, ok=True, partial=False):
 
 def test_verified_catalog_and_indiana():
     boards = live.load_public_catalog()
-    assert len({norm_name(b["name"]) for b in boards}) == len({(b["ats_type"], b["slug"].lower()) for b in boards}) == 279
-    assert Counter(b["ats_type"] for b in boards) == dict(greenhouse=166, ashby=82, lever=19, smartrecruiters=12)
+    assert len({norm_name(b["name"]) for b in boards}) == len({(b["ats_type"], b["slug"].lower()) for b in boards}) == 314
+    assert Counter(b["ats_type"] for b in boards) == dict(greenhouse=166, ashby=82, lever=19, smartrecruiters=12, workday=35)
     for loc in ("Indianapolis, IN", "Indiana - Virtual", "Greenfield, IN", "Indiana, IN", "Indio, CA"):
         assert not scanner.INDIA_LOC_RE.search(loc)
     assert scanner.classify_region("Indianapolis, IN") == "US"
@@ -69,7 +69,7 @@ def test_v5_upgrade_and_lineage_seats_and_heartbeat(empty_db, live_env, monkeypa
         assert db.migrate() == 5
         with db.tx() as tx:
             tx.run("INSERT INTO discovered_boards VALUES ('greenhouse','fixture',3,'2026-01-01')")
-    assert db.migrate() == db.migrate() == 6
+    assert db.migrate() == db.migrate() == 7
     live.initialize_public_index([BOARD])
     start = NOW - timedelta(days=40)
     first = _role(1, "Software Engineer - Req #4567", "Bengaluru (Hybrid)")

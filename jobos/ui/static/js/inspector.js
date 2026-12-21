@@ -14,9 +14,9 @@ function copyReceipt(job) {
   const text = [
     `Ghostless X-Ray · ${job.title} at ${job.company_name}`,
     `Published: ${dateLabel(atsTime(job.first_published_at))} · Updated: ${dateLabel(atsTime(job.updated_at))}`,
-    `ATS age: ${days === null ? 'Unknown' : days + 'd'} · ${atsLabel(job.ats_type)}`,
+    `ATS age: ${days === null ? 'Unknown' : days + (job.age_clamped ? '+d' : 'd')} · ${atsLabel(job.ats_type)}`,
     'ATS date signals, not proof of fake jobs.',
-    job.source_health_ok === 0 ? 'Latest source check failed; availability is unconfirmed.' : '', link,
+    job.source_truncated ? 'Partial feed coverage.' : job.source_health_ok === 0 ? 'Latest source check failed; availability is unconfirmed.' : '', link,
   ].filter(Boolean).join('\n');
   pingEvent('copy_summary');
   return copyText(text, 'X-Ray receipt copied');
@@ -38,7 +38,7 @@ function showInspector(panel, job) {
       <div class="comp-row">${locationLabel(job)}</div>
       <div class="job-signals">${freshnessBadge(job)}${salaryLabel(job)}</div>
       ${listingTimeline(job.first_published_at, job.updated_at)}
-      <p class="inspector-note">ATS date signals, not proof of fake jobs.${job.source_health_ok === 0
+      <p class="inspector-note">ATS date signals, not proof of fake jobs.${job.source_truncated ? ' Partial feed coverage. Confirm availability with the employer.' : job.source_health_ok === 0
         ? ' Latest source check failed. Confirm availability with the employer.' : ''}</p>
       <div class="inspector-actions">
         ${link ? `<a class="pill-btn primary" href="${link}" target="_blank" rel="noopener noreferrer" data-event="apply">Direct Apply ↗</a>`

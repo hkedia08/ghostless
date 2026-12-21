@@ -6,6 +6,7 @@ import asyncio
 import logging
 import random
 import time
+from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -70,14 +71,18 @@ class CrawlPolicy:
         self.utc = utc or (lambda: datetime.now(UTC))
         self.jitter = jitter
         self.providers: dict[str, Provider] = {}
+        self.lanes = defaultdict(asyncio.Lock)
+        self.circuits = defaultdict(Provider)
 
     def metrics(self) -> dict:
         return {key: state.report() for key, state in self.providers.items()}
 
-    async def fetch(self, provider: str, board: str, attempt: Callable[[int], Awaitable[list]]) -> list | None:
+    async def fetch(self, provider: str, board: str, attempt: Callable[[int], Awaitable[list]],
+                    *, cluster: str = "") -> list | None:
         state = self.providers.setdefault(provider, Provider())
+        circuit = self.circuits[cluster] if cluster else state
         start = self.clock()
-        if state.until > start:
+        if circuit.until > start:
             state.skipped += 1
             state.boards_err += 1
             return None
@@ -86,7 +91,7 @@ class CrawlPolicy:
         try:
             for index in range(MAX_ATTEMPTS):
                 if index:
-                    if state.until > self.clock():
+                    if circuit.until > self.clock():
                         break
                     state.retries += 1
                 delay = None
@@ -95,6 +100,9 @@ class CrawlPolicy:
                 except httpx.HTTPStatusError as exc:
                     status = exc.response.status_code
                     reason = f"HTTP {status}"
+                    if cluster and exc.response.headers.get("cf-mitigated", "").lower() == "challenge":
+                        circuit.until = self.clock() + 900
+                        break
                     transient = status == 429 or 500 <= status < 600
                     if not transient:
                         break
@@ -110,7 +118,7 @@ class CrawlPolicy:
                         break
                 else:
                     state.boards_ok += 1
-                    state.failures = 0
+                    circuit.failures = 0
                     state.last_good_at = self.utc().isoformat()
                     return jobs
                 if index + 1 < MAX_ATTEMPTS:
@@ -121,10 +129,11 @@ class CrawlPolicy:
         state.boards_err += 1
         # Failures already in flight when the circuit opened belong to the old streak.
         now = self.clock()
-        if state.until <= now:
-            state.failures = state.failures + 1 if transient else 0
-            if state.failures >= FAILURE_THRESHOLD:
-                state.until = now + COOLDOWN
-                state.failures = 0
+        if circuit.until <= now:
+            circuit.failures = circuit.failures + 1 if transient else 0
+            if circuit.failures >= FAILURE_THRESHOLD:
+                circuit.until = now + COOLDOWN
+                circuit.failures = 0
+        state.until = max(state.until, circuit.until)
         logger.warning("ATS board %s failed (%s)", board, reason)
         return None

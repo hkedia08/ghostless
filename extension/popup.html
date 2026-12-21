@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ghostless — Job Listing Age X-Ray</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="shell">
+    <header class="header">
+      <div class="brand">
+        <svg class="logo" viewBox="0 0 64 64" width="28" height="28" aria-hidden="true">
+          <rect width="64" height="64" rx="14" fill="#101218" stroke="rgba(255,255,255,0.12)" stroke-width="2"/>
+          <path d="M11 38.89V26A19 19 0 0 1 44.64 13.89Z" fill="#f8fafc"/>
+          <path d="M48.12 20.28A19 19 0 0 1 49 26V55L39.5 47.5L30 55L20.5 47.5L11 55V47.86Z" fill="#f8fafc"/>
+          <circle cx="52.5" cy="13" r="5.8" fill="#10b981"/>
+        </svg>
+        <div class="brand-text">
+          <span class="brand-name">Ghostless</span>
+          <span class="brand-sub">Job Age X-Ray</span>
+        </div>
+      </div>
+      <span class="version-pill">MV3 · v1.0</span>
+    </header>
+
+    <section class="card" id="activeTabCard" aria-live="polite">
+      <div class="section-label">Active Tab</div>
+      <div id="activeTabBody" class="tab-status muted">Inspecting current tab…</div>
+    </section>
+
+    <section class="card">
+      <label class="section-label" for="urlInput">Instant ATS URL X-Ray</label>
+      <form id="checkForm" class="check-form" novalidate>
+        <input
+          id="urlInput"
+          type="url"
+          class="url-input"
+          placeholder="https://boards.greenhouse.io/stripe/jobs/..."
+          maxlength="2048"
+          autocomplete="off"
+          spellcheck="false"
+          required
+        >
+        <button id="checkBtn" type="submit" class="primary-btn">X-Ray</button>
+      </form>
+      <div class="hint">Supports Greenhouse, Ashby, Lever &amp; SmartRecruiters URLs</div>
+      <div id="manualResult" class="result-slot" hidden aria-live="polite"></div>
+    </section>
+
+    <section class="card controls-card">
+      <div class="control-row">
+        <div class="control-meta">
+          <span class="control-title">Inline X-Ray Badges</span>
+          <span class="control-desc">Show age pills on job boards &amp; ATS pages</span>
+        </div>
+        <label class="switch">
+          <input id="badgesToggle" type="checkbox" checked aria-label="Toggle inline X-Ray badges">
+          <span class="slider"></span>
+        </label>
+      </div>
+
+      <div class="control-row api-row">
+        <div class="control-meta">
+          <span class="control-title">API Endpoint</span>
+          <span class="control-desc" id="apiBaseDesc">getghostless.vercel.app</span>
+        </div>
+        <select id="apiBaseSelect" class="api-select" aria-label="Select Ghostless API host">
+          <option value="https://getghostless.vercel.app">vercel.app</option>
+          <option value="https://getghostless.com">getghostless.com</option>
+        </select>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <nav class="quick-links" aria-label="Ghostless quick links">
+        <a id="linkOpenings" class="qlink" href="https://getghostless.vercel.app/?utm_source=chrome_ext&utm_medium=popup" target="_blank" rel="noopener noreferrer">Openings</a>
+        <a id="linkCheck" class="qlink" href="https://getghostless.vercel.app/check?utm_source=chrome_ext&utm_medium=popup" target="_blank" rel="noopener noreferrer">Check URL</a>
+        <a id="linkInternships" class="qlink" href="https://getghostless.vercel.app/internships?utm_source=chrome_ext&utm_medium=popup" target="_blank" rel="noopener noreferrer">Internships</a>
+        <a id="linkReport" class="qlink" href="https://getghostless.vercel.app/report?utm_source=chrome_ext&utm_medium=popup" target="_blank" rel="noopener noreferrer">Report</a>
+      </nav>
+      <p class="disclaimer">ATS timestamp signal, not proof of fake jobs.</p>
+    </footer>
+  </div>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

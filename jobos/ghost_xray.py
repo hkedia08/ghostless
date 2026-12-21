@@ -60,6 +60,9 @@ def validate_ats_url(url: str) -> str:
         if "refuses IP literal" in str(exc):
             raise
     if host not in ALLOWED_ATS_HOSTS:
+        if host.endswith(".myworkdayjobs.com"):
+            from .workday_cxs import validate_workday_cxs_url
+            return validate_workday_cxs_url(url)
         raise ValueError(f"ATS host {host!r} is not in the allowed ATS API allowlist")
     return cleaned
 
@@ -95,6 +98,7 @@ def compute_ghost_xray(
     prev_updated_at: str | None = None,
     prev_repost_count: int = 0,
     age_days_fallback: int | None = None,
+    age_clamped: bool = False,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Compute Ghost X-Ray fields: days_open, repost_count, freshness_tier, and ghost_reason.
@@ -113,6 +117,11 @@ def compute_ghost_xray(
     # First observation by our crawler is not evidence of when a role was posted.
     effective_pub_dt = pub_dt or upd_dt
     days_open = max(0, (ref_now - effective_pub_dt).days) if effective_pub_dt else None
+    age_clamped = age_clamped and days_open is None and age_days_fallback is not None
+    if days_open is None and type(age_days_fallback) is int and age_days_fallback >= 0:
+        days_open = age_days_fallback
+        if age_clamped and (anchor := parse_iso_datetime(first_seen_at)):
+            days_open += max(0, (ref_now - anchor).days)
 
     repost_count = max(0, int(prev_repost_count or 0))
     # Detect updated_at jumping forward on an existing job whose first_published_at remains older
@@ -129,7 +138,9 @@ def compute_ghost_xray(
     is_hidden_repost = repost_gap_days >= HIDDEN_REPOST_GAP_DAYS
 
     reasons: list[str] = []
-    if days_open is not None and days_open > GHOST_AGE_THRESHOLD_DAYS:
+    if age_clamped and days_open is not None:
+        reasons.append(f"At least {days_open}d (Workday lower bound)")
+    elif days_open is not None and days_open > GHOST_AGE_THRESHOLD_DAYS:
         reasons.append(f"Open {days_open}d (>{GHOST_AGE_THRESHOLD_DAYS}d)")
     if is_hidden_repost:
         reasons.append(f"Updated +{repost_gap_days}d after publish")
@@ -157,6 +168,7 @@ def compute_ghost_xray(
         "updated_at": norm_upd,
         "days_open": days_open,
         "date_known": int(days_open is not None),
+        "age_clamped": age_clamped,
         "repost_count": repost_count,
         "freshness_tier": tier,
         "ghost_reason": " · ".join(reasons),

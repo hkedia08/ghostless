@@ -13,6 +13,7 @@ from .crawl import CrawlPolicy
 from .db import get_conn, utc_now
 from .ghost_xray import _safe_http_url, compute_ghost_xray
 from .scout_ai import PlannerError
+from . import workday_cxs
 
 logger = logging.getLogger(__name__)
 
@@ -580,20 +581,21 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str | dict, status_
                     }
                 )
         elif ats_type == "workday":
-            base_url = cfg.get("url", "").split("/wday/cxs/")[0]
-            # Extract site segment from /wday/cxs/{tenant}/{site}/jobs
-            m = re.search(r"/wday/cxs/[^/]+/([^/]+)/jobs", cfg.get("url", ""))
-            site = m.group(1) if m else ""
+            ep = workday_cxs.parse_workday_cxs_url(cfg["url"])
             for j in data.get("jobPostings", []):
-                ext_path = j.get("externalPath", "")
-                full_url = f"{base_url}/{site}{ext_path}" if (base_url and ext_path) else cfg.get("url", "")
+                ext_path = workday_cxs.listing_path(j.get("externalPath"))
+                parsed = workday_cxs.parse_workday_posted_on(j.get("postedOn"))
                 jobs.append(
                     {
                         "title": j.get("title", ""),
                         "location": j.get("locationsText", ""),
-                        "url": full_url,
-                        "external_job_id": ext_path.rstrip("/").split("/")[-1],
-                        "posted_at": str(j.get("postedOn") or ""),
+                        "url": ep.career_url + ext_path,
+                        "external_job_id": ext_path.rstrip("/").split("/")[-1].rsplit("_", 1)[-1],
+                        "posted_at": parsed.raw,
+                        "first_published_at": parsed.exact_iso_date,
+                        "updated_at": "",
+                        "age_days_fallback": parsed.age_days_fallback,
+                        "age_clamped": parsed.age_clamped,
                     }
                 )
         elif ats_type == "oracle_hcm":
@@ -713,9 +715,16 @@ async def fetch_feed(
     host = career_host(url)
     if not host:
         return (company["name"], cfg, [], False)
-    # Strict per-host concurrency for Workday to prevent 429s
-    if host.endswith(".myworkdayjobs.com"):
-        hsem = host_sems.setdefault("workday_global", asyncio.Semaphore(4))
+    cluster = ""
+    if ats_type == "workday" or host.endswith(".myworkdayjobs.com"):
+        if ats_type != "workday" or method != "POST":
+            return company["name"], cfg, [], False
+        try:
+            endpoint = workday_cxs.parse_workday_cxs_url(url)
+        except ValueError:
+            return company["name"], cfg, [], False
+        cluster = endpoint.wd_cluster
+        hsem = host_sems.setdefault(cluster, asyncio.Semaphore(1))
     else:
         hsem = host_sems.setdefault(host, asyncio.Semaphore(12))
 
@@ -764,6 +773,9 @@ async def fetch_feed(
                 return jobs
             if not page:
                 total = r.json().get("total")
+                if type(total) is not int or total < 0:
+                    complete = False
+                    return jobs
             if total == len(jobs):
                 return jobs
             if len(page_jobs) < 20:
@@ -776,7 +788,7 @@ async def fetch_feed(
         return jobs
 
     async with hsem, global_sem:
-        jobs = await (policy or CrawlPolicy()).fetch(host, company["name"], attempt)
+        jobs = await (policy or CrawlPolicy()).fetch(host, company["name"], attempt, cluster=cluster)
         return company["name"], cfg, jobs or [], complete and jobs is not None
 
 
@@ -858,14 +870,14 @@ async def run_full_scan(days_filter: int = 30, max_concurrency: int = 50) -> dic
             loc = str(j.get("location") or "").strip()
             posted = str(j.get("posted_at") or "").strip()
             first_pub = str(j.get("first_published_at", posted) or "").strip()
-            upd_at = str(j.get("updated_at") or posted).strip()
+            upd_at = str(j.get("updated_at", posted) or "").strip()
             sal = str(j.get("salary_text") or "").strip()
             dept = str(j.get("department") or "").strip()
             snippet = str(j.get("description_snippet") or "").strip()
             if not title or not url:
                 continue
 
-            age_days = parse_age_days(posted)
+            age_days = j.get("age_days_fallback", parse_age_days(posted))
             score, label, lane, wmode, reasons = score_job(c, title, loc, ats_type, age_days=age_days)
             if score < 0:
                 continue
@@ -875,11 +887,13 @@ async def run_full_scan(days_filter: int = 30, max_concurrency: int = 50) -> dic
             jhash = make_job_hash(cname, title, url)
 
             existing = cur.execute(
-                "SELECT job_hash, status, first_seen_at, first_published_at, updated_at, repost_count FROM jobs WHERE job_hash = ?",
+                "SELECT job_hash, status, first_seen_at, first_published_at, updated_at, repost_count, age_floor_since FROM jobs WHERE job_hash = ?",
                 (jhash,),
             ).fetchone()
+            floor_since = ((existing["age_floor_since"] if existing else "") or now) if j.get("age_clamped") else ""
             if existing is None:
-                xray = compute_ghost_xray(first_pub, upd_at, now, age_days_fallback=age_days)
+                xray = compute_ghost_xray(first_pub, upd_at, now, age_days_fallback=age_days,
+                                          age_clamped=j.get("age_clamped", False))
                 new_jobs += 1
                 if score >= 75:
                     hot_jobs += 1
@@ -890,8 +904,8 @@ async def run_full_scan(days_filter: int = 30, max_concurrency: int = 50) -> dic
                         posted_at, first_published_at, updated_at, first_seen_at, last_seen_at,
                         fit_score, fit_label, apply_lane, status, is_new_this_run,
                         age_days, days_open, date_known, repost_count, freshness_tier, ghost_reason,
-                        work_mode, fit_reasons, salary_text, department, description_snippet
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        work_mode, fit_reasons, salary_text, department, description_snippet, age_floor_since
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                     (
                         jhash,
@@ -921,17 +935,21 @@ async def run_full_scan(days_filter: int = 30, max_concurrency: int = 50) -> dic
                         sal,
                         dept,
                         snippet,
+                        floor_since,
                     ),
                 )
             else:
                 orig_pub = existing["first_published_at"] or first_pub
+                if orig_pub:
+                    floor_since = ""
                 xray = compute_ghost_xray(
                     orig_pub,
                     upd_at,
-                    existing["first_seen_at"],
+                    floor_since or existing["first_seen_at"],
                     prev_updated_at=existing["updated_at"],
                     prev_repost_count=existing["repost_count"] or 0,
                     age_days_fallback=age_days,
+                    age_clamped=j.get("age_clamped", False),
                 )
                 cur.execute(
                     """
@@ -939,7 +957,7 @@ async def run_full_scan(days_filter: int = 30, max_concurrency: int = 50) -> dic
                     SET last_seen_at=?, fit_score=?, fit_label=?, apply_lane=?, location=?,
                         posted_at=?, first_published_at=?, updated_at=?, age_days=?, days_open=?, date_known=?,
                         repost_count=?, freshness_tier=?, ghost_reason=?,
-                        work_mode=?, fit_reasons=?, salary_text=?, department=?, description_snippet=?
+                        work_mode=?, fit_reasons=?, salary_text=?, department=?, description_snippet=?, age_floor_since=?
                     WHERE job_hash=?
                 """,
                     (
@@ -962,6 +980,7 @@ async def run_full_scan(days_filter: int = 30, max_concurrency: int = 50) -> dic
                         sal,
                         dept,
                         snippet,
+                        floor_since,
                         jhash,
                     ),
                 )

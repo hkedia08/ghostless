@@ -15,7 +15,7 @@ from functools import lru_cache
 from html import escape
 from pathlib import Path
 from types import MappingProxyType
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 from xml.sax.saxutils import escape as xml_escape
 
@@ -31,6 +31,9 @@ from .scanner import (
     EUROPE_LOC_RE, INDIA_LOC_RE, REMOTE_LOC_RE, SOFTWARE_ROLE, US_ONLY_RE, is_tech_student,
     listing_identity, normalize_location,
 )
+
+if TYPE_CHECKING:
+    from .ext_api import ExtLookupIndex
 
 router = APIRouter()
 SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
@@ -115,7 +118,8 @@ def _monogram(name: str) -> str:
     return f'<span aria-hidden="true" class="monogram">{escape(initials) or "•"}</span>'
 
 
-PLATFORMS = {"greenhouse": "Greenhouse", "ashby": "Ashby", "lever": "Lever", "smartrecruiters": "SmartRecruiters"}
+PLATFORMS = {"greenhouse": "Greenhouse", "ashby": "Ashby", "lever": "Lever", "smartrecruiters": "SmartRecruiters",
+             "workday": "Workday"}
 
 
 def _source(ats: str) -> str:
@@ -134,6 +138,7 @@ class JobCard:
     work_mode: str
     salary_text: str
     ats_type: str
+    age_clamped: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,6 +286,7 @@ class SeoSnapshot:
     internships: InternshipSeoRecord
     greenhouse_links: Mapping[tuple[str, str], str]
     check_examples: Mapping[str, str]
+    ext_index: ExtLookupIndex
 
 
 _SNAPSHOT: SeoSnapshot | None = None
@@ -346,6 +352,7 @@ def in_region(job, region: str) -> bool:
 
 def rebuild_seo_snapshot() -> SeoSnapshot:
     from .checker import parse_job_url
+    from .ext_api import ExtLookupIndex
 
     global _SNAPSHOT
     by_company = defaultdict(dict)
@@ -363,6 +370,8 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
         rows = conn.execute("SELECT name, slug, tier, domain, ats_type, ats_slug, career_url, health_ok, last_checked_at, truncated"
                             " FROM companies ORDER BY tier, name").fetchall()
         aliases = {r[0].lower(): r[1] for r in conn.execute("SELECT alias, company_slug FROM company_slug_aliases")}
+        ext_index = ExtLookupIndex(rows, aliases)
+        boards = {r["name"]: r["ats_slug"] for r in rows}
         slugs = {r["name"]: r["slug"] or canonical_slug(r["name"]) for r in rows}
         platforms = {r["name"]: (r["ats_type"] or "").lower() for r in rows}
         greenhouse = {r["name"]: r["ats_slug"] for r in rows if r["ats_type"] == "greenhouse" and r["ats_slug"]}
@@ -372,12 +381,13 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
         summaries = {r["company_name"]: r for r in company_summaries(conn, public=True)}
         for job in conn.execute("""
             SELECT company_name, title, location, region, work_mode, salary_text, ats_type, url, freshness_tier, days_open, date_known,
-                   first_published_at, updated_at FROM jobs WHERE status='NEW' AND is_synthetic=0
+                   first_published_at, updated_at, external_job_id, repost_count, age_floor_since
+            FROM jobs WHERE status='NEW' AND is_synthetic=0
             ORDER BY date_known DESC, CASE freshness_tier WHEN 'FRESH' THEN 0 WHEN 'ACTIVE' THEN 1 WHEN 'AGING' THEN 2
                      WHEN 'GHOST' THEN 3 ELSE 4 END, days_open ASC NULLS LAST, tech_priority(title) DESC,
                      (NULLIF(first_published_at, '') IS NOT NULL) DESC, fit_score DESC, job_hash"""):
             slug = slugs.get(job["company_name"])
-            if slug and job["company_name"] in healthy and job["date_known"] and job["days_open"] is not None:
+            if slug and job["company_name"] in healthy and job["date_known"] and job["days_open"] is not None and not job["age_floor_since"]:
                 platform_ages[platforms[job["company_name"]]].append(job["days_open"])
             url = _safe_http_url(job["url"])
             if not slug or not url:
@@ -393,7 +403,8 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
             gap = (upd - pub).days if pub and upd and upd > pub else None
             card = JobCard(job["title"], job["company_name"], loc, url, tier,
                            job["days_open"] if job["date_known"] else None, gap, job["work_mode"] or "",
-                           job["salary_text"] or "", job["ats_type"] or "")
+                           job["salary_text"] or "", job["ats_type"] or "", bool(job["age_floor_since"]))
+            ext_index.add(card, job, slug, boards[job["company_name"]])
             if len(examples) < 3 and card.days_open is not None and card.company_name in healthy:
                 label = ""
                 if tier == "FRESH" and card.days_open <= 3 and SOFTWARE_ROLE.search(card.title):
@@ -419,7 +430,7 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
                 if not in_region(job, region):
                     continue
                 tiers[region][tier] += 1
-                if card.days_open is not None:
+                if card.days_open is not None and not card.age_clamped:
                     ages[region].append(card.days_open)
                     if tier in ("FRESH", "ACTIVE") and card.days_open <= 7:
                         tiers[region]["seven_days"] += 1
@@ -479,7 +490,7 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
     snap = SeoSnapshot(active_db_path(), utc_now(), report.total_roles,
                        MappingProxyType(companies), MappingProxyType(aliases), MappingProxyType(regions),
                        report, tuple(freshest[:10]), tuple(longest[:10]), _student_stats(list(student_jobs.values())),
-                       MappingProxyType(greenhouse_links), MappingProxyType(examples))
+                       MappingProxyType(greenhouse_links), MappingProxyType(examples), ext_index)
     _SNAPSHOT = snap
     return snap
 
@@ -864,7 +875,8 @@ def _study(snap: SeoSnapshot) -> str:
           as refreshed only when its update is at least 21 days after publication.</p>
           <p>Fresh counts exclude flagged roles; the 7-day figure includes the first 3 days.
           Percentages use all listings in each group, including undated roles. Medians exclude unknown dates.
-          Rankings and platform comparisons exclude partial or failed feeds, including capped SmartRecruiters boards.
+          Rankings and platform comparisons exclude partial or failed feeds, including capped SmartRecruiters and Workday boards.
+          Workday ages marked + are lower bounds, excluded from median ages.
           Inventory totals include retained observations. Rankings require at least 10 roles and one known date. Feeds can retain their last successful
           listings when a refresh fails. The CSV includes every active company, not just the top ten.</p>
         </section>"""
@@ -962,7 +974,7 @@ def _job_listing(job: JobCard) -> str:
     if job.days_open is None or tier not in {"FRESH", "ACTIVE", "AGING", "GHOST"}:
         tier, age = "UNKNOWN", "AGE UNKNOWN"
     else:
-        age = f"{'OLDER' if tier == 'GHOST' else tier} · {job.days_open}d"
+        age = f"{'OLDER' if tier == 'GHOST' else tier} · {job.days_open}{'+' if job.age_clamped else ''}d"
     suffix = f" ({job.work_mode})"
     place = job.location[:-len(suffix)] if job.work_mode and job.location.lower().endswith(suffix.lower()) else job.location
     mode = (f'<span class="badge work-mode" title="Inferred from listing text; confirm with the employer">'

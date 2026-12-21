@@ -1,10 +1,12 @@
 """Job receipts only contact deterministic API URLs through a local mock transport."""
 
 import struct
+from unittest.mock import Mock
 from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from jobos import checker, seo
@@ -141,6 +143,26 @@ def test_ats_lookup_receipt_metadata_and_cache(client, monkeypatch):
         f"https://api.lever.co/v0/postings/demo/{ID}",
         "https://api.smartrecruiters.com/v1/companies/Acme/postings/555",
     ]
+
+
+def test_canonical_cache_retries_errors_and_expires_after_ten_minutes(client, monkeypatch):
+    clock = Mock()
+    clock.monotonic.return_value = 100
+    monkeypatch.setattr(checker, "time", clock)
+    listing = {"id": 34, "title": "Backend Engineer"}
+    fetch = Mock(side_effect=[HTTPException(503, "Unavailable"), listing, HTTPException(404, "Missing"), listing])
+    monkeypatch.setattr(checker, "_fetch", fetch)
+    link = {"url": "https://boards.greenhouse.io/Stripe/jobs/34?tracking=ignored"}
+    canonical = {"url": "https://job-boards.greenhouse.io/stripe/jobs/34"}
+    assert client.post("/api/check-url", json=link).status_code == 503
+    assert client.post("/api/check-url", json=link).status_code == 200
+    clock.monotonic.return_value = 699
+    assert client.post("/api/check-url", json=canonical).status_code == 200
+    assert fetch.call_count == 2
+    clock.monotonic.return_value = 700
+    assert client.post("/api/check-url", json=canonical).status_code == 404
+    assert client.post("/api/check-url", json=canonical).status_code == 200
+    assert fetch.call_count == 4
 
 
 def test_oversized_missing_and_rate_limited_checks(client, monkeypatch):

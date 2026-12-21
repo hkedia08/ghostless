@@ -18,6 +18,7 @@ from .ghost_xray import _safe_http_url, compute_ghost_xray, parse_iso_datetime
 from .saas.config import _valid_database_url
 from .saas.storage import Database, Tx
 from .scanner import normalize_location
+from .workday_cxs import parse_workday_posted_on
 
 logger = logging.getLogger(__name__)
 _db: Database | None = None
@@ -30,7 +31,7 @@ _FIELDS = ("ats_type", "company_slug", "external_job_id", "company_name", "job_h
            "fit_score", "fit_label", "apply_lane", "fit_reasons", "description_snippet")
 _SIGNALS = ("days_open", "date_known", "freshness_tier", "ghost_reason", "repost_count")
 _OBSERVED = ("first_seen_at", "reappearance_count", "lineage_repost_count", "lineage_first_seen_at", "updated_at_changes")
-_MIRROR = (*_OBSERVED, "first_published_at", "updated_at", *_SIGNALS, "age_days")
+_MIRROR = (*_OBSERVED, "first_published_at", "updated_at", *_SIGNALS, "age_days", "age_floor_since")
 
 
 def _stamp(moment: datetime) -> str:
@@ -97,11 +98,18 @@ def _upsert(tx: Tx, table: str, rows: list[dict], keys: tuple[str, ...]) -> None
 
 
 def _evidence(row: dict, now: datetime) -> dict:
-    signal = compute_ghost_xray(row["first_published_seen"], row["last_updated_seen"], None,
-                                prev_repost_count=row["repost_count"], now=now)
+    fallback = None
+    anchor = row["age_floor_since"]
+    if row["ats_type"] == "workday":
+        fallback = parse_workday_posted_on(row["posted_at"], now=now).age_days_fallback
+        if fallback is not None and not anchor:
+            fallback += max(0, (now - datetime.fromisoformat(row["last_seen_at"])).days)
+    signal = compute_ghost_xray(row["first_published_seen"], row["last_updated_seen"], anchor,
+                                prev_repost_count=row["repost_count"], age_days_fallback=fallback,
+                                age_clamped=bool(anchor), now=now)
     return {**{k: row[k] for k in _OBSERVED}, **{k: signal[k] for k in _SIGNALS},
             "first_published_at": signal["first_published_at"], "updated_at": signal["updated_at"],
-            "age_days": signal["days_open"]}
+            "age_days": signal["days_open"], "age_floor_since": anchor}
 
 
 def _merge(job: dict, old: dict, pred: dict | None, now: datetime) -> tuple[dict, dict]:
@@ -118,6 +126,8 @@ def _merge(job: dict, old: dict, pred: dict | None, now: datetime) -> tuple[dict
         first_seen_at=old.get("first_seen_at") or job["first_seen_at"], last_seen_at=stamp, disappeared_at=None,
         reappearance_count=old.get("reappearance_count", 0) + int(bool(old.get("disappeared_at"))),
         first_published_seen=_stamp(min(published)) if published else "",
+        age_floor_since=(old.get("age_floor_since") or job["age_floor_since"])
+        if job["age_floor_since"] and not published else "",
         last_updated_seen=_stamp(latest) if latest else "",
         updated_at_changes=old.get("updated_at_changes", 0) + int(advanced),
         lineage_first_seen_at=(pred["lineage_first_seen_at"] or pred["first_seen_at"]) if pred else old.get("lineage_first_seen_at"),
@@ -183,12 +193,13 @@ def sync_board_batch_to_history(db: Database, batch: list, *, now: datetime | No
                 board["health_ok"] = 0
             board.update(last_checked_at=stamp, last_ok_at=stamp if complete else before.get("last_ok_at"))
             states.append(board)
-            if not complete:
+            # Workday windows provide positive evidence only. Missing IDs cannot close or seed a lineage.
+            if not complete and not (ok and truncated and board["ats_type"] == "workday"):
                 continue
             records, seen = existing[key], jobs[slug]
             candidates = defaultdict(list)
             for ext, old in records.items():
-                if ext in seen:
+                if not complete or ext in seen:
                     continue
                 if not old["disappeared_at"]:
                     old["disappeared_at"] = stamp
@@ -267,7 +278,7 @@ def compute_and_store_daily_metrics(db: Database, *, now: datetime | None = None
                         (_stamp(now - timedelta(hours=6)), _stamp(now)))
         grouped = defaultdict(list)
         for r in tx.all("SELECT company_slug,ats_type,first_seen_at,disappeared_at,days_open,freshness_tier,"
-                        "reappearance_count,lineage_repost_count FROM job_observations "
+                        "reappearance_count,lineage_repost_count,age_floor_since FROM job_observations "
                         "WHERE disappeared_at IS NULL OR disappeared_at>=?", (_stamp(now - timedelta(days=90)),)):
             grouped[r["ats_type"], r["company_slug"]].append(r)
         metrics = []
@@ -279,6 +290,7 @@ def compute_and_store_daily_metrics(db: Database, *, now: datetime | None = None
                          / 86400 for r in closed if r["disappeared_at"] >= r["first_seen_at"]]
             counts = Counter(r["freshness_tier"] for r in active)
             ages = [r["days_open"] for r in active if r["days_open"] is not None]
+            dated = [r["days_open"] for r in active if r["days_open"] is not None and not r["age_floor_since"]]
             fresh = [r["days_open"] for r in active if r["freshness_tier"] in ("FRESH", "ACTIVE") and r["days_open"] is not None]
             new = sum(r["first_seen_at"] >= week for r in rows)
             gone = sum(r["disappeared_at"] >= week for r in closed)
@@ -289,7 +301,7 @@ def compute_and_store_daily_metrics(db: Database, *, now: datetime | None = None
                                 aging_count=counts["AGING"], ghost_count=counts["GHOST"], stale_over45_count=stale,
                                 refreshed_under45_count=counts["GHOST"] - stale,
                                 ghost_rate_pct=round(100 * counts["GHOST"] / len(active), 1) if active else 0.0,
-                                median_days_open=statistics.median(ages) if ages else None,
+                                median_days_open=statistics.median(dated) if dated else None,
                                 median_time_to_close_days=round(statistics.median(durations), 1) if len(durations) >= 5 else None,
                                 closed_90d_count=len(durations), new_7d_count=new, closed_7d_count=gone, weekly_velocity_net=new-gone,
                                 silent_repost_count=sum(bool(r["reappearance_count"] or r["lineage_repost_count"]) for r in active),
@@ -314,8 +326,9 @@ def hydrate_sqlite_from_history(db: Database, *, now: datetime | None = None) ->
             states = {}
             for b in tx.all("SELECT * FROM board_crawl_state"):
                 key = b["ats_type"], b["company_slug"]
-                if (key in catalog and catalog[key]["ats_slug"] == b["ats_slug"] and b["last_ok_at"]
-                        and _stamp(now - timedelta(hours=72)) <= b["last_ok_at"] <= b["last_checked_at"] <= _stamp(now)):
+                recent = b["last_checked_at"] if b["truncated"] and b["ats_type"] == "workday" else b["last_ok_at"]
+                if (key in catalog and catalog[key]["ats_slug"] == b["ats_slug"] and recent
+                        and _stamp(now - timedelta(hours=72)) <= recent <= b["last_checked_at"] <= _stamp(now)):
                     states[key] = b
             if not states:
                 return None
@@ -328,8 +341,13 @@ def hydrate_sqlite_from_history(db: Database, *, now: datetime | None = None) ->
             state = states.get(key)
             if not state or not _safe_http_url(r["url"]):
                 continue
+            if state["truncated"] and r["ats_type"] == "workday":
+                if r["last_seen_at"] < _stamp(now - timedelta(hours=72)):
+                    continue
+            else:
+                r["last_seen_at"] = state["last_ok_at"]
             r.update(_evidence(r, now), tier=catalog[key]["tier"], company_name=catalog[key]["name"],
-                     last_seen_at=state["last_ok_at"], status="NEW", is_new_this_run=0)
+                     status="NEW", is_new_this_run=0)
             rows.append(r)
         if not rows:
             return None
@@ -344,7 +362,7 @@ def hydrate_sqlite_from_history(db: Database, *, now: datetime | None = None) ->
             conn.executemany(f"INSERT INTO jobs ({','.join(cols)}) VALUES ({','.join(':'+k for k in cols)})"
                              " ON CONFLICT(job_hash) DO UPDATE SET " + ",".join(f"{k}=excluded.{k}" for k in cols[1:]), rows)
             _cache_metrics(conn, daily, now, closes)
-        last = max(b["last_ok_at"] for b in states.values())
+        last = max(r["last_seen_at"] for r in rows)
         return (now - datetime.fromisoformat(last)).total_seconds()
 
 

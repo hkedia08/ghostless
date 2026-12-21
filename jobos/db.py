@@ -257,6 +257,7 @@ def init_db() -> None:
         ("department", "TEXT DEFAULT ''"),
         ("description_snippet", "TEXT DEFAULT ''"),
         ("external_job_id", "TEXT NOT NULL DEFAULT ''"),
+        ("age_floor_since", "TEXT NOT NULL DEFAULT ''"),
         ("title_location_hash", "TEXT NOT NULL DEFAULT ''"),
         ("reappearance_count", "INTEGER NOT NULL DEFAULT 0"),
         ("lineage_repost_count", "INTEGER NOT NULL DEFAULT 0"),

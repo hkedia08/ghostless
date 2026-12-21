@@ -5,7 +5,42 @@
     "api.ashbyhq.com",
     "api.lever.co",
     "api.smartrecruiters.com",
-    "boards-api.greenhouse.io"
+    "boards-api.greenhouse.io",
+    "adobe.wd5.myworkdayjobs.com",
+    "amat.wd1.myworkdayjobs.com",
+    "amgen.wd1.myworkdayjobs.com",
+    "analogdevices.wd1.myworkdayjobs.com",
+    "blackrock.wd1.myworkdayjobs.com",
+    "broadcom.wd1.myworkdayjobs.com",
+    "browserstack.wd3.myworkdayjobs.com",
+    "cadence.wd1.myworkdayjobs.com",
+    "capitalone.wd12.myworkdayjobs.com",
+    "cisco.wd5.myworkdayjobs.com",
+    "citi.wd5.myworkdayjobs.com",
+    "crowdstrike.wd5.myworkdayjobs.com",
+    "db.wd3.myworkdayjobs.com",
+    "ebay.wd5.myworkdayjobs.com",
+    "expedia.wd108.myworkdayjobs.com",
+    "globalfoundries.wd1.myworkdayjobs.com",
+    "hp.wd5.myworkdayjobs.com",
+    "hpe.wd5.myworkdayjobs.com",
+    "intel.wd1.myworkdayjobs.com",
+    "kla.wd1.myworkdayjobs.com",
+    "lseg.wd3.myworkdayjobs.com",
+    "marvell.wd1.myworkdayjobs.com",
+    "mastercard.wd1.myworkdayjobs.com",
+    "micron.wd1.myworkdayjobs.com",
+    "ms.wd5.myworkdayjobs.com",
+    "nvidia.wd5.myworkdayjobs.com",
+    "paloaltonetworks.wd5.myworkdayjobs.com",
+    "paypal.wd1.myworkdayjobs.com",
+    "redhat.wd5.myworkdayjobs.com",
+    "salesforce.wd12.myworkdayjobs.com",
+    "statestreet.wd1.myworkdayjobs.com",
+    "visa.wd5.myworkdayjobs.com",
+    "walmart.wd504.myworkdayjobs.com",
+    "wf.wd1.myworkdayjobs.com",
+    "workday.wd5.myworkdayjobs.com"
   ],
   "boards": [
     {
@@ -3351,6 +3386,712 @@
       "market": "India",
       "regions": "India",
       "career_url": "https://job-boards.greenhouse.io/tazapay"
+    },
+    {
+      "name": "NVIDIA",
+      "ats_type": "workday",
+      "slug": "nvidia",
+      "url": "https://nvidia.wd5.myworkdayjobs.com/wday/cxs/nvidia/NVIDIAExternalCareerSite/jobs",
+      "method": "POST",
+      "tier": "Tier 1 - AI Infra",
+      "domain": "GPUs, AI Systems & CUDA",
+      "comp_band": "₹50L-₹1.2Cr",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite",
+      "india_applied_facets": {
+        "locationHierarchy1": [
+          "2fcb99c455831013ea52b82135ba3266"
+        ]
+      }
+    },
+    {
+      "name": "Adobe",
+      "ats_type": "workday",
+      "slug": "adobe",
+      "url": "https://adobe.wd5.myworkdayjobs.com/wday/cxs/adobe/external_experienced/jobs",
+      "method": "POST",
+      "tier": "Tier 1 - Enterprise SaaS",
+      "domain": "Creative, Document & AI Cloud",
+      "comp_band": "₹40L-₹85L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://adobe.wd5.myworkdayjobs.com/external_experienced",
+      "india_applied_facets": {
+        "locationCountry": [
+          "c4f78be1a8f14da0ab49ce1162348a5e"
+        ]
+      }
+    },
+    {
+      "name": "Salesforce",
+      "ats_type": "workday",
+      "slug": "salesforce",
+      "url": "https://salesforce.wd12.myworkdayjobs.com/wday/cxs/salesforce/External_Career_Site/jobs",
+      "method": "POST",
+      "tier": "Tier 1 - Enterprise SaaS",
+      "domain": "CRM, AI Agents & Cloud",
+      "comp_band": "₹42L-₹90L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://salesforce.wd12.myworkdayjobs.com/External_Career_Site",
+      "india_applied_facets": {
+        "CF_-_REC_-_LRV_-_Job_Posting_Anchor_-_Country_from_Job_Posting_Location_Extended": [
+          "c4f78be1a8f14da0ab49ce1162348a5e"
+        ]
+      }
+    },
+    {
+      "name": "Cisco",
+      "ats_type": "workday",
+      "slug": "cisco",
+      "url": "https://cisco.wd5.myworkdayjobs.com/wday/cxs/cisco/Cisco_Careers/jobs",
+      "method": "POST",
+      "tier": "Tier 1 - Cloud Infra",
+      "domain": "Networking, Security & Cloud",
+      "comp_band": "₹34L-₹72L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://cisco.wd5.myworkdayjobs.com/Cisco_Careers",
+      "india_applied_facets": {
+        "locations": [
+          "0696c83bbe641001f4f0800dae0d0000",
+          "662e524adea41001f4d0bd5a1ddd0000",
+          "3dbd26f9e73e1001f4d59df763f20000",
+          "026fa05becb01001f506953e0df00000",
+          "ef8a5a22403d1001f4fde228ba110000",
+          "6bed8334bf4b1001f4f15a1f787a0000",
+          "8676de3331b41001f4f96625fdde0000",
+          "3419053a4e7d1001f4fcf98005600000",
+          "8676de3331b41001f4eaac80a6280000"
+        ]
+      }
+    },
+    {
+      "name": "Visa",
+      "ats_type": "workday",
+      "slug": "visa",
+      "url": "https://visa.wd5.myworkdayjobs.com/wday/cxs/visa/Visa/jobs",
+      "method": "POST",
+      "tier": "Tier 1 - Global Fintech",
+      "domain": "Global Payments Network",
+      "comp_band": "₹36L-₹75L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://visa.wd5.myworkdayjobs.com/Visa",
+      "india_applied_facets": {
+        "locationCountry": [
+          "c4f78be1a8f14da0ab49ce1162348a5e"
+        ]
+      }
+    },
+    {
+      "name": "Mastercard",
+      "ats_type": "workday",
+      "slug": "mastercard",
+      "url": "https://mastercard.wd1.myworkdayjobs.com/wday/cxs/mastercard/CorporateCareers/jobs",
+      "method": "POST",
+      "tier": "Tier 1 - Global Fintech",
+      "domain": "Payments & Cyber Intelligence",
+      "comp_band": "₹34L-₹70L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://mastercard.wd1.myworkdayjobs.com/CorporateCareers",
+      "india_applied_facets": {
+        "locations": [
+          "8eab563831bf10acb97b7fba5feff76e",
+          "8eab563831bf10acb9d6f1103d78fa67",
+          "8eab563831bf10acbc722e4859721571",
+          "85a5bdf4e1831035984400a2fb698c94"
+        ]
+      }
+    },
+    {
+      "name": "PayPal",
+      "ats_type": "workday",
+      "slug": "paypal",
+      "url": "https://paypal.wd1.myworkdayjobs.com/wday/cxs/paypal/jobs/jobs",
+      "method": "POST",
+      "tier": "Tier 1 - Global Fintech",
+      "domain": "Digital Payments & Commerce",
+      "comp_band": "₹38L-₹78L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://paypal.wd1.myworkdayjobs.com/jobs",
+      "india_applied_facets": {
+        "locations": [
+          "bcdc9518960a0115db738aaa2d241899",
+          "bcdc9518960a01a46ac477aa2d240c99"
+        ]
+      }
+    },
+    {
+      "name": "Walmart Global Tech",
+      "ats_type": "workday",
+      "slug": "walmart",
+      "url": "https://walmart.wd504.myworkdayjobs.com/wday/cxs/walmart/WalmartExternal/jobs",
+      "method": "POST",
+      "tier": "Tier 1 - Global Tech GCC",
+      "domain": "Retail Tech & Global Tech India",
+      "comp_band": "₹36L-₹75L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://walmart.wd504.myworkdayjobs.com/WalmartExternal",
+      "india_applied_facets": {
+        "locationCountry": [
+          "c4f78be1a8f14da0ab49ce1162348a5e"
+        ]
+      }
+    },
+    {
+      "name": "Palo Alto Networks",
+      "ats_type": "workday",
+      "slug": "paloaltonetworks",
+      "url": "https://paloaltonetworks.wd5.myworkdayjobs.com/wday/cxs/paloaltonetworks/panwexternalcareers/jobs",
+      "method": "POST",
+      "tier": "Tier 1 - Security & Infra",
+      "domain": "Enterprise Cybersecurity",
+      "comp_band": "₹42L-₹88L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://paloaltonetworks.wd5.myworkdayjobs.com/panwexternalcareers",
+      "india_applied_facets": {
+        "locations": [
+          "4c6868193c0310016a33a54db4b20000",
+          "4c6868193c0310016a33b01abd8b0000",
+          "e62cc4173be310016a98201022730000",
+          "e62cc4173be310016a988b977ccd0000",
+          "e62cc4173be310016a984e4f8c760000",
+          "0925b66a7d40107de95dc57546152c93",
+          "a4e5dc5cfe170161250a9bd1b000e413",
+          "9b10db154fdd105cf240db7bb48decbe",
+          "45eb6188f3f71001f085c28ca35a0000",
+          "9b10db154fdd105cf1ec795200e5ec5f",
+          "2e473c9ce0941001603bdcd7043c0000",
+          "66d0de7ff36a1000cb93436346820000"
+        ]
+      }
+    },
+    {
+      "name": "CrowdStrike",
+      "ats_type": "workday",
+      "slug": "crowdstrike",
+      "url": "https://crowdstrike.wd5.myworkdayjobs.com/wday/cxs/crowdstrike/crowdstrikecareers/jobs",
+      "method": "POST",
+      "tier": "Tier 1 - Security & Infra",
+      "domain": "Cloud-Native Cybersecurity",
+      "comp_band": "₹42L-₹85L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://crowdstrike.wd5.myworkdayjobs.com/crowdstrikecareers",
+      "india_applied_facets": {
+        "locationCountry": [
+          "c4f78be1a8f14da0ab49ce1162348a5e"
+        ]
+      }
+    },
+    {
+      "name": "Cadence Design Systems",
+      "ats_type": "workday",
+      "slug": "cadence",
+      "url": "https://cadence.wd1.myworkdayjobs.com/wday/cxs/cadence/External_Careers/jobs",
+      "method": "POST",
+      "tier": "Tier 1 - Semiconductors",
+      "domain": "EDA & Silicon Design Software",
+      "comp_band": "₹32L-₹68L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://cadence.wd1.myworkdayjobs.com/External_Careers",
+      "india_applied_facets": {
+        "Location_Country": [
+          "c4f78be1a8f14da0ab49ce1162348a5e"
+        ]
+      }
+    },
+    {
+      "name": "Micron Technology",
+      "ats_type": "workday",
+      "slug": "micron",
+      "url": "https://micron.wd1.myworkdayjobs.com/wday/cxs/micron/External/jobs",
+      "method": "POST",
+      "tier": "Tier 1 - Semiconductors",
+      "domain": "Memory & AI HBM Storage",
+      "comp_band": "₹32L-₹68L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://micron.wd1.myworkdayjobs.com/External",
+      "india_applied_facets": {
+        "locations": [
+          "7797c68d45371000f1413adec9aa0000",
+          "bff7a31dbdd301629be4a1b46401e408",
+          "bff7a31dbdd301f4102c28b56401600a",
+          "bff7a31dbdd30184310850b464010808",
+          "2caad8548f761001335d2c9d04e60000",
+          "67142bd46d6d100141f9cff3fe940000",
+          "7797c68d45371000f16c9d425bcc0000"
+        ]
+      }
+    },
+    {
+      "name": "Applied Materials",
+      "ats_type": "workday",
+      "slug": "amat",
+      "url": "https://amat.wd1.myworkdayjobs.com/wday/cxs/amat/External/jobs",
+      "method": "POST",
+      "tier": "Tier 1 - Semiconductors",
+      "domain": "Semiconductor Equipment & AI",
+      "comp_band": "₹30L-₹65L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://amat.wd1.myworkdayjobs.com/External",
+      "india_applied_facets": {
+        "Country": [
+          "c4f78be1a8f14da0ab49ce1162348a5e"
+        ]
+      }
+    },
+    {
+      "name": "Intel",
+      "ats_type": "workday",
+      "slug": "intel",
+      "url": "https://intel.wd1.myworkdayjobs.com/wday/cxs/intel/External/jobs",
+      "method": "POST",
+      "tier": "Tier 1 - Semiconductors",
+      "domain": "Silicon, Foundry & AI Compute",
+      "comp_band": "₹34L-₹72L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://intel.wd1.myworkdayjobs.com/External",
+      "india_applied_facets": {
+        "locations": [
+          "1e4a4eb3adf101f44070f976bf8184cf",
+          "fabab36f05f51000ba74e9448dc20000"
+        ]
+      }
+    },
+    {
+      "name": "Broadcom",
+      "ats_type": "workday",
+      "slug": "broadcom",
+      "url": "https://broadcom.wd1.myworkdayjobs.com/wday/cxs/broadcom/External_Career/jobs",
+      "method": "POST",
+      "tier": "Tier 1 - Semiconductors",
+      "domain": "Semiconductors & VMware Cloud",
+      "comp_band": "₹40L-₹85L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://broadcom.wd1.myworkdayjobs.com/External_Career",
+      "india_applied_facets": {
+        "locations": [
+          "2a204116f85f01189cd964af936b70fb",
+          "877d747df71910021363ea290d900000",
+          "0dd627624e2e0176f301cad8dcd9ab0b",
+          "2d466ab4e6e0013cf503069082349dd2"
+        ]
+      }
+    },
+    {
+      "name": "Marvell Technology",
+      "ats_type": "workday",
+      "slug": "marvell",
+      "url": "https://marvell.wd1.myworkdayjobs.com/wday/cxs/marvell/MarvellCareers/jobs",
+      "method": "POST",
+      "tier": "Tier 1 - Semiconductors",
+      "domain": "Data Center & AI Silicon",
+      "comp_band": "₹36L-₹75L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://marvell.wd1.myworkdayjobs.com/MarvellCareers",
+      "india_applied_facets": {
+        "Country": [
+          "c4f78be1a8f14da0ab49ce1162348a5e"
+        ]
+      }
+    },
+    {
+      "name": "Analog Devices",
+      "ats_type": "workday",
+      "slug": "analogdevices",
+      "url": "https://analogdevices.wd1.myworkdayjobs.com/wday/cxs/analogdevices/External/jobs",
+      "method": "POST",
+      "tier": "Tier 1 - Semiconductors",
+      "domain": "Analog, Mixed-Signal & DSP",
+      "comp_band": "₹32L-₹68L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://analogdevices.wd1.myworkdayjobs.com/External",
+      "india_applied_facets": {
+        "locationCountry": [
+          "c4f78be1a8f14da0ab49ce1162348a5e"
+        ]
+      }
+    },
+    {
+      "name": "GlobalFoundries",
+      "ats_type": "workday",
+      "slug": "globalfoundries",
+      "url": "https://globalfoundries.wd1.myworkdayjobs.com/wday/cxs/globalfoundries/External/jobs",
+      "method": "POST",
+      "tier": "Tier 1 - Semiconductors",
+      "domain": "Semiconductor Manufacturing",
+      "comp_band": "₹28L-₹60L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://globalfoundries.wd1.myworkdayjobs.com/External",
+      "india_applied_facets": {
+        "locationCountry": [
+          "c4f78be1a8f14da0ab49ce1162348a5e"
+        ]
+      }
+    },
+    {
+      "name": "KLA",
+      "ats_type": "workday",
+      "slug": "kla",
+      "url": "https://kla.wd1.myworkdayjobs.com/wday/cxs/kla/Search/jobs",
+      "method": "POST",
+      "tier": "Tier 1 - Semiconductors",
+      "domain": "Semiconductor Process Control",
+      "comp_band": "₹32L-₹68L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://kla.wd1.myworkdayjobs.com/Search",
+      "india_applied_facets": {
+        "Country": [
+          "c4f78be1a8f14da0ab49ce1162348a5e"
+        ]
+      }
+    },
+    {
+      "name": "Hewlett Packard Enterprise",
+      "ats_type": "workday",
+      "slug": "hpe",
+      "url": "https://hpe.wd5.myworkdayjobs.com/wday/cxs/hpe/Jobsathpe/jobs",
+      "method": "POST",
+      "tier": "Tier 1 - Cloud Infra",
+      "domain": "Edge-to-Cloud & AI Servers",
+      "comp_band": "₹30L-₹65L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://hpe.wd5.myworkdayjobs.com/Jobsathpe",
+      "india_applied_facets": {
+        "locations": [
+          "e69f9781661b102191993ababeaeab7e",
+          "3950c424ea1c01f4eab9295f422c5549",
+          "13b3e51a76aa1001318533a039bf0000",
+          "ff0b82ff8f1b10017e7fd01e4fb30000",
+          "830a7b3bc18701b75affcf19da2b494b",
+          "782e7a0e92fd0111b8dab85523112b6b",
+          "11d24e7aad931000b97d4e4cae760000",
+          "86f8a5594c37011156e9bbe7d6450000",
+          "782e7a0e92fd01373f27d9552311306b",
+          "d34a1ee71b5a0167393362eb26113c73",
+          "62b0c47c914b011dfdeb013405241e47",
+          "12c084a0914b1000b9466bff46760000",
+          "d34a1ee71b5a015b90a22beb26113773",
+          "3b8353d6c173012121eb98b20b020000",
+          "b9a33b7c1124010ba345fd57c75c0000",
+          "5b54acb1785601188a21f76d94d40000",
+          "d5f79f9a1bdb01ee6a161c7c451b6785",
+          "f607629c2aa1011403327531462ca864",
+          "47385449f64a018e5d3f1896dd2bc961",
+          "15e0be34582201668f0b5df6ec1b4157",
+          "15e0be34582201628dd864f6ec1b4657",
+          "fc348b8878881000b93680b090350000",
+          "e69f9781661b1021919da4c6112bb1a7",
+          "11643b7f16a3100130f3a8f83f300000",
+          "990939c3e8d91000e179fb7fc61d0000",
+          "e459dee6bf0a01c0ca0fb57309249c64",
+          "e69f9781661b1021919d9a52b606b198",
+          "1b6e62a22ce510021e38221da8970000",
+          "47385449f64a01d68753990bde2bb264",
+          "62b0c47c914b015ebd99d77f0824c25c",
+          "f607629c2aa10111b59f6e32422cf949",
+          "ea367c739baa1001d314ec08e1840000",
+          "e69f9781661b1021919d9e094ba9b19d",
+          "3950c424ea1c010f3cc27c8a462c2c65",
+          "1e8ea98ebc7f1001d16f120253f30000",
+          "11db67a6781e013644570cd6fc16f13b",
+          "f02d38b5fab2011b01c6d2ee81390000"
+        ]
+      }
+    },
+    {
+      "name": "HP Inc.",
+      "ats_type": "workday",
+      "slug": "hp",
+      "url": "https://hp.wd5.myworkdayjobs.com/wday/cxs/hp/ExternalCareerSite/jobs",
+      "method": "POST",
+      "tier": "Tier 1 - Hardware & Systems",
+      "domain": "Personal Systems & Print",
+      "comp_band": "₹28L-₹58L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://hp.wd5.myworkdayjobs.com/ExternalCareerSite",
+      "india_applied_facets": {
+        "Location_Country": [
+          "c4f78be1a8f14da0ab49ce1162348a5e"
+        ]
+      }
+    },
+    {
+      "name": "Red Hat",
+      "ats_type": "workday",
+      "slug": "redhat",
+      "url": "https://redhat.wd5.myworkdayjobs.com/wday/cxs/redhat/jobs/jobs",
+      "method": "POST",
+      "tier": "Tier 1 - Cloud Infra",
+      "domain": "Open Source, Linux & OpenShift",
+      "comp_band": "₹34L-₹70L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://redhat.wd5.myworkdayjobs.com/jobs",
+      "india_applied_facets": {
+        "a": [
+          "c4f78be1a8f14da0ab49ce1162348a5e"
+        ]
+      }
+    },
+    {
+      "name": "Workday",
+      "ats_type": "workday",
+      "slug": "workday",
+      "url": "https://workday.wd5.myworkdayjobs.com/wday/cxs/workday/Workday/jobs",
+      "method": "POST",
+      "tier": "Tier 1 - Enterprise SaaS",
+      "domain": "Enterprise Finance & HR Cloud",
+      "comp_band": "₹38L-₹78L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://workday.wd5.myworkdayjobs.com/Workday",
+      "india_applied_facets": {
+        "Location_Country": [
+          "c4f78be1a8f14da0ab49ce1162348a5e"
+        ]
+      }
+    },
+    {
+      "name": "eBay",
+      "ats_type": "workday",
+      "slug": "ebay",
+      "url": "https://ebay.wd5.myworkdayjobs.com/wday/cxs/ebay/apply/jobs",
+      "method": "POST",
+      "tier": "Tier 1 - Commerce",
+      "domain": "Global E-Commerce Marketplace",
+      "comp_band": "₹38L-₹76L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://ebay.wd5.myworkdayjobs.com/apply",
+      "india_applied_facets": {
+        "Location_Country": [
+          "c4f78be1a8f14da0ab49ce1162348a5e"
+        ]
+      }
+    },
+    {
+      "name": "BrowserStack",
+      "ats_type": "workday",
+      "slug": "browserstack",
+      "url": "https://browserstack.wd3.myworkdayjobs.com/wday/cxs/browserstack/External/jobs",
+      "method": "POST",
+      "tier": "Tier 1 - India Tech",
+      "domain": "Cloud Testing Platform",
+      "comp_band": "₹35L-₹75L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://browserstack.wd3.myworkdayjobs.com/External",
+      "india_applied_facets": {
+        "locations": [
+          "07564020a4451005a3027f2ca2d60000",
+          "880034dbc3281000c58cd519fd640000",
+          "ab822483adc710009d4b55d085e60000",
+          "7e14834bf13210009d25925272f40000"
+        ]
+      }
+    },
+    {
+      "name": "Expedia Group",
+      "ats_type": "workday",
+      "slug": "expedia",
+      "url": "https://expedia.wd108.myworkdayjobs.com/wday/cxs/expedia/search/jobs",
+      "method": "POST",
+      "tier": "Tier 1 - Global Tech",
+      "domain": "Global Travel Marketplace",
+      "comp_band": "₹38L-₹75L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://expedia.wd108.myworkdayjobs.com/search",
+      "india_applied_facets": {
+        "locations": [
+          "c553432013ba103bbc5b28efceb250b1",
+          "c553432013ba103bbc5cc6e3faef5396"
+        ]
+      }
+    },
+    {
+      "name": "Citi",
+      "ats_type": "workday",
+      "slug": "citi",
+      "url": "https://citi.wd5.myworkdayjobs.com/wday/cxs/citi/2/jobs",
+      "method": "POST",
+      "tier": "Tier 2 - Banking Tech GCC",
+      "domain": "Global Banking & Cloud GCC",
+      "comp_band": "₹30L-₹65L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://citi.wd5.myworkdayjobs.com/2",
+      "india_applied_facets": {
+        "Country_and_Jurisdiction": [
+          "c4f78be1a8f14da0ab49ce1162348a5e"
+        ]
+      }
+    },
+    {
+      "name": "Deutsche Bank",
+      "ats_type": "workday",
+      "slug": "db",
+      "url": "https://db.wd3.myworkdayjobs.com/wday/cxs/db/DBWebsite/jobs",
+      "method": "POST",
+      "tier": "Tier 2 - Banking Tech GCC",
+      "domain": "Banking Technology GCC",
+      "comp_band": "₹30L-₹65L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://db.wd3.myworkdayjobs.com/DBWebsite",
+      "india_applied_facets": {
+        "Country": [
+          "c4f78be1a8f14da0ab49ce1162348a5e"
+        ]
+      }
+    },
+    {
+      "name": "Morgan Stanley",
+      "ats_type": "workday",
+      "slug": "ms",
+      "url": "https://ms.wd5.myworkdayjobs.com/wday/cxs/ms/External/jobs",
+      "method": "POST",
+      "tier": "Tier 1 - Banking Tech GCC",
+      "domain": "Investment Banking & Quant Tech",
+      "comp_band": "₹40L-₹85L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://ms.wd5.myworkdayjobs.com/External",
+      "india_applied_facets": {
+        "Location_Country": [
+          "c4f78be1a8f14da0ab49ce1162348a5e"
+        ]
+      }
+    },
+    {
+      "name": "Wells Fargo",
+      "ats_type": "workday",
+      "slug": "wf",
+      "url": "https://wf.wd1.myworkdayjobs.com/wday/cxs/wf/wellsfargojobs/jobs",
+      "method": "POST",
+      "tier": "Tier 2 - Banking Tech GCC",
+      "domain": "Banking & Engineering GCC",
+      "comp_band": "₹30L-₹62L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://wf.wd1.myworkdayjobs.com/wellsfargojobs",
+      "india_applied_facets": {
+        "locationCountry": [
+          "c4f78be1a8f14da0ab49ce1162348a5e"
+        ]
+      }
+    },
+    {
+      "name": "Capital One",
+      "ats_type": "workday",
+      "slug": "capitalone",
+      "url": "https://capitalone.wd12.myworkdayjobs.com/wday/cxs/capitalone/Capital_One/jobs",
+      "method": "POST",
+      "tier": "Tier 1 - Global Fintech",
+      "domain": "Cloud-Native Banking & ML",
+      "comp_band": "₹38L-₹78L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://capitalone.wd12.myworkdayjobs.com/Capital_One",
+      "india_applied_facets": {
+        "locations": [
+          "0f0572524957105948f71e0c0ba44c1d"
+        ]
+      }
+    },
+    {
+      "name": "BlackRock",
+      "ats_type": "workday",
+      "slug": "blackrock",
+      "url": "https://blackrock.wd1.myworkdayjobs.com/wday/cxs/blackrock/BlackRock_Professional/jobs",
+      "method": "POST",
+      "tier": "Tier 1 - Fintech & Data GCC",
+      "domain": "Aladdin Platform & Asset Mgmt",
+      "comp_band": "₹35L-₹75L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://blackrock.wd1.myworkdayjobs.com/BlackRock_Professional",
+      "india_applied_facets": {
+        "locations": [
+          "131d7f8fcf9f0108d331d757f750f5cd",
+          "131d7f8fcf9f01c37cbb7257f7507dcd",
+          "21690a179f6401eb5b518547bb009a8c",
+          "131d7f8fcf9f014033ba3257f75037cd"
+        ]
+      }
+    },
+    {
+      "name": "State Street",
+      "ats_type": "workday",
+      "slug": "statestreet",
+      "url": "https://statestreet.wd1.myworkdayjobs.com/wday/cxs/statestreet/Global/jobs",
+      "method": "POST",
+      "tier": "Tier 2 - Banking Tech GCC",
+      "domain": "Institutional FinTech GCC",
+      "comp_band": "₹26L-₹55L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://statestreet.wd1.myworkdayjobs.com/Global",
+      "india_applied_facets": {
+        "Location_Country": [
+          "c4f78be1a8f14da0ab49ce1162348a5e"
+        ]
+      }
+    },
+    {
+      "name": "LSEG",
+      "ats_type": "workday",
+      "slug": "lseg",
+      "url": "https://lseg.wd3.myworkdayjobs.com/wday/cxs/lseg/Careers/jobs",
+      "method": "POST",
+      "tier": "Tier 2 - Fintech & Data GCC",
+      "domain": "Financial Markets & Data GCC",
+      "comp_band": "₹28L-₹60L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://lseg.wd3.myworkdayjobs.com/Careers",
+      "india_applied_facets": {
+        "locationCountry": [
+          "c4f78be1a8f14da0ab49ce1162348a5e"
+        ]
+      }
+    },
+    {
+      "name": "Amgen",
+      "ats_type": "workday",
+      "slug": "amgen",
+      "url": "https://amgen.wd1.myworkdayjobs.com/wday/cxs/amgen/Careers/jobs",
+      "method": "POST",
+      "tier": "Tier 2 - Global Tech GCC",
+      "domain": "Biotech Engineering & AI GCC",
+      "comp_band": "₹30L-₹62L",
+      "market": "India / US / Global",
+      "regions": "India,US,Global",
+      "career_url": "https://amgen.wd1.myworkdayjobs.com/Careers",
+      "india_applied_facets": {
+        "LocationCountry": [
+          "c4f78be1a8f14da0ab49ce1162348a5e"
+        ]
+      }
     }
   ]
 }

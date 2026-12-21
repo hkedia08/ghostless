@@ -272,6 +272,9 @@ MIGRATIONS: list[list[str]] = [
             PRIMARY KEY(company_key,day,visitor_hash))""",
         "CREATE INDEX idx_request_vote_day ON company_request_votes(day)",
     ],
+    [
+        "ALTER TABLE job_observations ADD COLUMN age_floor_since TEXT NOT NULL DEFAULT ''",
+    ],
 ]
 
 SCHEMA_VERSION = len(MIGRATIONS)

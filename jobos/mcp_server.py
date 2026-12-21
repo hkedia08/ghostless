@@ -21,8 +21,8 @@ from typing import Any
 
 from . import scout
 from .db import get_conn, init_db, visible_jobs_sql
-from .ghost_xray import ALLOWED_ATS_HOSTS, GHOST_AGE_THRESHOLD_DAYS, HIDDEN_REPOST_GAP_DAYS, _safe_http_url, parse_iso_datetime
-from .live_index import initialize_public_index, load_public_catalog, query_ghost_index
+from .ghost_xray import GHOST_AGE_THRESHOLD_DAYS, HIDDEN_REPOST_GAP_DAYS, _safe_http_url, parse_iso_datetime
+from .live_index import initialize_public_index, load_public_catalog, public_ats_hosts, query_ghost_index
 from .scanner import search_terms
 
 SERVER_INFO = {
@@ -219,6 +219,8 @@ def _evidence(job: dict) -> dict:
     updated = parse_iso_datetime(job.get("updated_at"))
     checked = job.get("source_last_checked_at")
     basis = "first_published_at" if published and published <= now else "updated_at" if updated and updated <= now else "unknown"
+    if job.get("ats_type") == "workday" and basis == "unknown" and job.get("days_open") is not None:
+        basis = "workday_lower_bound" if job.get("age_clamped") else "workday_relative"
     if not job.get("date_known", True) or basis == "unknown":
         basis = "unknown"
         job.update(days_open=None, freshness_tier="UNKNOWN")
@@ -358,7 +360,7 @@ def tool_search_fresh_jobs(args: dict[str, Any]) -> dict[str, Any]:
             SELECT j.job_hash, j.company_name, j.title, j.location, j.region, j.work_mode,
                    j.ats_type, j.url, j.days_open, j.freshness_tier, j.repost_count,
                    j.ghost_reason, j.first_published_at, j.updated_at, j.first_seen_at, j.last_seen_at, j.fit_score, j.salary_text,
-                   j.date_known, j.description_snippet,
+                   j.date_known, j.description_snippet, j.age_floor_since <> '' AS age_clamped,
                    c.health_ok AS source_health_ok, c.last_checked_at AS source_last_checked_at
             FROM jobs j
             JOIN companies c ON c.name = j.company_name
@@ -416,7 +418,7 @@ def tool_check_company_jobs(args: dict[str, Any]) -> dict[str, Any]:
             SELECT job_hash, title, location, region, work_mode, ats_type, url,
                    days_open, freshness_tier, repost_count, ghost_reason,
                    first_published_at, updated_at, first_seen_at, last_seen_at, fit_score, salary_text, department,
-                   date_known, COUNT(*) OVER () AS matched_total
+                   date_known, age_floor_since <> '' AS age_clamped, COUNT(*) OVER () AS matched_total
             FROM jobs
             WHERE {" AND ".join(where)}
             ORDER BY days_open ASC NULLS LAST, fit_score DESC, job_hash
@@ -462,9 +464,10 @@ def tool_list_supported_ats(_args: dict[str, Any]) -> dict[str, Any]:
                 "api_host": "api.smartrecruiters.com",
                 "verified_boards": by_ats.get("smartrecruiters", 0),
             },
+            {"ats": "workday", "api_host": "{tenant}.wd{cluster}.myworkdayjobs.com", "verified_boards": by_ats.get("workday", 0)},
         ],
-        "local_scanner_additional_ats": ["workday", "workable", "oracle_hcm"],
-        "allowed_ats_hosts": sorted(ALLOWED_ATS_HOSTS),
+        "local_scanner_additional_ats": ["workable", "oracle_hcm"],
+        "allowed_ats_hosts": list(public_ats_hosts()),
         "total_verified_public_boards": len(catalog),
         "ghost_xray_rules": {
             "fresh_max_days": 3,
@@ -480,7 +483,7 @@ def _job_summary(job: dict[str, Any]) -> dict[str, Any]:
     keys = (
         "job_hash", "company_name", "title", "location", "department", "url", "ats_type", "freshness_tier",
         "days_open", "repost_count", "first_published_at", "updated_at", "first_seen_at", "last_seen_at",
-        "source_health_ok", "source_last_checked_at",
+        "source_health_ok", "source_last_checked_at", "age_clamped",
     )
     return _evidence({k: job.get(k) for k in (*keys, "date_known")})
 

@@ -58,7 +58,7 @@ from .live_index import (
     initialize_public_index,
 )
 from .scanner import fetch_feed, listing_identity, make_job_hash, normalize_location, run_full_scan, score_job, search_terms
-from . import admin_routes, analytics, cards, checker, company_requests, history, saas, scout, scout_ai, seo
+from . import admin_routes, analytics, cards, checker, company_requests, ext_api, history, saas, scout, scout_ai, seo
 from .saas.billing import monthly_prices
 from .seo import _public_base_url
 
@@ -188,6 +188,7 @@ async def _lifespan(_app: FastAPI):
     _ready.cache_clear()
     _app.state.export_lanes = {"free": anyio.CapacityLimiter(2), "pro": anyio.CapacityLimiter(4)}
     _app.state.probe_gate = asyncio.Semaphore(4)
+    _app.state.ext_limiter = ext_api.SlidingWindowLimiter()
     _app.state.request_locks = [asyncio.Lock() for _ in range(32)]
     scheduler_task = None
     inbox_task = None
@@ -247,6 +248,7 @@ app.include_router(seo.router)
 app.include_router(checker.router)
 app.include_router(admin_routes.router)
 app.include_router(company_requests.router)
+app.include_router(ext_api.router)
 saas.install(app)
 
 
@@ -259,7 +261,7 @@ async def _security_headers(request: Request, call_next):
         # A crawl can publish while the query runs. Never promote a cold response mid-request.
         request.state.cacheable_index = _cacheable_index_read(request)
     if _is_demo() and request.url.path.startswith("/api/") and not (
-        request.url.path.startswith(("/api/jobs/hubs/", "/api/account", "/api/events"))
+        request.url.path.startswith(("/api/jobs/hubs/", "/api/account", "/api/events", "/api/ext/"))
         or request.url.path in {"/api/report", "/api/ghost-index.csv", "/api/check-url", "/api/alerts/subscribe"}
         or re.fullmatch(r"/api/companies/[^/]+", request.url.path)
     ):
@@ -285,6 +287,8 @@ async def _security_headers(request: Request, call_next):
             max_age=86400 * 7,
         )
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    if request.url.path.startswith("/api/ext/"):
+        ext_api.response_headers(request, response)
     if index_read:
         response.headers["Vary"] = "Accept-Encoding, Cookie, Authorization"
         if (not request.state.cacheable_index or not _cacheable_index_read(request)
@@ -792,7 +796,7 @@ def api_rss_feed(
         cursor = conn.execute(
             f"""
             SELECT j.job_hash, j.company_name, j.title, j.location, j.region, j.ats_type, j.url,
-                   j.first_published_at,
+                   j.first_published_at, j.age_floor_since,
                    j.days_open, j.freshness_tier, j.repost_count, j.ghost_reason,
                    j.fit_score, j.work_mode, j.salary_text, j.department
             FROM jobs j
@@ -847,7 +851,7 @@ def api_rss_feed(
         pub_dt = parse_iso_datetime(r["first_published_at"])
         pub_date = f"      <pubDate>{format_datetime(pub_dt)}</pubDate>\n" if pub_dt else ""
         tier_label = r["freshness_tier"] or "ACTIVE"
-        days = f"{r['days_open']}d" if r["days_open"] is not None else "age unknown"
+        days = f"{r['days_open']}{'+' if r['age_floor_since'] else ''}d" if r["days_open"] is not None else "age unknown"
         desc_bits = [
             f"{r['company_name']} — {r['title']}",
             f"Location: {normalize_location(r['location'], r['work_mode']) or 'Unspecified'}",
@@ -1197,7 +1201,7 @@ def api_scout_feed(
             details.append("Excluded phrases not found: " + ", ".join(match["excluded_not_found"]))
         if match["unclear_work_mode"]:
             details.append("Unclear work-mode mention, not counted: " + " · ".join(match["unclear_work_mode"]))
-        age = f"{job['days_open']}d" if job["days_open"] is not None else "age unknown"
+        age = f"{job['days_open']}{'+' if job.get('age_clamped') else ''}d" if job["days_open"] is not None else "age unknown"
         details.append(
             f"Date signal: {job['freshness_tier'] or 'Unknown'} · {age} · "
             + (f"first indexed {first_seen} (not a publication date)" if first_seen else "first indexed time unknown")

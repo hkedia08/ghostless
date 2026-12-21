@@ -13,10 +13,11 @@ an HR system sync. Confirm availability on the official listing.
 | `first_published_at` | Original ATS publication timestamp when supplied. Unavailable is not “today”. On repeat crawls retain the original publication evidence. |
 | `updated_at` | ATS update timestamp when available. Some adapters repeat publication when no update is given. The URL checker shows missing updates as Unknown. |
 | `last_seen_at` / `source_checked_at` | Last observation of the listing / latest company check, respectively. Check success is separate. Scout requires a successful, valid check no earlier than the last observation, neither in the future. |
-| `days_open` | Whole elapsed UTC days since publication, falling back to an ATS update, never since first observation. `date_basis` in MCP identifies `first_published_at`, `updated_at` or `unknown`. The checker does not infer days open from an update alone. |
+| `days_open` | Whole elapsed UTC days since publication, falling back to an ATS update or Workday's relative age, never to observation alone. MCP `date_basis` is `first_published_at`, `updated_at`, `workday_relative`, `workday_lower_bound` or `unknown`. The checker does not infer days open from an update alone. |
+| `age_clamped` / `age_floor_since` | A Workday `30+` label is a minimum. Add elapsed whole days since the first such label, not earlier observations before the clamp. At 16 elapsed days the minimum is 46 days. Exclude lower bounds from exact age medians. Relative labels never supply publication or update timestamps, RSS publication dates or email eligibility. |
 | `repost_count` | Count of observed update advances with a gap of at least seven days from publication or the previous update. This is not the number of proven reposts. |
 | `unknown` / `UNKNOWN` | No usable ATS age signal: null age, `date_known=0`. Never counted as fresh. Included in inventory denominators, excluded from median ages. |
-| `companies.truncated` | Incomplete SmartRecruiters coverage: a bounded sample or unverified legacy first page. A subsequent confirmed complete fetch clears the flag. Unseen jobs cannot be closed by a partial response. |
+| `companies.truncated` | Incomplete SmartRecruiters or Workday coverage: a bounded sample or unverified page. A subsequent confirmed complete fetch clears the flag. Unseen jobs cannot be closed by a partial response. |
 
 ## Tier precedence
 
@@ -93,6 +94,11 @@ Report inventory counts include retained observations. Both top-ten lists and
 all platform comparisons (including median ages) use only successful, complete
 boards. SmartRecruiters reads at most ten 100-posting pages per board. Missing
 totals or premature short pages cannot establish complete coverage.
+Workday reads six global pages of 20 plus up to two India pages using exact
+country or location facets. Do not count Indiana as India. Missing totals,
+fewer distinct IDs than reported, mismatched windows or totals of 2,000 or
+more cannot establish completeness. Partial Workday checks persist positive
+observations only, never inferred disappearances or new lineage links.
 
 Company and regional cards and public RSS show one representative per normalized
 company, title and location (case and whitespace insensitive), preferring dated,

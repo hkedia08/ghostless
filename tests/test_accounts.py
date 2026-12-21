@@ -850,7 +850,7 @@ def test_upgrade_real_v1_database_preserves_existing_preferences(empty_db, monke
         aid = data.sign_in(empty_db, "https://idp", "legacy")["account_id"]
         with empty_db.tx() as tx:
             tx.run("UPDATE profiles SET display_name = 'Legacy', inbox_enabled = 1 WHERE account_id = ?", (aid,))
-    assert empty_db.migrate() == empty_db.migrate() == 6
+    assert empty_db.migrate() == empty_db.migrate() == 7
     summary = data.account_summary(empty_db, aid)
     assert summary["profile"]["display_name"] == "Legacy" and summary["profile"]["inbox_enabled"]
     assert not summary["profile"]["email_alerts_enabled"] and summary["profile"]["notification_email"] == ""
@@ -860,7 +860,7 @@ def test_upgrade_real_v1_database_preserves_existing_preferences(empty_db, monke
 
 
 def test_storage_migrations_are_idempotent_and_scope_by_product(db):
-    assert db.migrate() == db.migrate() == 6
+    assert db.migrate() == db.migrate() == 7
     a = data.sign_in(db, "https://idp", "same-subject")
     b = data.sign_in(db, "https://other-idp", "same-subject")
     assert a["account_id"] != b["account_id"] and a["created"] and b["created"]
@@ -877,7 +877,7 @@ def test_storage_migrations_are_idempotent_and_scope_by_product(db):
         assert tx.one("SELECT COUNT(*) AS n FROM accounts")["n"] == 1
 
 
-def test_upgrade_real_v2_database_to_v6(empty_db, monkeypatch):
+def test_upgrade_real_v2_database_to_v7(empty_db, monkeypatch):
     from jobos.saas import storage
 
     with monkeypatch.context() as old:
@@ -886,7 +886,7 @@ def test_upgrade_real_v2_database_to_v6(empty_db, monkeypatch):
         aid = data.sign_in(empty_db, "https://idp", "existing")["account_id"]
         with empty_db.tx() as tx:
             tx.run("UPDATE profiles SET notification_email='customer@example.test', email_alerts_enabled=1")
-    assert empty_db.migrate() == empty_db.migrate() == 6
+    assert empty_db.migrate() == empty_db.migrate() == 7
     profile = data.account_summary(empty_db, aid)["profile"]
     assert profile["notification_email"] == "customer@example.test" and not profile["notification_email_verified_at"]
     with empty_db.read_tx() as tx:

@@ -1,0 +1,61 @@
+{
+  "manifest_version": 3,
+  "name": "Ghostless — Job Listing Age X-Ray",
+  "short_name": "Ghostless",
+  "version": "1.0.0",
+  "description": "See public job age signals, update gaps and company grades on ATS listings, LinkedIn Jobs and Indeed.",
+  "homepage_url": "https://getghostless.vercel.app",
+  "minimum_chrome_version": "116",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_title": "Ghostless — Job Listing Age X-Ray",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png"
+    }
+  },
+  "permissions": [
+    "storage",
+    "activeTab"
+  ],
+  "host_permissions": [
+    "https://getghostless.vercel.app/*",
+    "https://getghostless.com/*"
+  ],
+  "background": {
+    "service_worker": "sw.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://boards.greenhouse.io/*",
+        "https://job-boards.greenhouse.io/*",
+        "https://jobs.ashbyhq.com/*",
+        "https://jobs.lever.co/*",
+        "https://jobs.smartrecruiters.com/*",
+        "https://*.myworkdayjobs.com/*",
+        "https://www.linkedin.com/jobs/*",
+        "https://linkedin.com/jobs/*",
+        "https://www.indeed.com/*",
+        "https://indeed.com/*",
+        "https://in.indeed.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https://getghostless.vercel.app https://getghostless.com; connect-src 'self' https://getghostless.vercel.app https://getghostless.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none';"
+  },
+  "web_accessible_resources": []
+}

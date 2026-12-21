@@ -184,9 +184,12 @@ def _fetch(url: str) -> dict:
     return data
 
 
-# Ashby exposes a whole board. Retain only compact public evidence, not job descriptions.
-_cache: OrderedDict[str, tuple[float, dict[str, Verdict]]] = OrderedDict()
+# Cache only successful public evidence. History and per-request permissions stay outside.
+_cache: OrderedDict[tuple[str, str, str], tuple[float, Verdict]] = OrderedDict()
+_CACHE_TTL = 600
+_CACHE_LIMIT = 500
 _lock = threading.Lock()
+_fetch_locks = [threading.Lock() for _ in range(32)]
 
 
 def lookup(ats: str, slug: str, job_id: str, request: Request, *, submitted: bool = False) -> Verdict:
@@ -201,16 +204,36 @@ def _lookup_ats(ats: str, slug: str, job_id: str, request: Request, *, submitted
         ats, slug, job_id = _identifier(ats, slug, job_id)
     except ValueError as exc:
         raise HTTPException(404, _INVALID) from exc
+    key = (ats, slug.lower(), job_id)
+    # Coalesce simultaneous misses; Ashby returns a whole board for every ID.
+    lane = key[:2] if ats == "ashby" else key
+    with _fetch_locks[hash(lane) % len(_fetch_locks)]:
+        with _lock:
+            hit = _cache.get(key)
+            if hit and hit[0] > time.monotonic():
+                _cache.move_to_end(key)
+                return hit[1]
+        if not submitted:
+            saas.RUNTIME.throttle("url_check", ip, 20)
+        result = _fetch_verdicts(ats, slug, job_id)
+        if job_id not in result:
+            raise HTTPException(404, _NOT_FOUND)
+        with _lock:
+            expiry = time.monotonic() + _CACHE_TTL
+            for identifier, verdict in result.items():
+                entry = (ats, slug.lower(), identifier)
+                _cache[entry] = (expiry, verdict)
+                _cache.move_to_end(entry)
+            _cache.move_to_end(key)
+            while len(_cache) > _CACHE_LIMIT:
+                _cache.popitem(last=False)
+    if submitted:
+        _record_discovery(ats, slug)
+    return result[job_id]
+
+
+def _fetch_verdicts(ats: str, slug: str, job_id: str) -> dict[str, Verdict]:
     url = _APIS[ats].format(slug=slug, job_id=job_id)
-    with _lock:
-        hit = _cache.get(url)
-        if hit and hit[0] > time.monotonic():
-            _cache.move_to_end(url)
-            if job_id not in hit[1]:
-                raise HTTPException(404, _NOT_FOUND)
-            return hit[1][job_id]
-    if not submitted:
-        saas.RUNTIME.throttle("url_check", ip, 20)
     try:
         data = _fetch(url)
         if ats == "ashby":
@@ -227,16 +250,7 @@ def _lookup_ats(ats: str, slug: str, job_id: str, request: Request, *, submitted
     except (httpx.HTTPError, ValueError, TypeError, OSError, OverflowError, RecursionError) as exc:
         logger.warning("Job date lookup unavailable (%s)", type(exc).__name__)
         raise HTTPException(502, "The ATS could not be checked. Please try again later.") from exc
-    with _lock:
-        _cache[url] = (time.monotonic() + 900, result)
-        _cache.move_to_end(url)
-        while len(_cache) > 64:
-            _cache.popitem(last=False)
-    if job_id not in result:
-        raise HTTPException(404, _NOT_FOUND)
-    if submitted:
-        _record_discovery(ats, slug)
-    return result[job_id]
+    return result
 
 
 def _record_discovery(ats: str, slug: str) -> None:
