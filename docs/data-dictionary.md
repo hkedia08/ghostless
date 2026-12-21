@@ -16,6 +16,7 @@ an HR system sync. Confirm availability on the official listing.
 | `days_open` | Whole elapsed UTC days since publication, falling back to an ATS update, never since first observation. `date_basis` in MCP identifies `first_published_at`, `updated_at` or `unknown`. The checker does not infer days open from an update alone. |
 | `repost_count` | Count of observed update advances with a gap of at least seven days from publication or the previous update. This is not the number of proven reposts. |
 | `unknown` / `UNKNOWN` | No usable ATS age signal: null age, `date_known=0`. Never counted as fresh. Included in inventory denominators, excluded from median ages. |
+| `companies.truncated` | Incomplete SmartRecruiters coverage: a bounded sample or unverified legacy first page. A subsequent confirmed complete fetch clears the flag. Unseen jobs cannot be closed by a partial response. |
 
 ## Tier precedence
 
@@ -66,6 +67,17 @@ These signals do not establish work authorization, residence or remote eligibili
 | `remote` | Remote, anywhere, worldwide, global or a scanner work-mode hint. Scout uses only explicit title/location labels, not the inferred hint. |
 
 ## Operational scope
+
+Report inventory counts include retained observations. Both top-ten lists and
+all platform comparisons (including median ages) use only successful, complete
+boards. SmartRecruiters reads at most ten 100-posting pages per board. Missing
+totals or premature short pages cannot establish complete coverage.
+
+Company and regional cards and public RSS show one representative per normalized
+company, title and location (case and whitespace insensitive), preferring dated,
+fresher listings. This display rule does not merge underlying requisitions or
+change raw inventory counts. A literal `N/A` location displays as `Unspecified`.
+RSS item publication dates are omitted when the ATS supplies no publication time.
 
 `/healthz` → `indexing.by_ats` summarizes the current or last public crawl. `boards_err`
 includes `skipped` during cooldown. `retries` counts additional attempts; `parse_errors`

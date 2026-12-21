@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from jobos import server
 from jobos.db import active_db_path, get_conn
 from jobos.demo_seed import seed_demo_db
 from jobos.doctor import run_doctor
-from jobos.scanner import STUDENT_ROLE, is_tech_student, score_job, search_match, search_terms, tech_priority
+from jobos.scanner import STUDENT_ROLE, is_tech_student, parse_jobs_from_response, score_job, search_match, search_terms, tech_priority
 from jobos.server import app
 
 
@@ -89,6 +90,22 @@ def test_scout_snapshot_rejects_unproven_source_timestamp(demo_client, monkeypat
     conn.commit()
     conn.close()
     assert all(row["scout_source_verified"] for row in demo_client.get("/api/scout/snapshot").json()["items"])
+
+
+@pytest.mark.parametrize("place,expected", [
+    ("India (Remote)", "India (Remote)"), ("REMOTE - India", "REMOTE - India"),
+    ("Delhi (Hybrid) (Hybrid)", "Delhi (Hybrid)"), ("Pune", "Pune (Remote)"),
+])
+def test_provider_remote_hint_is_not_appended_twice(place, expected):
+    source = {"title": "Engineer", "location": place, "jobUrl": "https://jobs.example.test/1", "isRemote": True}
+    [job] = parse_jobs_from_response("ashby", {}, json.dumps({"jobs": [source]}), 200, strict=True)
+    assert job["location"] == expected
+
+
+def test_missing_greenhouse_place_is_unspecified():
+    source = {"title": "Engineer", "location": {"name": " N/A "}, "absolute_url": "https://jobs.example.test/1"}
+    [job] = parse_jobs_from_response("greenhouse", {}, json.dumps({"jobs": [source]}), 200, strict=True)
+    assert job["location"] == "Unspecified"
 
 
 def test_score_job_default_swe_and_ghost_penalty() -> None:

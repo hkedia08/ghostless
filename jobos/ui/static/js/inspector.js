@@ -1,0 +1,113 @@
+import { S, esc, pingEvent, safeUrl } from './core.js';
+import { atsLabel, freshnessBadge, hasAtsDate, isExampleJob, listingAge, locationLabel, monogram, salaryLabel } from './feeds-metrics.js';
+import { getLocalStatus } from './storage.js';
+import { markJobStatus } from './job-actions.js';
+import { copyText, openJobDetail } from './drawers.js';
+import { atsTime, dateLabel, listingTimeline } from './timeline.js';
+import { W } from './workspace.js';
+
+const desktop = matchMedia('(min-width: 1024px)');
+
+function copyReceipt(job) {
+  const days = hasAtsDate(job) ? listingAge(job) : null;
+  const link = safeUrl(job.url) ? new URL(job.url).href : '';
+  const text = [
+    `Ghostless X-Ray · ${job.title} at ${job.company_name}`,
+    `Published: ${dateLabel(atsTime(job.first_published_at))} · Updated: ${dateLabel(atsTime(job.updated_at))}`,
+    `ATS age: ${days === null ? 'Unknown' : days + 'd'} · ${atsLabel(job.ats_type)}`,
+    'ATS date signals, not proof of fake jobs.',
+    job.source_health_ok === 0 ? 'Latest source check failed; availability is unconfirmed.' : '', link,
+  ].filter(Boolean).join('\n');
+  pingEvent('copy_summary');
+  return copyText(text, 'X-Ray receipt copied');
+}
+
+function showInspector(panel, job) {
+  const link = safeUrl(job.url);
+  const saved = (S.mode === 'live_index' ? getLocalStatus(job.job_hash) : job.status) === 'SAVED';
+  panel.innerHTML = `
+    <div class="inspector-header">
+      <h2 id="inspectorTitle">Live X-Ray</h2>
+      <span class="key-hint"><kbd>J</kbd> <kbd>K</kbd> Navigate</span>
+    </div>
+    <div class="inspector-body">
+      <div class="inspector-source">${monogram(job.company_name)}
+        <strong>${esc(job.company_name)}</strong><span class="badge">${esc(atsLabel(job.ats_type))}</span>
+      </div>
+      <h3 aria-live="polite">${esc(job.title)}</h3>
+      <div class="comp-row">${locationLabel(job)}</div>
+      <div class="job-signals">${freshnessBadge(job)}${salaryLabel(job)}</div>
+      ${listingTimeline(job.first_published_at, job.updated_at)}
+      <p class="inspector-note">ATS date signals, not proof of fake jobs.${job.source_health_ok === 0
+        ? ' Latest source check failed. Confirm availability with the employer.' : ''}</p>
+      <div class="inspector-actions">
+        ${link ? `<a class="pill-btn primary" href="${link}" target="_blank" rel="noopener noreferrer" data-event="apply">Direct Apply ↗</a>`
+          : '<span>Link unavailable</span>'}
+        ${W.authed ? `<button class="pill-btn" data-ws="track" data-job="${esc(job.job_hash)}" title="Save to Workspace">Save / Track</button>`
+          : `<button class="pill-btn" data-inspector-save aria-pressed="${saved}" title="Save on this browser">${saved ? 'Saved locally' : 'Save / Track'}</button>`}
+        <button class="pill-btn" data-copy-receipt>Copy X-Ray Receipt</button>
+      </div>
+    </div>`;
+  panel.querySelector('[data-copy-receipt]').addEventListener('click', () => copyReceipt(job));
+  panel.querySelector('[data-inspector-save]')?.addEventListener('click', () =>
+    markJobStatus(job.job_hash, saved ? 'NEW' : 'SAVED'));
+  if (S.mode === 'live_index') {
+    const form = document.getElementById('companyAlert').content.querySelector('form').cloneNode(true);
+    form.dataset.value = job.company_name;
+    form.querySelector('strong').textContent = `Get fresh ≤72h roles at ${job.company_name}`;
+    form.elements.email.setAttribute('aria-label', 'Company alert email');
+    form.querySelector('button').disabled = false;
+    panel.append(form);
+  }
+  panel.scrollTop = 0;
+}
+
+function selectRow(row) {
+  const panel = document.getElementById('inspector');
+  if (!panel || !row?.isConnected) return;
+  const job = S.loadedJobs.find(item => item.job_hash === row.dataset.job);
+  if (!job || isExampleJob(job)) return;
+  const current = document.querySelector('.opening-list [aria-current="true"]');
+  if (row === current && panel.hasChildNodes()) return;
+  current?.removeAttribute('aria-current');
+  row.setAttribute('aria-current', 'true');
+  if (desktop.matches) showInspector(panel, job);
+}
+
+export function initInspector(preferredHash) {
+  const rows = document.querySelectorAll('.opening-list .job-card');
+  const preferred = preferredHash && [...rows].find(row => row.dataset.job === preferredHash);
+  selectRow(preferred || rows[0]);
+}
+
+desktop.addEventListener('change', () => {
+  const panel = document.getElementById('inspector');
+  if (!panel) return;
+  if (desktop.matches) selectRow(document.querySelector('.opening-list [aria-current="true"]'));
+  else panel.replaceChildren();
+});
+
+export function navigateRows(event) {
+  if (S.view !== 'jobs' || !['j', 'k', 'ArrowDown', 'ArrowUp'].includes(event.key) ||
+      event.target.closest('details[open]')) return;
+  const rows = [...document.querySelectorAll('.opening-list .job-card')];
+  if (!rows.length) return;
+  event.preventDefault();
+  const current = rows.findIndex(row => row.hasAttribute('aria-current'));
+  const delta = event.key === 'j' || event.key === 'ArrowDown' ? 1 : -1;
+  const next = rows[Math.max(0, Math.min(rows.length - 1, current + delta))];
+  selectRow(next);
+  next.querySelector('.role-btn').focus({preventScroll: true});
+  next.scrollIntoView({block: 'nearest'});
+}
+
+export function activateRow(target) {
+  const row = target.closest('.opening-list .job-card');
+  if (!row || (target.closest('button, a, details') && !target.closest('[data-detail]'))) return false;
+  selectRow(row);
+  if (!desktop.matches || target.closest('.evidence-button')) {
+    if (!target.closest('button')) row.querySelector('.role-btn').focus({preventScroll: true});
+    openJobDetail(row.dataset.job);
+  }
+  return true;
+}

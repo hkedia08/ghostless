@@ -14,7 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from jobos import live_index as live
-from jobos import scanner
+from jobos import scanner, seo
 from jobos.crawl import COOLDOWN, FAILURE_THRESHOLD, MAX_ATTEMPTS, CrawlPolicy, retry_after
 from jobos.db import get_conn
 from jobos.server import app
@@ -200,6 +200,66 @@ def test_invalid_listing_encoding_does_not_rollback_other_boards(catalog):
     assert result["by_ats"]["lever"]["parse_errors"] == 2
     with closing(get_conn()) as conn:
         assert conn.execute("SELECT company_name FROM jobs").fetchone()[0] == "healthy"
+
+
+def test_smartrecruiters_truncation_excludes_newest_page_and_recovers(catalog, monkeypatch):
+    boards = [{"name": name, "ats_type": "smartrecruiters", "slug": name,
+               "url": f"https://api.smartrecruiters.com/v1/companies/{name}/postings?limit=100"}
+              for name in ("Partial", "Complete")]
+    live.initialize_public_index(boards)
+    retained = {"title": "Software Engineer", "url": "https://jobs.example.test/retained"}
+    live._persist_batch_results([(boards[0], [retained], True)])
+    calls = []
+    now = datetime.now(UTC)
+
+    def handler(request):
+        slug = request.url.path.split("/")[-2]
+        offset = int(request.url.params["offset"])
+        assert request.url.params["limit"] == "100"
+        calls.append((slug, offset))
+        total = 101 if slug == "Partial" else 12
+        days = 1 if slug == "Partial" else 35
+        return httpx.Response(200, json={
+            "totalFound": total, "offset": offset,
+            "content": [{"id": str(i), "name": f"Software Engineer {i}", "company": {"identifier": slug},
+                         "releasedDate": (now - timedelta(days=days)).isoformat()}
+                        for i in range(offset, min(total, offset + 100))],
+        })
+
+    with monkeypatch.context() as limited:
+        limited.setattr(scanner, "SMART_MAX_PAGES", 1)
+        run(catalog, boards, Simulation(), handler)
+    assert calls == [("Partial", 0), ("Complete", 0)]
+    snap = seo.rebuild_seo_snapshot()
+    assert snap.companies["partial"].truncated and snap.companies["partial"].total_open == 101
+    assert [c.name for c in snap.freshest] == [c.name for c in snap.longest_sitting] == ["Complete"]
+    platform = next(p for p in snap.report.platforms if p.ats_type == "smartrecruiters")
+    assert (platform.board_count, platform.total_roles, platform.median_days_open, platform.fresh_pct) == (1, 12, 35, 0)
+    assert "/companies/partial" not in seo._study(snap)
+    calls.clear()
+    run(catalog, boards, Simulation(), handler)
+    assert calls == [("Partial", 0), ("Partial", 100), ("Complete", 0)]
+    snap = seo.get_seo_snapshot()
+    assert not snap.companies["partial"].truncated and snap.freshest[0].name == "Partial"
+    with closing(get_conn()) as conn:
+        assert conn.execute("SELECT status FROM jobs WHERE url=?", (retained["url"],)).fetchone()[0] == "CLOSED"
+        assert conn.execute("SELECT COUNT(*) FROM jobs WHERE status='NEW' AND company_name='Partial'").fetchone()[0] == 101
+
+
+def test_smartrecruiters_invalid_second_page_keeps_prior_snapshot(catalog):
+    source = {"name": "Sample", "ats_type": "smartrecruiters", "slug": "Sample",
+              "url": "https://api.smartrecruiters.com/v1/companies/Sample/postings"}
+    live.initialize_public_index([source])
+    live._persist_batch_results([(source, [{"title": "Software Engineer", "url": "https://jobs.example.test/old"}], True)])
+
+    def repeated_page(request):
+        return httpx.Response(200, json={"totalFound": 200, "content": [
+            {"id": str(i), "name": f"Software Engineer {i}"} for i in range(100)]})
+
+    result = run(catalog, [source], Simulation(), repeated_page)
+    assert result["boards_err"] == 1 and not result["new_jobs"]
+    with closing(get_conn()) as conn:
+        assert [r[0] for r in conn.execute("SELECT url FROM jobs WHERE status='NEW'")] == ["https://jobs.example.test/old"]
 
 
 @pytest.mark.parametrize("total,complete", [(20, True), (120, False)])

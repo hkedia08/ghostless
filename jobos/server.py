@@ -23,7 +23,8 @@ from xml.sax.saxutils import escape as xml_escape
 
 import anyio
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .applier import append_to_job_tracker, fill_ats_form, load_profile
@@ -49,14 +50,14 @@ from .db import (
     visible_jobs_sql,
 )
 from .ghost_xray import _safe_http_url, parse_iso_datetime
-from .http_policy import client_ip, require_origin, script_nonce, trusted_scripts
+from .http_policy import STATIC_DIR, asset_version, client_ip, require_origin, script_nonce, trusted_scripts
 from .live_index import (
     LIVE_INDEX_STATE,
     live_index_background_loop,
     query_ghost_index,
     initialize_public_index,
 )
-from .scanner import fetch_feed, make_job_hash, run_full_scan, score_job, search_terms
+from .scanner import fetch_feed, listing_identity, make_job_hash, normalize_location, run_full_scan, score_job, search_terms
 from . import checker, saas, scout, scout_ai, seo
 from .saas.billing import monthly_prices
 from .seo import _public_base_url
@@ -187,6 +188,7 @@ async def _lifespan(_app: FastAPI):
     await asyncio.to_thread(init_db)
     await asyncio.to_thread(saas.init_runtime)
     _cached_metrics.cache_clear()
+    _cached_jobs.cache_clear()
     _ready.cache_clear()
     _app.state.export_lanes = {"free": anyio.CapacityLimiter(2), "pro": anyio.CapacityLimiter(4)}
     scheduler_task = None
@@ -230,6 +232,7 @@ async def _lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Ghostless API", version="3.1.0", lifespan=_lifespan)
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 app.include_router(seo.router)
 app.include_router(checker.router)
 saas.install(app)
@@ -239,6 +242,10 @@ saas.install(app)
 async def _security_headers(request: Request, call_next):
     tok = None
     new_sid = None
+    index_read = request.method == "GET" and request.url.path in _INDEX_READS
+    if index_read:
+        # A crawl can publish while the query runs. Never promote a cold response mid-request.
+        request.state.cacheable_index = _cacheable_index_read(request)
     if _is_demo() and request.url.path.startswith("/api/") and not (
         request.url.path.startswith(("/api/jobs/hubs/", "/api/account", "/api/events"))
         or request.url.path in {"/api/report", "/api/ghost-index.csv", "/api/check-url", "/api/alerts/subscribe"}
@@ -266,6 +273,19 @@ async def _security_headers(request: Request, call_next):
             max_age=86400 * 7,
         )
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    if index_read:
+        response.headers["Vary"] = "Accept-Encoding, Cookie, Authorization"
+        if (not request.state.cacheable_index or not _cacheable_index_read(request)
+                or "set-cookie" in response.headers or response.status_code not in {200, 304}):
+            response.headers["Cache-Control"] = "private, no-store"
+            if "etag" in response.headers:
+                del response.headers["etag"]
+        else:
+            response.headers["Cache-Control"] = "public, max-age=30, s-maxage=120, stale-while-revalidate=300"
+    if request.url.path.startswith("/static/") and response.status_code in {200, 304}:
+        # Relative ES imports don't inherit the entry script's version; revalidate those with ETags.
+        versioned = request.query_params.get("v") == asset_version()
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable" if versioned else "public, no-cache"
     response.headers.setdefault("Referrer-Policy", "no-referrer")
     response.headers["X-Frame-Options"] = "DENY"
     content_type = response.headers.get("content-type", "").split(";")[0]
@@ -532,6 +552,7 @@ def serve_ui(request: Request):
             .replace("<!-- THEME_HEAD -->", seo.theme_head(), 1)
             .replace("<!-- ACTIONS -->", seo.actions(), 1)
             .replace("<!-- SEARCH_ALERT -->", seo.alert_form("query", "", "Email me new ≤72h matches for this search"), 1)
+            .replace("<!-- COMPANY_ALERT -->", seo.alert_form("company", "", ""), 1)
             .replace("<!-- THEME_BUTTON -->", seo.THEME_BUTTON, 1)
             .replace("<!-- SEO_METADATA -->", _seo_metadata(request.url.path), 1))
 
@@ -656,8 +677,25 @@ def api_track_event(body: EventPing, request: Request):
     return {"ok": True, "counted": True}
 
 
+_INDEX_READS = frozenset({"/api/jobs", "/api/companies", "/api/ghost-index", "/api/feed.xml"})
+
+
+def _cacheable_index_read(request: Request) -> bool:
+    if not _is_live_index() or "cookie" in request.headers or "authorization" in request.headers:
+        return False
+    snap = seo.get_seo_snapshot()
+    return bool(snap and snap.total_jobs and not seo._cold(snap))
+
+
+def _index_response(request: Request, response: Response) -> Response:
+    if request.state.cacheable_index and _cacheable_index_read(request):
+        return seo._cached(request, response)
+    return response
+
+
 @app.get("/api/ghost-index")
 def api_ghost_index(
+    request: Request,
     q: str = "",
     sort: str = "ghost_pct",
     min_jobs: int = Query(1, ge=1, le=500),
@@ -666,7 +704,10 @@ def api_ghost_index(
     result = query_ghost_index(q=q, sort=sort, min_jobs=min_jobs, limit=limit)
     for company in result["items"]:
         company["slug"] = seo.canonical_slug(company["company_name"])
-    return result
+    snap = seo.get_seo_snapshot() if _is_live_index() else None
+    if snap:
+        result["generated_at"] = snap.generated_at
+    return _index_response(request, JSONResponse(result))
 
 
 def _csv_cell(value):
@@ -722,20 +763,29 @@ def api_rss_feed(
     try:
         if segment:
             where_sql += " AND student_role(j.title)"
-        rows = conn.execute(
+        cursor = conn.execute(
             f"""
             SELECT j.job_hash, j.company_name, j.title, j.location, j.region, j.ats_type, j.url,
-                   j.posted_at, j.first_published_at, j.updated_at, j.first_seen_at,
+                   j.first_published_at,
                    j.days_open, j.freshness_tier, j.repost_count, j.ghost_reason,
                    j.fit_score, j.work_mode, j.salary_text, j.department
             FROM jobs j
             JOIN companies c ON c.name = j.company_name
             WHERE {where_sql}
-            ORDER BY j.days_open ASC NULLS LAST, tech_priority(j.title) DESC, j.fit_score DESC, j.job_hash
-            LIMIT ?
+            ORDER BY j.date_known DESC, j.days_open ASC NULLS LAST, tech_priority(j.title) DESC,
+                     (NULLIF(j.first_published_at, '') IS NOT NULL) DESC, j.fit_score DESC, j.job_hash
             """,
-            params + [limit],
-        ).fetchall()
+            params,
+        )
+        rows, seen = [], set()
+        for row in cursor:
+            key = listing_identity(row["company_name"], row["title"], row["location"])
+            if key in seen or not _safe_http_url(row["url"]):
+                continue
+            seen.add(key)
+            rows.append(row)
+            if len(rows) >= limit:
+                break
     finally:
         conn.close()
 
@@ -762,21 +812,19 @@ def api_rss_feed(
     if company:
         title_parts.append(company)
     feed_title = " · ".join(title_parts)
-    now_rfc = format_datetime(datetime.now(UTC))
+    snap = seo.get_seo_snapshot() if _is_live_index() else None
+    generated = parse_iso_datetime(snap.generated_at) if snap else None
+    now_rfc = format_datetime(generated or datetime.now(UTC))
 
     items_xml: list[str] = []
     for r in rows:
-        if not _safe_http_url(r["url"]):
-            continue
-        pub_dt = parse_iso_datetime(r["first_published_at"] or r["posted_at"] or r["first_seen_at"]) or datetime.now(
-            UTC
-        )
-        pub_rfc = format_datetime(pub_dt)
+        pub_dt = parse_iso_datetime(r["first_published_at"])
+        pub_date = f"      <pubDate>{format_datetime(pub_dt)}</pubDate>\n" if pub_dt else ""
         tier_label = r["freshness_tier"] or "ACTIVE"
         days = f"{r['days_open']}d" if r["days_open"] is not None else "age unknown"
         desc_bits = [
             f"{r['company_name']} — {r['title']}",
-            f"Location: {r['location'] or 'Global'} ({r['work_mode'] or 'On-site'})",
+            f"Location: {normalize_location(r['location'], r['work_mode']) or 'Unspecified'}",
             f"Ghost X-Ray: {tier_label} · {days} · Update signals: {int(r['repost_count'] or 0)}",
             f"ATS: {r['ats_type'] or 'direct'} · Generic listing priority (not personal fit): {r['fit_score']}/100",
         ]
@@ -790,7 +838,7 @@ def api_rss_feed(
             f"      <title>{xml_escape(item_title)}</title>\n"
             f"      <link>{xml_escape(r['url'])}</link>\n"
             f'      <guid isPermaLink="false">ghostless:{xml_escape(r["job_hash"])}</guid>\n'
-            f"      <pubDate>{xml_escape(pub_rfc)}</pubDate>\n"
+            f"{pub_date}"
             f"      <category>{xml_escape(tier_label)}</category>\n"
             f"      <description>{xml_escape(' | '.join(desc_bits))}</description>\n"
             "    </item>"
@@ -810,7 +858,7 @@ def api_rss_feed(
         + "  </channel>\n"
         "</rss>\n"
     )
-    return Response(content=xml_doc, media_type="application/rss+xml; charset=utf-8")
+    return _index_response(request, Response(content=xml_doc, media_type="application/rss+xml; charset=utf-8"))
 
 
 @app.get("/api/export/csv", response_class=PlainTextResponse)
@@ -1164,6 +1212,32 @@ def api_scout_feed(
     return Response(content=xml_doc, media_type="application/rss+xml; charset=utf-8",
                     headers={"Cache-Control": "private, max-age=300"})
 
+
+def _jobs_body(where_sql: str, params: tuple, sort: str, grouped: bool, page: int, page_size: int) -> bytes:
+    with closing(get_conn()) as conn:
+        rows, total = _query_job_rows(
+            conn, cols=_JOB_COLUMNS, where_sql=where_sql, params=list(params), sort=sort,
+            one_per_company=grouped, limit=page_size, offset=(page - 1) * page_size,
+        )
+        active = conn.execute(
+            f"SELECT EXISTS(SELECT 1 FROM jobs WHERE status='NEW' AND {visible_jobs_sql()})"
+        ).fetchone()[0]
+    return JSONResponse({
+        "mode": _runtime_mode(), "index_state": _inventory_state(active),
+        "total": total, "page": page, "page_size": page_size,
+        "items": [{**dict(r), "url": _safe_http_url(r["url"]), "location": normalize_location(r["location"])}
+                  for r in rows],
+    }).body
+
+
+_JOB_LOCKS = [threading.Lock() for _ in range(32)]
+
+
+@lru_cache(maxsize=128)
+def _cached_jobs(path: Path, generation: int, minute: int, query: tuple) -> bytes:
+    return _jobs_body(*query)
+
+
 @app.get("/api/jobs")
 def api_jobs(
     request: Request,
@@ -1197,21 +1271,18 @@ def api_jobs(
 
     if q.strip() and not _is_bot_request(request):
         saas.RUNTIME.record_event("searches")
-    offset = (page - 1) * page_size
-    with closing(get_conn()) as conn:
-        rows, total = _query_job_rows(
-            conn, cols=_JOB_COLUMNS, where_sql=where_sql, params=params, sort=sort,
-            one_per_company=one_per_company and not company, limit=page_size, offset=offset,
-        )
-        active_jobs = conn.execute(f"SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND {visible_jobs_sql()}").fetchone()[0]
-    return {
-        "mode": _runtime_mode(),
-        "index_state": _inventory_state(active_jobs),
-        "total": total,
-        "page": page,
-        "page_size": page_size,
-        "items": [{**dict(r), "url": _safe_http_url(r["url"])} for r in rows],
-    }
+    query = (where_sql, tuple(params), sort, one_per_company and not company, page, page_size)
+    body = None
+    if request.state.cacheable_index and _cacheable_index_read(request):
+        # Serialize identical misses, not the whole index. Dirty generations may change between batches.
+        with closing(get_conn()) as conn:
+            generation, dirty = conn.execute("SELECT generation, dirty FROM index_cache WHERE id=1").fetchone()
+        if not dirty and not LIVE_INDEX_STATE["running"]:
+            with _JOB_LOCKS[hash(query) % len(_JOB_LOCKS)]:
+                body = _cached_jobs(active_db_path(), generation, int(time.monotonic() // 60), query)
+    if body is None:
+        body = _jobs_body(*query)
+    return _index_response(request, Response(body, media_type="application/json"))
 
 
 @app.patch("/api/jobs/{job_hash}/status")
@@ -1253,12 +1324,13 @@ def api_update_job_status(job_hash: str, body: StatusPatch):
 
 @app.get("/api/companies")
 def api_companies(
+    request: Request,
     q: str = "",
     tier: str = "",
     ats: str = "",
     has_jobs: bool = False,
     page: int = Query(1, ge=1),
-    page_size: int = Query(60, ge=10, le=200),
+    page_size: int = Query(60, ge=10, le=500),
 ):
     conn = get_conn()
     cur = conn.cursor()
@@ -1309,8 +1381,10 @@ def api_companies(
         params + [page_size, offset],
     ).fetchall()
     conn.close()
-    return {"total": total, "page": page, "page_size": page_size,
-            "items": [{**dict(r), "career_url": _safe_http_url(r["career_url"])} for r in rows]}
+    return _index_response(request, JSONResponse({
+        "total": total, "page": page, "page_size": page_size,
+        "items": [{**dict(r), "career_url": _safe_http_url(r["career_url"])} for r in rows],
+    }))
 
 
 @app.get("/api/companies/{company_name}/contacts")

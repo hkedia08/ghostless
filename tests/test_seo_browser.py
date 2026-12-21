@@ -2,6 +2,7 @@
 
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from queue import Queue
 from urllib.parse import urlsplit
 
 import pytest
@@ -14,6 +15,16 @@ from jobos.saas.routes import RUNTIME
 
 live = accounts.live
 expect = accounts.expect
+VIEWPORTS = [(390, 844), (430, 932), (768, 1024), (1366, 900)]
+
+
+@pytest.fixture
+def outbox(live, monkeypatch):
+    # The 202 response can arrive before the server's background confirmation task runs.
+    messages = Queue()
+    monkeypatch.setattr(RUNTIME.db, "email", email.Config("resend", "from@example.test", key="re_test"))
+    monkeypatch.setattr(email, "send", lambda cfg, to, subject, text, **kw: messages.put((text, kw["unsubscribe"])))
+    return messages
 
 
 def _assert_whole_pills(page):
@@ -26,7 +37,7 @@ def _assert_whole_pills(page):
     assert not clipped, clipped
 
 
-@pytest.mark.parametrize("width,height", [(390, 844), (430, 932), (1366, 900)])
+@pytest.mark.parametrize("width,height", VIEWPORTS)
 def test_nonce_pages_complete_pills_and_one_click_receipt(live, monkeypatch, width, height):
     browser, origin = live
     checker._cache.clear()
@@ -67,18 +78,15 @@ def test_nonce_pages_complete_pills_and_one_click_receipt(live, monkeypatch, wid
     assert not errors, errors
 
 
-@pytest.mark.parametrize("width,height", [(390, 844), (430, 932), (1366, 900)])
+@pytest.mark.parametrize("width,height", VIEWPORTS)
 @pytest.mark.parametrize("theme", ["dark", "light"])
-def test_student_checker_resume_and_guest_alert_journeys(live, monkeypatch, width, height, theme):
+def test_student_checker_resume_and_guest_alert_journeys(live, outbox, monkeypatch, width, height, theme):
     browser, origin = live
     checker._cache.clear()
     posted = (datetime.now(UTC) - timedelta(days=1)).isoformat()
     monkeypatch.setattr(checker, "_fetch", lambda url: {
         "id": 991, "title": "Software Engineer", "first_published": posted, "absolute_url": "https://other.example.test/",
     })
-    sent = []
-    monkeypatch.setattr(RUNTIME.db, "email", email.Config("resend", "from@example.test", key="re_test"))
-    monkeypatch.setattr(email, "send", lambda cfg, to, subject, text, **kw: sent.append(text))
     for i, title in enumerate(("Software Engineer Intern", "software ENGINEER intern", "Intern Program Manager",
                                "Talent Acquisition Intern", "Sales Development Representative Internship")):
         accounts.add_listing(f"student-{i}", title)
@@ -114,11 +122,19 @@ def test_student_checker_resume_and_guest_alert_journeys(live, monkeypatch, widt
     fit()
 
     # A job aggregator URL never becomes a request; the supported link opens a real receipt.
-    page.goto(origin + "/check")
+    page.goto(origin + "/check?url=https%3A%2F%2Fwww.linkedin.com%2Fjobs%2Fview%2F123")
+    expect(page.locator(".check-guide a")).to_have_attribute("href", "/companies")
+    expect(page.locator(".check-guide")).to_contain_text("click Apply")
     field = page.get_by_label("Job URL")
     field.fill("https://www.linkedin.com/jobs/view/123")
     page.get_by_role("button", name="Check real age").click()
     expect(page.locator(".check-form [role=status]")).to_contain_text("Click Apply")
+    expect(page.locator(".check-guide")).to_contain_text("2. If it opens Greenhouse")
+    expect(page.locator(".check-guide a")).to_have_attribute("href", "/companies")
+    assert page.locator(".check-guide").evaluate("""guide => {
+      const link = guide.querySelector('a');
+      return link.getBoundingClientRect().top > link.previousElementSibling.getBoundingClientRect().bottom;
+    }""")
     field.fill("https://boards.greenhouse.io/stripe/jobs/991?tracking=omit")
     page.get_by_role("button", name="Check real age").click()
     expect(page).to_have_url(origin + "/check/greenhouse/stripe/991")
@@ -143,18 +159,20 @@ def test_student_checker_resume_and_guest_alert_journeys(live, monkeypatch, widt
     assert first == checked == colors["neutral"]
     assert updated == colors["muted"] != colors["fresh"]
     assert age == colors["fresh"] != colors["bad"]
+    expect(page.locator("#receiptTimeline .date-list dd").nth(1)).to_have_text("Unknown")
+    assert page.locator("#receiptTimeline .age-track").count() == 0
     fit()
 
     # Only the local keyword extractor reads the resume; the shared resource is identical.
     page.goto(origin + "/")
-    assert page.evaluate("({skills: SKILL_LEXICON, aliases: SKILL_ALIASES})") == scout.skill_rules()
+    assert page.evaluate("JSON.parse(document.getElementById('skillLexiconData').textContent)") == scout.skill_rules()
     uploads = []
     page.on("request", lambda req: uploads.append(req.post_data or ""))
     page.get_by_role("button", name="Match Resume").click()
     page.locator("#resumeTextarea").fill("LOCAL_ONLY_MARKER Python K8s PostgreSQL")
     page.get_by_role("button", name="Score & Rank Jobs Locally").click()
     expect(page.locator(".readiness")).to_contain_text("skills detected locally")
-    assert "kubernetes" in page.evaluate("[...S.resumeSkills]")
+    assert "kubernetes" in page.evaluate("async () => [...(await import('/static/js/core.js')).S.resumeSkills]")
     assert not any("LOCAL_ONLY_MARKER" in body for body in uploads)
     fit()
 
@@ -163,13 +181,184 @@ def test_student_checker_resume_and_guest_alert_journeys(live, monkeypatch, widt
     page.get_by_label("Alert email").fill("student@example.test")
     page.get_by_role("button", name="Alert me free").click()
     expect(page.locator(".alert-form [role=status]")).to_contain_text("Check your email")
-    page.goto(sent[0].splitlines()[1])
+    confirmation, _ = outbox.get(timeout=5)
+    page.goto(confirmation.splitlines()[1])
     expect(page.get_by_role("button", name="Confirm alert")).to_be_visible()
-    assert len(sent) == 1
+    assert outbox.empty()
     page.get_by_role("button", name="Confirm alert").click()
     expect(page.locator("h1")).to_have_text("Alert confirmed")
-    assert len(sent) == 2 and "intern" in sent[-1].lower() and "Talent Acquisition" not in sent[-1]
+    digest, _ = outbox.get(timeout=5)
+    assert outbox.empty() and "intern" in digest.lower() and "Talent Acquisition" not in digest
     fit()
+    assert not errors, errors
+
+
+def _assert_marker(container, expected_fraction):
+    track = container.locator(".age-track")
+    expect(track).to_be_visible()
+    bounds = track.bounding_box()
+    dot = track.locator("i").bounding_box()
+    assert bounds["height"] == 2
+    assert (dot["x"] + dot["width"] / 2 - bounds["x"]) / bounds["width"] == pytest.approx(expected_fraction, abs=.01)
+
+
+def test_inspector_uses_only_selected_evidence_and_explicit_workspace_tracking(live):
+    browser, origin = live
+    page, errors = accounts.new_page(browser, origin, width=1366, height=900)
+    page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+    accounts.sign_in(page, "inspector")
+    accounts.onboard(page, "Inspector")
+    page.locator('[data-view="jobs"]').click()
+    page.get_by_role("textbox", name="Search openings").fill("engineer")
+    expect(page.locator('[data-quick="one_per_company"]')).to_have_attribute("aria-pressed", "false")
+    cards = page.locator(".opening-list article")
+    panel = page.locator("#inspector")
+    selected = cards.nth(2)
+    selected.locator(".role-btn").click()
+    title = selected.locator(".role-btn").inner_text()
+    job_hash = selected.get_attribute("data-job")
+    with page.expect_response(f"**/api/me/tracked/{job_hash}") as saved:
+        panel.get_by_role("button", name="Save / Track").click()
+    assert saved.value.ok and saved.value.request.method == "PUT"
+    expect(panel.get_by_text("Tracked ✓")).to_be_visible()
+    page.locator("#wsTab").click()
+    expect(panel).to_have_count(0)
+    page.locator('[data-ws="tab"][data-tab="tracked"]').click()
+    tracked = page.locator('.ws article:has([data-wsform="track"])')
+    expect(tracked).to_have_count(1)
+    expect(tracked).to_contain_text(title)
+    expect(tracked.locator("form")).to_have_attribute("data-job", job_hash)
+
+    def invalid_evidence(route):
+        response = route.fetch()
+        data = response.json()
+        data["items"][0].update(first_published_at="2025-02-30", updated_at="2025-03-01",
+                                first_seen_at="2025-02-15", url="javascript:alert(1)", title='<em>Role</em>')
+        data["items"][1].update(first_published_at="2025-03-01", updated_at="2025-03-01")
+        route.fulfill(response=response, json=data)
+
+    page.route("**/api/jobs?**", invalid_evidence)
+    page.locator('[data-view="jobs"]').click()
+    expect(panel.locator("h3")).to_have_text("<em>Role</em>")
+    expect(panel.locator("em, a[data-event=apply], .age-track")).to_have_count(0)
+    expect(panel.locator(".date-list dd").first).to_have_text("Unknown")
+    expect(panel).not_to_contain_text("2025-02-15")
+    cards.nth(1).locator(".role-btn").click()
+    expect(panel.locator(".date-list dd").first).to_have_text("2025-03-01")
+    expect(panel.locator(".age-track")).to_have_count(0)
+    assert not errors, errors
+
+
+@pytest.mark.parametrize("width,height", [*VIEWPORTS, (1024, 850)])
+@pytest.mark.parametrize("theme", ["dark", "light"])
+def test_live_xray_inspector_and_receipt(live, outbox, monkeypatch, width, height, theme):
+    browser, origin = live
+    now = datetime.now(UTC)
+    published, updated = [(now - timedelta(days=n)).isoformat() for n in (12, 4)]
+    with closing(get_conn()) as conn, conn:
+        conn.execute("UPDATE jobs SET days_open=18, freshness_tier='ACTIVE',date_known=1")
+        conn.execute("UPDATE jobs SET days_open=12, first_published_at=?,updated_at=?,salary_text='USD 140k' "
+                     "WHERE company_name='Stripe'", (published, updated))
+        conn.execute("UPDATE jobs SET days_open=14,first_published_at=NULL,updated_at=NULL,posted_at='',"
+                     "date_known=0,freshness_tier='UNKNOWN',salary_text='' WHERE company_name='Databricks'")
+    seo.rebuild_seo_snapshot()
+    checker._cache.clear()
+    monkeypatch.setattr(checker, "_fetch", lambda _: {
+        "id": 553, "title": "Engineer", "first_published": (now - timedelta(days=36)).isoformat(),
+        "updated_at": (now - timedelta(days=9)).isoformat(),
+    })
+    page, errors = accounts.new_page(browser, origin, width=width, height=height)
+    page.emulate_media(reduced_motion="reduce")
+    page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+    page.on("response", lambda res: errors.append((res.url, res.status)) if res.status >= 400 else None)
+    if theme == "light":
+        page.locator("#themeBtn").click()
+    assets = {}
+    page.route("**/static/**", lambda route: route.continue_())
+    page.on("response", lambda res: assets.update({urlsplit(res.url).path: res.status})
+            if urlsplit(res.url).path.startswith("/static/") else None)
+    page.reload()
+    expect(page.locator("html")).to_have_attribute("data-theme", theme)
+    cards = page.locator(".opening-list .job-card")
+    first, second = cards.nth(0), cards.nth(1)
+    expect(first.locator(".comp-btn")).to_have_text("Stripe")
+    expect(second.locator(".comp-btn")).to_have_text("Databricks")
+    assert {"/static/css/tokens.css", "/static/css/layout.css", "/static/js/bootstrap.js",
+            "/static/js/inspector.js", "/static/js/timeline.js"} <= assets.keys()
+    assert set(assets.values()) == {200}
+    assert page.evaluate("typeof window.S === 'undefined' && typeof window.W === 'undefined'")
+    expect(page.locator(".quick-scroll .chip")).to_have_count(7)
+    _assert_whole_pills(page)
+    accounts.no_horizontal_overflow(page)
+    expect(first.locator(".age-meter")).to_be_visible()
+    meter = first.locator(".age-meter")
+    assert meter.locator("i").bounding_box()["width"] / meter.bounding_box()["width"] == pytest.approx(12 / 45, abs=.01)
+    panel = page.locator("#inspector")
+    if width < 1024:
+        expect(panel).to_be_hidden()
+        if width == 390:
+            box = first.locator(".apply-link").bounding_box()
+            assert box["y"] + box["height"] <= 760
+        first.locator(".role-btn").click()
+        _assert_marker(page.locator("#sheet"), 2 / 3)
+        expect(page.locator("#s-title")).to_have_text(first.locator(".role-btn").inner_text())
+        page.keyboard.press("Escape")
+        expect(first.locator(".role-btn")).to_be_focused()
+    else:
+        expect(panel).to_be_visible()
+        assert panel.evaluate("el => getComputedStyle(el).position") == "sticky"
+        assert first.bounding_box()["width"] / panel.bounding_box()["width"] == pytest.approx(58 / 42, abs=.01)
+
+        def selected(card):
+            expect(card).to_have_attribute("aria-current", "true")
+            expect(page.locator('.job-card[aria-current="true"]')).to_have_count(1)
+            expect(panel.locator("h3")).to_have_text(card.locator(".role-btn").inner_text())
+            expect(panel.get_by_role("link", name="Direct Apply")).to_have_attribute("href", card.locator(".apply-link").get_attribute("href"))
+
+        selected(first)
+        _assert_marker(panel, 2 / 3)
+        expect(panel).to_contain_text("Posted salary: USD 140k")
+        second.locator(".role-btn").click()
+        selected(second)
+        expect(page.locator("#sheet")).to_be_hidden()
+        expect(panel.locator(".date-list dd").first).to_have_text("Unknown")
+        expect(panel).not_to_contain_text("Posted salary")
+        for key, card in (("k", first), ("j", second), ("ArrowUp", first), ("ArrowDown", second)):
+            page.keyboard.press(key)
+            selected(card)
+            expect(card.locator(".role-btn")).to_be_focused()
+        first.click(position={"x": 10, "y": 12})
+        selected(first)
+        page.evaluate("navigator.clipboard.writeText = async text => {window.receipt = text}")
+        panel.get_by_role("button", name="Copy X-Ray Receipt").click()
+        receipt = page.evaluate("window.receipt")
+        assert first.locator(".apply-link").get_attribute("href") in receipt and "Databricks" not in receipt
+        assert published[:10] in receipt and "ATS date signals, not proof of fake jobs." in receipt
+        panel.get_by_role("button", name="Save / Track").click()
+        expect(panel.get_by_role("button", name="Saved locally")).to_be_focused()
+        expect(first.get_by_role("button", name="Saved", exact=True)).to_have_attribute("aria-pressed", "true")
+        expect(panel.locator(".alert-form strong")).to_have_text("Get fresh ≤72h roles at Stripe")
+        panel.get_by_label("Company alert email").press_sequentially("jk@example.test")
+        selected(first)
+        with page.expect_response("**/api/alerts/subscribe") as subscription:
+            panel.get_by_role("button", name="Alert me free").click()
+        assert subscription.value.status == 202
+        assert subscription.value.request.post_data_json["scope_value"] == "Stripe"
+        expect(panel.locator("[role=status]")).to_contain_text("Check your email to confirm")
+        confirmation, _ = outbox.get(timeout=5)
+        assert outbox.empty() and "/alerts/confirm/" in confirmation
+        page.keyboard.press("/")
+        expect(page.locator("#searchInput")).to_be_focused()
+        page.locator("#searchInput").fill("no-such-listing")
+        expect(page.locator("#main")).to_contain_text("No roles match")
+        expect(panel).to_have_count(0)
+    page.goto(origin + "/check/greenhouse/stripe/553")
+    _assert_marker(page.locator("#receiptTimeline"), .75)
+    expect(page.locator(".listing-timeline")).to_contain_text("Refresh +27d")
+    expect(page.locator(".receipt-stats .stat-refreshed dd")).to_have_text("36")
+    expect(page.get_by_role("link", name="Open Official Listing")).to_have_attribute(
+        "href", "https://job-boards.greenhouse.io/stripe/jobs/553")
+    accounts.no_horizontal_overflow(page)
     assert not errors, errors
 
 
@@ -372,14 +561,11 @@ def test_study_works_without_javascript(live):
 
 
 @pytest.mark.parametrize("width,height", [(390, 844), (1366, 900)])
-def test_url_receipt_guest_alert_and_radar(live, monkeypatch, width, height):
+def test_url_receipt_guest_alert_and_radar(live, outbox, monkeypatch, width, height):
     browser, origin = live
     posted = (datetime.now(UTC) - timedelta(days=1)).isoformat()
     checker._cache.clear()
     monkeypatch.setattr(checker, "_fetch", lambda url: {"id": 42, "title": "Software Engineer Intern", "first_published": posted})
-    sent = []
-    monkeypatch.setattr(RUNTIME.db, "email", email.Config("resend", "from@example.test", key="re_fake"))
-    monkeypatch.setattr(email, "send", lambda cfg, to, subject, text, **kw: sent.append((text, kw["unsubscribe"])))
     accounts.add_listing("student-42", "Software Engineer Intern")
     with closing(get_conn()) as conn, conn:
         conn.execute("UPDATE jobs SET url='https://boards.greenhouse.io/stripe/jobs/42' WHERE job_hash='student-42'")
@@ -395,13 +581,15 @@ def test_url_receipt_guest_alert_and_radar(live, monkeypatch, width, height):
     page.get_by_label("Alert email").fill("student@example.test")
     page.get_by_role("button", name="Alert me free").click()
     expect(page.locator(".alert-form [role=status]")).to_contain_text("Check your email")
-    page.goto(sent[0][0].splitlines()[1])
+    confirmation, _ = outbox.get(timeout=5)
+    page.goto(confirmation.splitlines()[1])
     expect(page.locator("h1")).to_have_text("Confirm alert")
-    assert len(sent) == 1
+    assert outbox.empty()
     page.get_by_role("button", name="Confirm alert").click()
     expect(page.locator("h1")).to_have_text("Alert confirmed")
-    assert "Software Engineer Intern" in sent[1][0]
-    page.goto(sent[1][1])
+    digest, unsubscribe = outbox.get(timeout=5)
+    assert outbox.empty() and "Software Engineer Intern" in digest
+    page.goto(unsubscribe)
     page.get_by_role("button", name="Unsubscribe").click()
     expect(page.locator("h1")).to_have_text("Unsubscribed")
     page.goto(origin + "/")

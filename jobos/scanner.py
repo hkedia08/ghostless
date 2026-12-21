@@ -5,6 +5,7 @@ import logging
 import re
 import time
 import xml.etree.ElementTree as ET
+from collections.abc import Awaitable, Callable
 from datetime import datetime, UTC
 import httpx
 from .bootstrap import career_host, pinned_request
@@ -382,7 +383,61 @@ def score_job(
     return (score, label, lane, wmode, " · ".join(reasons))
 
 
-def parse_jobs_from_response(ats_type: str, cfg: dict, text: str, status_code: int, *, strict: bool = False) -> list[dict]:
+_LOCATION_MODE = re.compile(r"\b(?:remote|hybrid|on[ -]?site)\b", re.I)
+_DUPLICATE_MODE = re.compile(r"(\((?:remote|hybrid)\))(?:\s*\1)+", re.I)
+
+
+def normalize_location(location: str | None, mode: str = "") -> str:
+    place = _DUPLICATE_MODE.sub(r"\1", str(location or "").strip())
+    if place.lower() == "n/a":
+        place = "Unspecified"
+    if mode and not _LOCATION_MODE.search(place):
+        return f"{place} ({mode})".strip()
+    return place
+
+
+def listing_identity(company: str, title: str, location: str) -> tuple[str, str, str]:
+    return tuple(" ".join(value.lower().split()) for value in (company, title, normalize_location(location)))
+
+
+SMART_PAGE_SIZE = 100
+SMART_MAX_PAGES = 10
+
+
+async def smartrecruiters_window(url: str, cfg: dict, read: Callable[[str], Awaitable[str]]) -> tuple[list, bool]:
+    """Page only the configured endpoint. A sample is never evidence that unseen jobs closed."""
+    endpoint = httpx.URL(url).copy_set_param("limit", str(SMART_PAGE_SIZE))
+    jobs = []
+    seen = set()
+    total = None
+    async with asyncio.timeout(30):
+        for page in range(SMART_MAX_PAGES):
+            offset = page * SMART_PAGE_SIZE
+            payload = json.loads(await read(str(endpoint.copy_set_param("offset", str(offset)))))
+            if not isinstance(payload, dict):
+                raise ValueError("Invalid SmartRecruiters collection")
+            count = payload.get("totalFound")
+            if count is not None and (type(count) is not int or count < 0):
+                raise ValueError("Invalid SmartRecruiters total")
+            if (page and count != total) or payload.get("offset", offset) != offset:
+                raise ValueError("SmartRecruiters collection changed during pagination")
+            total = count
+            batch = parse_jobs_from_response("smartrecruiters", cfg, payload, 200, strict=True)
+            if len(batch) > SMART_PAGE_SIZE or (total is not None and offset + len(batch) > total):
+                raise ValueError("Inconsistent SmartRecruiters page")
+            for job in batch:
+                if job["url"] in seen:
+                    raise ValueError("Repeated SmartRecruiters listing during pagination")
+                seen.add(job["url"])
+            jobs.extend(batch)
+            if len(jobs) == total:
+                return jobs, False
+            if total is None or len(batch) < SMART_PAGE_SIZE:
+                break
+    return jobs, True
+
+
+def parse_jobs_from_response(ats_type: str, cfg: dict, text: str | dict, status_code: int, *, strict: bool = False) -> list[dict]:
     if status_code != 200 or not text:
         if strict:
             raise ValueError("No listing response")
@@ -390,7 +445,7 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str, status_code: i
     jobs = []
     try:
         if ats_type != "google_xml":
-            data = json.loads(text)
+            data = text if isinstance(text, dict) else json.loads(text)
         if ats_type == "greenhouse":
             for j in data.get("jobs", []):
                 loc = (j.get("location") or {}).get("name", "")
@@ -419,7 +474,7 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str, status_code: i
                 if isinstance(loc, dict):
                     loc = loc.get("name", "")
                 if j.get("isRemote"):
-                    loc = f"{loc} (Remote)".strip()
+                    loc = normalize_location(loc, "Remote")
                 comp_summary = ""
                 comp = j.get("compensation") or {}
                 if isinstance(comp, dict) and comp.get("compensationTierSummary"):
@@ -452,7 +507,7 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str, status_code: i
                     if str(j.get("country") or "").upper() == "IN" and not INDIA_LOC_RE.search(loc or ""):
                         loc = f"{loc}, India" if loc else "India"
                     if j.get("workplaceType") == "remote":
-                        loc = f"{loc} (Remote)".strip()
+                        loc = normalize_location(loc, "Remote")
                     ts = j.get("createdAt")
                     first_pub = (
                         datetime.fromtimestamp(ts / 1000, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -484,7 +539,7 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str, status_code: i
                 loc_d = j.get("location") or {}
                 loc = ", ".join(filter(None, [loc_d.get("city"), loc_d.get("country")]))
                 if loc_d.get("remote"):
-                    loc = f"{loc} (Remote)".strip()
+                    loc = normalize_location(loc, "Remote")
                 ref_id = j.get("id", "")
                 comp_id = (j.get("company") or {}).get("identifier", cfg.get("slug", ""))
                 first_pub = str(j.get("releasedDate") or "").strip()
@@ -508,7 +563,7 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str, status_code: i
                 if isinstance(loc, dict):
                     loc = ", ".join(filter(None, [loc.get("city"), loc.get("country")]))
                 if j.get("remote"):
-                    loc = f"{loc} (Remote)".strip()
+                    loc = normalize_location(loc, "Remote")
                 sc = j.get("shortcode", "")
                 slug = cfg.get("slug", "")
                 jobs.append(
@@ -625,6 +680,8 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str, status_code: i
         if strict:
             raise ValueError("Invalid ATS payload") from exc
         return []
+    for job in jobs:
+        job["location"] = normalize_location(job.get("location"))
     return [job for job in jobs if _safe_http_url(job.get("url"))]
 
 
@@ -653,8 +710,22 @@ async def fetch_feed(
 
     complete = True
 
+    async def read_page(page_url: str) -> str:
+        try:
+            response = await pinned_request(client, "GET", page_url, timeout=14.0)
+        except PlannerError as exc:
+            raise httpx.ConnectError("Feed address unavailable") from exc
+        if response.status_code != 200:
+            response.raise_for_status()
+            raise ValueError("Incomplete SmartRecruiters response")
+        return response.text
+
     async def attempt(_index: int) -> list:
         nonlocal complete
+        if ats_type == "smartrecruiters":
+            jobs, truncated = await smartrecruiters_window(url, cfg, read_page)
+            complete = not truncated
+            return jobs
         paged = ats_type == "workday" and method == "POST"
         body = cfg.get("body")
         if body is None and ats_type == "workable":

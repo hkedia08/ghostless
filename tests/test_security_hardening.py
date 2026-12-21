@@ -15,12 +15,12 @@ from starlette.requests import Request
 
 import test_accounts as accounts
 import test_commerce as commerce_tests
-from jobos import applier, bootstrap, checker, scanner, scout_ai
+from jobos import applier, bootstrap, checker, live_index, scanner, scout_ai, seo
 from jobos.http_policy import client_ip
 from jobos.saas import alerts, email, storage
 from jobos.saas.data import token_hash
 from jobos.saas.routes import RUNTIME
-from jobos.server import app
+from jobos.server import _cached_jobs, app
 from test_seo import PageMetadata
 
 provider, env, server = accounts.provider, accounts.env, accounts.server
@@ -29,6 +29,42 @@ ORIGIN = accounts.ORIGIN
 HEADERS = {"Origin": ORIGIN, "User-Agent": "Mozilla/5.0"}
 SUBSCRIBE = "/api/alerts/subscribe"
 ALERT = {"email": "reader@example.test", "scope_type": "query", "scope_value": "python"}
+
+
+def test_cold_index_is_not_cached_before_or_during_first_crawl(tmp_path, monkeypatch):
+    monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "cold.db"))
+    monkeypatch.setenv("JOBOS_LIVE_INDEX", "1")
+    monkeypatch.setenv("JOBOS_DISABLE_SCHEDULER", "1")
+    monkeypatch.setenv("SAAS_ENABLED", "0")
+    paths = ("/api/jobs", "/api/companies", "/api/ghost-index", "/api/feed.xml")
+    with TestClient(app) as client:
+        for running, state in ((False, "unavailable"), (True, "indexing")):
+            monkeypatch.setitem(live_index.LIVE_INDEX_STATE, "running", running)
+            for path in paths:
+                response = client.get(path, headers={"If-None-Match": "*"})
+                assert response.status_code == 200 and response.headers["cache-control"] == "private, no-store"
+                assert "etag" not in response.headers
+                if path == "/api/jobs":
+                    assert response.json()["index_state"] == state
+            assert _cached_jobs.cache_info().currsize == 0
+        monkeypatch.setitem(live_index.LIVE_INDEX_STATE, "running", False)
+        board = next(b for b in live_index.load_public_catalog() if b["name"] == "Stripe")
+        live_index._persist_batch_results([(board, [{"title": "Software Engineer", "url": "https://jobs.example.test/1"}], True)])
+        assert seo.rebuild_seo_snapshot().total_jobs == 1
+        for path in paths:
+            response = client.get(path)
+            assert response.headers["cache-control"] == "public, max-age=30, s-maxage=120, stale-while-revalidate=300"
+            assert "etag" in response.headers
+        assert _cached_jobs.cache_info().currsize == 1
+
+
+def test_signed_in_reads_never_use_shared_cache(server, provider):
+    accounts.sign_in(server, provider, "cache-user")
+    assert accounts.account(server)["authenticated"]
+    for path in ("/api/jobs", "/api/companies", "/api/ghost-index", "/api/feed.xml"):
+        response = server.get(path)
+        assert response.status_code == 200 and response.headers["cache-control"] == "private, no-store"
+        assert "etag" not in response.headers
 
 
 @pytest.fixture

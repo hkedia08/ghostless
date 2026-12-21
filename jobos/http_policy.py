@@ -1,19 +1,35 @@
 """Request trust boundaries shared by the guest and Workspace routes."""
 
+import hashlib
 import ipaddress
 import os
+import re
 import secrets
 from contextvars import ContextVar
+from functools import lru_cache
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request
 
 script_nonce: ContextVar[str] = ContextVar("script_nonce", default="")
+STATIC_DIR = Path(__file__).with_name("ui") / "static"
+
+
+@lru_cache(maxsize=1)
+def asset_version() -> str:
+    digest = hashlib.sha256()
+    for path in sorted(STATIC_DIR.glob("*/*")):
+        if path.suffix in {".css", ".js"}:
+            digest.update(path.name.encode())
+            digest.update(path.read_bytes())
+    return digest.hexdigest()[:16]
 
 
 def trusted_scripts(template: str) -> str:
     """Apply only to trusted template source, before interpolating listing or request data."""
-    return template.replace("<script>", f'<script nonce="{script_nonce.get()}">')
+    source = template.replace("{{assets}}", asset_version())
+    return re.sub(r"<script(?=[\s>])", f'<script nonce="{script_nonce.get()}"', source)
 
 
 def client_ip(request: Request) -> str:

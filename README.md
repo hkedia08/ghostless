@@ -87,10 +87,19 @@ Ghostless serves `/pricing`, `/privacy` and `/terms` without sign-in. Billing (S
 4. Select **Save this search** to reopen the same criteria after a reload and fetch current matches. If there are no matches in an available index, shorten the query, keep the query and clear filters, or clear the query and retain filters. If the live index itself is empty, the UI instead shows **Indexing company listings** or **Live listings unavailable**, with **Check again** to refetch without losing your criteria or saved data. No examples substitute for unavailable listings. Empty index results do not mean there are no jobs in that city.
 
 Openings load independently of index counts and company-filter options, so slow auxiliary
-requests do not delay the first results. Use `/` to focus search, Tab to navigate, and
-Escape to close a drawer or action disclosure. Drawers retain keyboard focus and
-return it on close. Pages start in dark mode. The sun/moon button saves your theme in
-this browser across Ghostless pages. Animations respect reduced-motion preferences.
+requests do not delay the first results. At 1024px and wider, select a role or use
+`J` / `K` or the arrow keys to move the Live X-Ray inspector through visible openings.
+On smaller screens, tap a role to open its drawer. `/` focuses search and Escape
+closes the drawer and restores focus. The timeline uses ATS publication and update
+dates, never the first index observation. Missing or equal dates use a text list.
+The meter shows age up to 45 days. **Save / Track** saves locally for guests or to
+Workspace when signed in. Company alerts require separate email confirmation.
+The theme button remembers dark or light mode. Animations respect reduced motion.
+
+The UI needs no frontend build. `jobos/ui/static/css/` contains shared tokens
+and layout styles, and `jobos/ui/static/js/bootstrap.js` loads native ES modules.
+The wheel includes both directories. Restart the server after asset changes to
+refresh the content version; relative module imports revalidate with ETags.
 
 ## 1-Command Quickstarts
 
@@ -164,6 +173,7 @@ and `has_more` for records omitted within the search or Scout snapshot.
 | Endpoint | Description |
 |---|---|
 | `GET /api/jobs` | Search & filter live openings (`q`, `loc`, `company`, `freshness`, `one_per_company`, `sort`). Search, RSS and CSV accept at most 160 characters and 10 terms in `q`. |
+| `GET /api/companies` | Company directory and picker (`has_jobs`, `q`, `page`, `page_size`; up to 500 companies per page). |
 | `GET /api/ghost-index` | Public company ghost & freshness leaderboard (`sort`, `min_jobs`, `q`) |
 | `GET /check`, `POST /api/check-url` | Paste a Greenhouse, Ashby, Lever or SmartRecruiters posting. Only the official ATS API is queried; checks are limited to 20/minute per IP. Returns a shareable `/check/{ats}/{slug}/{job_id}` path and verdict. Dates do not establish hiring intent. |
 | `GET /internships`, `GET /api/feed.xml?segment=internships&freshness=7d` | Student and new-grad radar and fresh-role RSS. The radar and URL receipts also support `/card.png`. |
@@ -184,6 +194,15 @@ and `has_more` for records omitted within the search or Scout snapshot.
 | `GET /livez`, `GET /readyz` | Database-free liveness and cached SQLite readiness. Use these for container probes. |
 | `GET /og-image.png`, `GET /og-image.svg` | 1200×630 raster preview and legacy vector image |
 | `GET /robots.txt` | Crawler rules and canonical sitemap location |
+
+In live-index mode, cookie-free requests without Authorization to `/api/jobs`,
+`/api/companies`, `/api/ghost-index` and `/api/feed.xml` use ETags and allow
+30 seconds of browser caching, 120 seconds in shared caches and 300 seconds
+of stale-while-revalidate. Cookie-bearing, authorized, local and demo reads of
+these routes are private and not stored. The server coalesces identical guest
+jobs queries in a 128-entry LRU keyed by database, snapshot generation and
+minute. Unpublished writes and active crawls bypass it. Edge hits do not reach
+the application counters. This policy does not apply to private Scout feeds.
 
 The **Tools → Export matching openings** link exports the active Openings query, location, company,
 freshness, grouping and listing sort (not just the current page), capped at **500 rows**.
@@ -227,6 +246,10 @@ server errors. Backoff includes jitter and respects `Retry-After` up to five sec
 Three consecutively exhausted boards pause that provider for 60 seconds in the scan.
 `/healthz` exposes per-provider counters under `indexing.by_ats`. Failed and skipped
 boards retain prior openings; only a complete successful feed can close them.
+SmartRecruiters is read in pages of 100 up to 1,000 postings per board.
+The report excludes incomplete and failed checks from company rankings and
+platform comparisons. Company and region cards and public RSS collapse duplicate
+titles at the same company and location before applying display limits.
 See the [data dictionary](docs/data-dictionary.md) for scope and evidence definitions.
 
 ## Customer-journey regression checks

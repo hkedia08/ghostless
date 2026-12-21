@@ -46,12 +46,12 @@
     .topbar nav a { font-size:13px; padding:8px 13px; color:var(--muted); border-radius:999px; white-space:nowrap }
     .topbar nav a:hover, .topbar nav a[aria-current] { text-decoration:none; color:var(--blue); background:var(--soft) }
     .brand { display:inline-flex; align-items:center; min-height:44px; justify-self:start; color:var(--text); font-size:19px; font-weight:750; letter-spacing:-.04em; gap:9px; text-decoration:none }
-    .brand svg { background:var(--accent); border-radius:10px; padding:5px }
+    .brand svg { background:var(--accent); stroke:var(--on-accent); border-radius:10px; padding:5px }
     .tools { display:flex; gap:10px; align-items:center; justify-self:end }
     .tools .action { font-size:13px; border-radius:999px; padding:9px 16px }
     button, .action { background:var(--soft); color:var(--blue); border:0; border-radius:10px; font:inherit; font-weight:600; padding:9px 16px; cursor:pointer }
     button:disabled { opacity:.65; cursor:wait }
-    .primary { background:var(--accent); color:white }
+    .primary { background:var(--accent); color:var(--on-accent) }
     .primary:hover { text-decoration:none; background:var(--accent-hover) }
     .action { font-size:14px; text-decoration:none; justify-content:center; font-weight:650; text-align:center }
     main { padding:clamp(24px,4vw,48px) 0 }
@@ -67,7 +67,7 @@
     .plans article { display:flex; flex-direction:column; align-items:stretch; gap:6px; min-width:0; box-shadow:var(--shadow-card) }
     .plans h2 { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin:0 0 14px; letter-spacing:-.02em }
     .plans .badge { border-radius:999px; letter-spacing:0; padding:5px 10px }
-    .plans .pro { border-color:color-mix(in srgb,var(--accent) 50%,var(--line)); background:linear-gradient(140deg,var(--soft),transparent 56%),var(--card) }
+    .plans .pro { border-color:color-mix(in srgb,var(--accent) 50%,var(--line)); background:var(--card) }
     .price { font-size:clamp(1.65rem,3vw,2.15rem); letter-spacing:-.04em; line-height:1.25; font-variant-numeric:tabular-nums }
     .plans article > span, .plan-note { font-size:14px; color:var(--muted) }
     .plans ul { list-style:none; padding:0; margin:18px 0; font-size:15px }
@@ -96,7 +96,7 @@
     .study-kpis small, .rank-name small { display:block; font-size:12px; line-height:1.5; font-weight:500; color:var(--muted); letter-spacing:0; margin-top:5px }
     .study-distribution .stack { height:16px }
     .share-bar { margin:24px 0; padding-block:14px; border-block:1px solid var(--line) }
-    .share-bar .action:first-child { background:var(--accent); color:white }
+    .share-bar .action:first-child { background:var(--accent); color:var(--on-accent) }
     .share-bar .action:first-child:hover { background:var(--accent-hover); text-decoration:none }
     .share-bar a:last-child { margin-left:auto }
     .rankings { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px }
@@ -112,7 +112,7 @@
     .ranking strong { min-width:55px; text-align:right }
     .meter { background:var(--surface-3); border-radius:4px; overflow:hidden }
     .meter span { display:block; height:7px; background:var(--green) }
-    .oldest .meter span { background:linear-gradient(90deg,var(--amber),var(--red)) }
+    .oldest .meter span { background:var(--red) }
     .platforms { font-size:14px; text-align:right; font-variant-numeric:tabular-nums }
     .platforms caption { text-align:left; color:var(--muted); margin-bottom:10px }
     .platforms th:first-child { text-align:left }
@@ -120,7 +120,8 @@
     #methodology p { font-size:15px; max-width:86ch }
     .directory { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr)); gap:14px; margin:16px 0 32px }
     .directory.hubs { grid-template-columns:repeat(2,minmax(0,1fr)) }
-    .directory article, .job-listing { padding:20px; min-width:0; transition:border-color .16s,background-color .16s }
+    .directory article, .job-listing { padding:20px; min-width:0; transition:var(--hover) }
+    .directory article, .job-listing, .ranking, .stat { box-shadow:var(--specular) }
     .directory article + article { margin-top:0 }
     .directory article:hover,.job-listing:hover { border-color:var(--hairline-strong); background:var(--surface-hover) }
     .directory .directory-link { display:flex; gap:12px; color:var(--text); text-decoration:none; font-size:17px; font-weight:650; letter-spacing:-.02em }
@@ -136,6 +137,7 @@
     .stat-fresh dd, .platforms .stat-fresh { color:var(--green) }
     .stat-active dd { color:var(--sky) }
     .stat-warn dd { color:var(--amber) }
+    .stat-refreshed dd { color:var(--orange) }
     .stat-bad dd, .platforms .stat-bad { color:color-mix(in srgb,var(--red) 78%,var(--text)) }
     .stat.is-unknown dd { color:var(--muted); font-weight:500 }
     .receipt-stats dd { font-size:clamp(18px,2vw,26px) }

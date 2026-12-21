@@ -8,11 +8,14 @@
   .alert-form [role=status]:empty, .check-form [role=status]:empty { display:none }
   .entry { display:flex; align-items:center; gap:6px; min-width:0 }
   .entry input { flex:1; min-width:0; padding:10px 12px; background:var(--well); border-radius:10px; border:1px solid var(--hairline-strong); min-height:44px; font:inherit; color:var(--text) }
-  .entry button { cursor:pointer; color:white; background:var(--accent); border-radius:10px; min-height:44px; padding:8px 14px; font:inherit; font-weight:650; border:0; white-space:nowrap }
+  .entry button { cursor:pointer; color:var(--on-accent); background:var(--accent); border-radius:10px; min-height:44px; padding:8px 14px; font:inherit; font-weight:650; border:0; white-space:nowrap }
   .entry button:hover { background:var(--accent-hover) }
   .entry button:disabled { opacity:.65; cursor:wait }
   .entry input:focus { outline:2px solid var(--blue); outline-offset:1px }
   .check-form [role=status] { display:block; color:var(--text-2); margin:6px 0 }
+  .check-guide { display:grid; gap:5px; padding:14px 16px; background:var(--surface); border:1px solid var(--hairline); border-radius:12px; font-size:14px; line-height:1.6 }
+  .check-guide ol { margin:6px 0; padding-left:20px }
+  .check-guide a { color:var(--text); text-underline-offset:3px; margin-top:4px; justify-self:start }
   .embed { margin:16px 0; font-size:14px; border-block:1px solid var(--hairline) }
   .embed img { display:block; max-width:100%; margin-bottom:12px }
   .embed .cta { padding-bottom:14px }
@@ -40,17 +43,16 @@
       email: form.elements.email.value.trim(), scope_type: form.dataset.scope, scope_value: form.dataset.value,
       company: form.dataset.company || '', loc: form.dataset.loc || '', freshness: 'fresh_72h'
     };
-    function directoryTip(message) {
-      const link = document.createElement('a');
-      link.href = '/companies';
-      link.textContent = ' Browse the company directory';
-      status.replaceChildren(message, link);
+    function directoryTip() {
+      status.innerHTML = `<span class="check-guide"><strong>Find the official job link</strong>
+        <span>1. Click Apply / View job on the listing.</span>
+        <span>2. If it opens Greenhouse, Lever, Ashby, or SmartRecruiters, paste that URL here.</span> <a href="/companies">Browse the company directory ↗</a></span>`;
     }
     if (check) {
       let url;
       try { url = new URL(body.url); } catch { url = null; }
       if (url?.protocol !== 'https:' || /(^|\.)(linkedin\.com|indeed\.com|myworkdayjobs\.com)$/i.test(url.hostname)) {
-        directoryTip('Click Apply on the job site, then paste the official Greenhouse, Ashby, Lever or SmartRecruiters link.');
+        directoryTip();
         return;
       }
     }
@@ -67,7 +69,7 @@
       }
       status.textContent = typeof result.detail === 'string' ? result.detail : 'Check the values and try again.';
       if (check && response.status === 422) {
-        directoryTip(status.textContent);
+        directoryTip();
       }
       if (response.ok) form.reset();
     } catch {

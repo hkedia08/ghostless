@@ -1,0 +1,181 @@
+import { loadCompanyOptions, loadLiveMetrics, monogram } from './feeds-metrics.js';
+import { S, esc, pingEvent, publicBase, toast } from './core.js';
+import { renderMain } from './results.js';
+import { cancelPendingSearch, renderDock, switchView } from './search-ui.js';
+import { scoutRun } from './career-scout.js';
+import { updateLocalTracker } from './storage.js';
+import { openSheet } from './drawers.js';
+
+export async function retryLiveJobs() {
+  try {
+    await loadLiveMetrics();
+    await loadCompanyOptions();
+  } catch {
+    toast('Index status could not be refreshed. Retrying listings.');
+  }
+  await renderMain();
+}
+
+export function resetFilters() {
+  S.q = ''; S.loc = ''; S.company = ''; S.freshness = 'no_ghost'; S.groupingOverride = null; S.page = 1;
+  renderDock(); renderMain();
+}
+
+export function tryCitySearch() {
+  S.q = 'engineer Hyderabad'; S.loc = 'india'; S.company = ''; S.freshness = 'no_ghost';
+  S.groupingOverride = null; S.sort = 'freshest'; S.page = 1;
+  cancelPendingSearch();
+  renderDock(); renderMain();
+  document.getElementById('searchInput')?.focus();
+}
+
+export function broadenSearch() {
+  S.loc = ''; S.company = ''; S.freshness = ''; S.one_per_company = false; S.page = 1;
+  cancelPendingSearch();
+  renderDock(); renderMain();
+}
+
+export function filterByCompany(name) {
+  S.company = name;
+  switchView('jobs');
+}
+
+export function medianLabel(c) {
+  return Number.isFinite(c.median_days_open) ? `${c.median_days_open}d` : 'Unknown';
+}
+
+export function companyPath(c) {
+  return '/companies/' + encodeURIComponent(c.slug);
+}
+
+export function freshRolesButton(c) {
+  if (!(c.fresh_72h_count > 0 || c.fresh_count > 0)) return '';
+  const filter = (c.fresh_tier_count ?? c.fresh_72h_count) > 0 ? 'fresh_72h' : '7d';
+  return `<button class="text-action" data-company="${esc(c.company_name)}" data-fresh="${filter}">Fresh roles</button>`;
+}
+
+export function spotlightStrip(items) {
+  const candidates = items.filter(c => c.total_open >= 10);
+  const fresh = candidates.filter(c => c.fresh_count > 0).sort((a, b) =>
+    b.fresh_pct - a.fresh_pct || b.fresh_72h_pct - a.fresh_72h_pct || b.total_open - a.total_open);
+  const older = candidates.filter(c => Number.isFinite(c.median_days_open)).sort((a, b) =>
+    b.median_days_open - a.median_days_open || b.reposted_jobs - a.reposted_jobs);
+  const maxAge = Math.max(1, older[0]?.median_days_open || 0);
+  function panel(list, isFresh, title, description) {
+    const entries = list.slice(0,4).map(c => {
+      const width = isFresh ? c.fresh_pct : 100 * c.median_days_open / maxAge;
+      const detail = isFresh ? `${medianLabel(c)} median` : `${c.reposted_jobs} with updates`;
+      return `<a class="spot-entry" href="${companyPath(c)}">${monogram(c.company_name)}
+        <span class="spot-name">${esc(c.company_name)}<small>${detail}</small></span>
+        <span class="bar-track" aria-hidden="true"><span class="bar-fill" style="width:${Math.min(100, width)}%"></span></span>
+        <b>${isFresh ? `${c.fresh_pct}%` : medianLabel(c)}</b></a>`;
+    }).join('');
+    return `<section class="spotlight ${isFresh ? 'fresh' : 'older'}"><h2>${title}</h2><p>${description}</p>
+      ${entries || '<p class="empty">No qualifying listings in these results.</p>'}</section>`;
+  }
+  return `<div class="spotlights">
+    ${panel(fresh, true, 'Freshest Active Hirers (≥10 roles)', 'Share of all roles dated within 7 days and not flagged.')}
+    ${panel(older, false, 'Longest-Sitting &amp; Reposted Pipelines (≥10 roles)', 'Median age. Updates may be edits, not reposts.')}
+  </div>`;
+}
+
+export function statusVersion(entry) {
+  return entry?.statusVersion || entry?.status || 'NEW';
+}
+
+export async function markJobStatus(jobHash, status, undoVersion) {
+  const active = document.activeElement;
+  const inspectorSave = active.matches('[data-inspector-save]');
+  const card = active.closest('[data-job]');
+  const action = card?.dataset.job === jobHash ? active.dataset.action || 'more' : null;
+  const job = S.loadedJobs.find(j => j.job_hash === jobHash) || (S.tracker[jobHash] && S.tracker[jobHash].job);
+  if (S.mode === 'live_index') {
+    const run = S.view === 'scout' ? scoutRun : null;
+    const freshSave = status === 'SAVED' && !undoVersion && (run || S.view === 'jobs');
+    const rendered = document.querySelector(`[data-job="${CSS.escape(jobHash)}"]`);
+    const expected = undoVersion || rendered?.dataset.trackerVersion || statusVersion(S.tracker[jobHash]);
+    let previous, conflict = false;
+    const saved = await updateLocalTracker(jobHash, entry => {
+      if (run && scoutRun !== run) return null;
+      if (statusVersion(entry) !== expected) {
+        conflict = true;
+        return null;
+      }
+      previous = entry?.status || 'NEW';
+      return {
+        ...entry, status, statusVersion: crypto.randomUUID(),
+        job: freshSave ? job : entry?.job || job, updatedAt: Date.now(),
+      };
+    });
+    if (conflict) {
+      if (run && scoutRun === run) run.undo = null;
+      toast('Tracker status changed in another tab. Latest status loaded; review it before retrying.');
+    } else if (!saved) {
+      return;
+    } else {
+      if (run && scoutRun === run) run.undo = undoVersion ? null : {jobHash, previous, version: saved.statusVersion};
+      toast(status === 'SAVED' ? 'Saved locally in browser' : (status === 'APPLIED' ? 'Marked Applied (browser-local)' : (status === 'SKIPPED' ? 'Hidden from your view' : 'Status cleared')));
+    }
+  } else {
+    await fetch(`/api/jobs/${encodeURIComponent(jobHash)}/status`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status }),
+    });
+    toast(`Moved to ${status}`);
+    await loadLiveMetrics();
+  }
+  await renderMain(jobHash);
+  if (inspectorSave && document.activeElement === document.body) {
+    document.querySelector('[data-inspector-save]')?.focus({preventScroll: true});
+  }
+  if (action && document.activeElement === document.body) {
+    const target = document.querySelector(`[data-job="${CSS.escape(jobHash)}"] [data-action="${action}"]`)
+      || document.querySelector('#main .role-btn') || document.getElementById('main');
+    target.focus({ preventScroll: true });
+  }
+}
+
+/* ---- Shareable Ghost Report (Viral Markdown Card) ---- */
+export async function copyShareableGhostReport() {
+  let data = S.ghostData;
+  if (!data) {
+    try {
+      const response = await fetch('/api/ghost-index?sort=ghost_pct&min_jobs=5&limit=100');
+      if (!response.ok) throw new Error('Ghost report request failed');
+      data = await response.json();
+      if (!Array.isArray(data.items) || !Number.isFinite(data.total_companies)) throw new Error('Invalid Ghost report');
+    } catch {
+      toast('Ghost report unavailable. Retry the Ghost Index before copying.');
+      return;
+    }
+  }
+  const items = data.items || [];
+  const worst = [...items].sort((a, b) => b.ghost_pct - a.ghost_pct).slice(0, 5);
+  const cleanest = [...items].sort((a, b) => (a.ghost_pct - b.ghost_pct) || (b.fresh_pct - a.fresh_pct)).slice(0, 5);
+  const dateStr = new Date().toISOString().slice(0, 10);
+
+  const lines = [
+    `# Ghostless Ghost Index Report (${dateStr})`,
+    `Indexed **${(data.total_open_roles || 0).toLocaleString()}** listings across **${data.total_companies}** companies.`,
+    `Recent age signals (≤7d): **${data.overall_fresh_pct}%** | Older / flagged: **${data.overall_ghost_pct}%**`,
+    `Open >45d: ${data.stale_over45_count} (${data.stale_over45_pct}%) · Refreshed ≤45d (≥21d update gap): ${data.refreshed_under45_count} (${data.refreshed_under45_pct}%)`,
+    `ATS date heuristics only, not proof of ghost jobs or active hiring. The index may include labeled illustrative examples.`,
+    ``,
+    `### Most Recent Date Signals`,
+    ...cleanest.map((c, i) => `${i + 1}. **${c.company_name}** (${c.health_grade}) — ${c.total_open} listings · ${c.fresh_pct}% recent · ${c.ghost_pct}% older / flagged · ${medianLabel(c)} median`),
+    ``,
+    `### Highest Older / Flagged Rates`,
+    ...worst.map((c, i) => `${i + 1}. **${c.company_name}** (${c.health_grade}) — ${c.total_open} listings · ${c.ghost_pct}% older / flagged · ${medianLabel(c)} median`),
+    ``,
+    `Live index & free local resume matcher: ${publicBase}`,
+  ];
+  const report = lines.join('\n');
+  try {
+    await navigator.clipboard.writeText(report);
+    toast('Shareable Ghost Report copied (Markdown ready for X / Reddit / HN)');
+  } catch {
+    openSheet('Shareable Ghost Report', 'Copy the report below', `<textarea class="resume-area" rows="16">${esc(report)}</textarea>`);
+  }
+  pingEvent('ghost_report');
+}

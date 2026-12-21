@@ -1,0 +1,104 @@
+:root {
+  color-scheme: dark;
+  --bg:#08090c; --surface:#101218; --surface-hover:#161a23; --well:#0c0e13;
+  --surface-2:#161a23; --surface-3:#212631; --nav-glass:var(--bg);
+  --hairline:rgba(255,255,255,0.08); --hairline-strong:rgba(255,255,255,0.16);
+  --text:#f3f4f6; --text-2:#adb5c2; --text-3:#929bab;
+  --accent:#f3f4f6; --on-accent:#0e1014; --accent-hover:#dce0e7;
+  --blue:var(--text); --blue-h:var(--text-2); --blue-soft:var(--surface-2);
+  --green:#10b981; --sky:#38bdf8; --amber:#f59e0b; --orange:#fb923c; --red:#f43f5e;
+  --green-soft:rgba(16,185,129,.12); --amber-soft:rgba(245,158,11,.12); --red-soft:rgba(244,63,94,.12);
+  --specular:inset 0 1px 0 rgba(255,255,255,0.06);
+  --shadow-card:var(--specular), 0 4px 14px rgb(0 0 0 / 15%); --shadow-sheet:0 28px 70px rgb(0 0 0 / 50%);
+  --seg-bg:var(--well); --seg-active:var(--surface-hover);
+  --hover:background-color 100ms ease, border-color 100ms ease, color 100ms ease;
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+  background:var(--bg); color:var(--text); font-variant-numeric:tabular-nums;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg:#fafaf9; --surface:#ffffff; --surface-hover:#f6f6f5; --well:#fafaf9;
+  --surface-2:#f2f3f5; --surface-3:#e2e8f0; --nav-glass:#fff;
+  --hairline:#e2e8f0; --hairline-strong:#bdc9dc;
+  --text:#0f172a; --text-2:#475569; --text-3:#526175;
+  --accent:#0f172a; --on-accent:#fff; --accent-hover:#27354b;
+  --green:#046649; --sky:#075985; --amber:#85400e; --orange:#9a3412; --red:#ab123b;
+  --specular:0 1px 2px rgb(15 23 42 / 4%);
+  --shadow-card:0 4px 16px rgb(27 48 84 / 6%); --shadow-sheet:0 24px 60px rgb(15 23 42 / 18%);
+}
+@media (prefers-reduced-motion:no-preference) {
+  .theme-change, .theme-change :is(body,header,footer,article,button,input,select,.kpi,.spotlight) {
+    transition:var(--hover);
+  }
+}
+@media (prefers-reduced-motion:reduce) {
+  *, *::before, *::after { animation:none !important; transition:none !important; scroll-behavior:auto !important }
+}
+button, input, select, textarea, .tag, .badge, .n, .tnum, .kpi, .stat { font-variant-numeric:tabular-nums }
+button, a, summary, input, select { transition:var(--hover) }
+input::placeholder, textarea::placeholder { color:var(--text-3); opacity:1 }
+#themeBtn { cursor:pointer; display:inline-grid; place-items:center; width:44px; height:44px; padding:0; border-radius:50%; color:var(--text-2); border:1px solid var(--hairline); background:var(--surface); }
+#themeBtn:hover { background:var(--surface-hover); color:var(--text); border-color:var(--hairline-strong) }
+[data-theme=dark] .theme-moon, [data-theme=light] .theme-sun { display:none }
+.monogram {
+  display:inline-grid; place-items:center; flex-shrink:0; width:38px; height:38px; border-radius:11px;
+  font:700 13px var(--font); letter-spacing:-.03em;
+  color:var(--text); background:var(--surface-2);
+  border:1px solid var(--hairline-strong); box-shadow:var(--specular);
+}
+.badge {
+  display:inline-flex; align-items:center; gap:5px; padding:4px 8px; font-size:11px; line-height:1.35;
+  font-weight:600; border-radius:7px; background:var(--surface-2); color:var(--text-2);
+  border:1px solid var(--hairline); overflow-wrap:anywhere;
+}
+.fx-fresh, .g-a { --signal:var(--green) }
+.fx-active, .g-b { --signal:var(--sky) }
+.fx-aging, .g-c { --signal:var(--amber) }
+.fx-refreshed { --signal:var(--orange) }
+.fx-ghost, .g-f { --signal:var(--red) }
+.fx-unknown { --signal:var(--text-2) }
+.badge.signal, .badge.fx-refreshed, .grade-pill {
+  background:color-mix(in srgb,var(--signal) 11%,var(--surface));
+  color:color-mix(in srgb,var(--signal) 76%,var(--text));
+  border:1px solid color-mix(in srgb,var(--signal) 24%,transparent);
+}
+.signal::before { content:""; width:6px; height:6px; background:var(--signal); border-radius:50%; flex:none }
+.grade-pill { display:inline-flex; align-items:center; font-size:12px; font-weight:700; padding:4px 9px; border-radius:7px }
+
+:root {
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  --spring: cubic-bezier(0.28, 0.84, 0.42, 1);
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
+}
+
+.listing-timeline {
+  margin:16px 0 10px; padding:14px 16px; background:var(--well); border:1px solid var(--hairline);
+  border-radius:12px; color:var(--text); font-size:13px; line-height:1.5;
+}
+.listing-timeline figcaption { display:flex; justify-content:space-between; font-weight:650; gap:6px }
+.listing-timeline figcaption span { font-size:11px; color:var(--text-2); font-weight:550 }
+.age-track { position:relative; height:2px; margin:19px 5px 14px; background:var(--hairline-strong) }
+.age-track::before, .age-track::after, .age-track i {
+  position:absolute; top:50%; transform:translate(-50%,-50%); content:""; border-radius:50%;
+  width:8px; height:8px; background:var(--text-2); box-shadow:0 0 0 3px var(--well);
+}
+.age-track::before { left:0 }
+.age-track::after { left:100%; background:var(--text) }
+.age-track i { z-index:1; background:var(--sky); width:10px; height:10px }
+.age-dates { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); margin:0; gap:6px }
+.age-dates div:nth-child(2) { text-align:center }
+.age-dates div:last-child { text-align:right }
+.age-dates dt { color:var(--text-2); font-size:12px }
+.age-dates dd { margin:0; font:550 12px/1.6 var(--mono); font-variant-numeric:tabular-nums }
+.age-dates.date-list { grid-template-columns:1fr; margin-top:9px }
+.date-list div { display:flex; gap:12px; align-items:center; justify-content:space-between }
+.refreshed .age-track i { background:var(--orange) }
+.listing-timeline.refreshed figcaption span { color:var(--orange) }
+#receiptTimeline .listing-timeline { background:var(--surface); box-shadow:var(--specular); padding:18px 22px }
+@media (max-width:400px) {
+  .listing-timeline, #receiptTimeline .listing-timeline { padding:12px }
+  .age-dates dd { font-size:11px }
+}

@@ -2,6 +2,7 @@ import csv
 import io
 import json
 import struct
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from html.parser import HTMLParser
@@ -10,8 +11,9 @@ from xml.etree import ElementTree as ET
 import pytest
 from fastapi.testclient import TestClient
 
-from jobos import seo
+from jobos import scout, seo, server
 from jobos.db import get_conn
+from jobos.http_policy import asset_version
 from jobos.live_index import LIVE_INDEX_STATE, _persist_batch_results, load_public_catalog
 from jobos.server import app
 
@@ -231,9 +233,33 @@ def test_page_metadata_is_route_specific_and_canonical(client, monkeypatch, base
             "codeRepository": "https://github.com/hkedia08/ghostless",
             "license": "https://opensource.org/licenses/MIT",
         }
-        assert not [attrs for tag, attrs in page.tags if tag == "script" and "src" in attrs]
+        [entry] = [attrs for tag, attrs in page.tags if tag == "script" and "src" in attrs]
+        assert entry["type"] == "module" and entry["src"] == f"/static/js/bootstrap.js?v={asset_version()}"
+        assert f"'nonce-{entry['nonce']}'" in response.headers["content-security-policy"]
     assert pages[0].title != pages[1].title
     assert pages[0].values("meta", "name", "description") != pages[1].values("meta", "name", "description")
+
+
+def test_versioned_assets_and_inert_lexicon(client, monkeypatch):
+    marker = "</script><script>window.unexpected = true</script>"
+    rules = {"skills": ["python", marker], "aliases": {}}
+    monkeypatch.setattr(scout, "skill_rules", lambda: rules)
+    response = client.get("/")
+    page = PageMetadata(response.text)
+    [data] = [attrs for tag, attrs in page.tags if tag == "script" and attrs.get("id") == "skillLexiconData"]
+    assert data["type"] == "application/json" and f"'nonce-{data['nonce']}'" in response.headers["content-security-policy"]
+    payload = response.text.split('id="skillLexiconData">')[1].split("</script>")[0]
+    assert marker not in response.text and json.loads(payload) == rules
+    css = page.values("link", "rel", "stylesheet", "href")
+    assert set(css) == {f"/static/css/{name}.css?v={asset_version()}" for name in
+                       ("tokens", "components", "layout", "responsive")}
+    for path in [*css, *page.values("script", "type", "module", "src"), "/static/js/inspector.js"]:
+        asset = client.get(path)
+        assert asset.status_code == 200 and asset.headers["x-content-type-options"] == "nosniff"
+        assert ("text/css" if ".css" in path else "javascript") in asset.headers["content-type"]
+        assert ("immutable" if "?v=" in path else "no-cache") in asset.headers["cache-control"]
+        assert client.get(path, headers={"If-None-Match": asset.headers["etag"]}).status_code == 304
+    assert client.get("/static/index.html").status_code == 404
 
 
 @pytest.mark.parametrize("path", ["/", "/ghost-index", "/report"])
@@ -322,6 +348,96 @@ def test_canonical_catalog_and_cold_start(live_index, monkeypatch):
 def _role(i, location):
     return {"title": f"Software Engineer {i}", "location": location, "url": f"https://jobs.example.test/open/{i}",
             "first_published_at": datetime.now(UTC).isoformat()}
+
+
+def test_public_reads_cache_only_cookie_free_live_inventory(live_index):
+    board = next(b for b in load_public_catalog() if b["name"] == "Stripe")
+    _persist_batch_results([(board, [_role(1, "Pune")], True)])
+    seo.rebuild_seo_snapshot()
+    for path in ("/api/jobs?q=swe&loc=india", "/api/companies", "/api/ghost-index", "/api/feed.xml"):
+        public = live_index.get(path)
+        assert public.status_code == 200
+        assert public.headers["cache-control"] == "public, max-age=30, s-maxage=120, stale-while-revalidate=300"
+        assert {"Accept-Encoding", "Cookie", "Authorization"} <= set(public.headers["vary"].split(", "))
+        assert "set-cookie" not in public.headers
+        tags = {"If-None-Match": public.headers["etag"]}
+        assert live_index.get(path, headers=tags).status_code == 304
+        for header in ({"Cookie": "visitor=fixture"}, {"Authorization": "Bearer fixture"}):
+            private = live_index.get(path, headers={**tags, **header})
+            assert private.status_code == 200 and private.headers["cache-control"] == "private, no-store"
+            assert "etag" not in private.headers
+    assert live_index.get("/api/jobs?page_size=1000").headers["cache-control"] == "private, no-store"
+    assert live_index.get("/api/companies?page_size=500").json()["page_size"] == 500
+    assert live_index.get("/api/companies?page_size=501").status_code == 422
+
+
+def test_concurrent_jobs_reads_share_one_query_until_expiry_or_index_change(live_index, monkeypatch):
+    from types import SimpleNamespace
+
+    board = next(b for b in load_public_catalog() if b["name"] == "Stripe")
+    role = _role(1, "Pune")
+    _persist_batch_results([(board, [role], True)])
+    seo.rebuild_seo_snapshot()
+    sql = server._query_job_rows
+    calls = []
+
+    def count(*args, **kwargs):
+        calls.append(1)
+        return sql(*args, **kwargs)
+
+    clock = SimpleNamespace(monotonic=lambda: 10)
+    monkeypatch.setattr(server, "_query_job_rows", count)
+    monkeypatch.setattr(server, "time", clock)
+    path = "/api/jobs?q=swe&loc=india"
+    with ThreadPoolExecutor(max_workers=20) as pool:
+        responses = list(pool.map(live_index.get, [path] * 20))
+    assert len(calls) == 1 and len({r.content for r in responses}) == 1
+    assert responses[0].json()["total"] == 1
+    assert live_index.get(path + "&company=Other").json()["total"] == 0
+    live_index.get(path, headers={"Cookie": "session=fixture"})
+    live_index.get(path, headers={"Authorization": "Bearer fixture"})
+    assert len(calls) == 4
+    clock.monotonic = lambda: 71
+    live_index.get(path)
+    assert len(calls) == 5
+    _persist_batch_results([(board, [role, _role(2, "Mumbai")], True)])
+    assert live_index.get(path).json()["total"] == 2
+    seo.rebuild_seo_snapshot()
+    updated = live_index.get(path, headers={"If-None-Match": responses[0].headers["etag"]})
+    assert updated.status_code == 200 and updated.json()["total"] == 2
+    assert len(calls) == 7
+    assert live_index.get(path).json()["total"] == 2
+    assert len(calls) == 7
+
+
+def test_full_company_picker_window_includes_active_boards_past_200(live_index):
+    boards = load_public_catalog()[:202]
+    _persist_batch_results([(board, [_role(i, "India")], True) for i, board in enumerate(boards)])
+    response = live_index.get("/api/companies?has_jobs=true&page_size=500").json()
+    assert response["total"] == len(response["items"]) == 202
+    assert {row["name"] for row in response["items"]} == {board["name"] for board in boards}
+
+
+def test_duplicate_cards_and_rss_keep_best_evidence_before_limits(live_index):
+    board = next(b for b in load_public_catalog() if b["name"] == "Stripe")
+    now = datetime.now(UTC)
+    roles = [{**_role(i, "Pune (Remote) (Remote)"), "title": "Calibration Engineer - ADAS Application",
+              "first_published_at": (now - timedelta(days=2)).isoformat()} for i in range(55)]
+    best = {**_role(56, "PUNE (remote)"), "title": "Calibration ENGINEER - ADAS Application"}
+    distinct = {**_role(57, "India (Hybrid) (Hybrid)"), "first_published_at": (now - timedelta(days=5)).isoformat()}
+    _persist_batch_results([(board, [*roles, best, distinct, _role(58, "N/A")], True)])
+    snap = seo.rebuild_seo_snapshot()
+    assert snap.companies["stripe"].total_open == 58
+    assert {j.location for j in snap.companies["stripe"].jobs} == {"PUNE (remote)", "India (Hybrid)", "Unspecified"}
+    for path in ("/companies/stripe", "/jobs/india"):
+        html = live_index.get(path).text
+        assert html.lower().count("calibration engineer - adas application</h3>") == 1
+        assert best["url"] in html and distinct["url"] in html
+    rss = ET.fromstring(live_index.get("/api/feed.xml?loc=india&limit=2").content)
+    items = rss.findall("./channel/item")
+    assert [item.findtext("link") for item in items] == [best["url"], distinct["url"]]
+    for item, label in zip(items, ("remote", "hybrid"), strict=True):
+        assert item.findtext("description").lower().count(f"({label})") == 1
 
 
 def test_directory_hubs_metadata_and_sitemap_are_snapshot_only(live_index, monkeypatch):
@@ -490,6 +606,9 @@ def test_student_radar_and_embeddable_badges(live_index):
     assert snap.internships.total_open == 6 and snap.internships.fresh_count == 5
     assert snap.internships.graduate_rate == "50.0%"
     page = live_index.get("/internships").text
+    assert "5 of 6 internship and new-grad roles" in page
+    badge = ET.fromstring(live_index.get("/internships/badge.svg").content)
+    assert badge.attrib["aria-label"] == "Tech internships & new grads: 5 of 6 fresh ≤7d"
     assert page.count('data-event="apply"') == 5 and "Internal Engineer" not in page
     assert "https://jobs.example.test/internships/card.png" in page and "Alert me free" in page
     assert '/internships</loc>' in live_index.get("/sitemap.xml").text

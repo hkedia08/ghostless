@@ -94,6 +94,33 @@ def open_resume(page):
     page.locator("#resumeBtn").click()
 
 
+def test_search_submit_cancels_timer_and_coalesces_inflight_request(browser_app):
+    page, requests = browser_app
+    open_app(page)
+    assert any("/api/companies?has_jobs=true&page_size=500" in url for url in requests)
+    page.clock.install()
+    with page.expect_response("**/api/jobs?q=Stripe&**"):
+        page.evaluate("""() => {
+            const field = document.getElementById('searchInput');
+            field.value = 'Stripe';
+            field.dispatchEvent(new Event('input', {bubbles:true}));
+            field.form.querySelector('button[type=submit]').click();
+        }""")
+    playwright.expect(page.locator("#resultMeta")).to_contain_text("2 matching roles")
+    page.clock.fast_forward(500)
+    assert sum("/api/jobs?q=Stripe&" in url for url in requests) == 1
+    pending = []
+    page.route("**/api/jobs?q=Databricks&**", lambda route: pending.append(route))
+    with page.expect_request("**/api/jobs?q=Databricks&**"):
+        page.locator("#searchInput").fill("Databricks")
+        page.clock.fast_forward(500)
+    page.locator(".search-form button[type=submit]").click()
+    assert len(pending) == 1
+    pending[0].fallback()
+    playwright.expect(page.locator("#resultMeta")).to_contain_text("2 matching roles")
+    assert len(pending) == 1
+
+
 def test_quick_filters_keep_full_company_results_and_follow_the_query(browser_app):
     page, _ = browser_app
     page.set_viewport_size({"width": 390, "height": 844})
@@ -656,7 +683,7 @@ def test_scout_rss_link_fits_server_limit_for_longest_accepted_goal(browser_app)
     status, xml = page.evaluate("url => fetch(url).then(async r => [r.status, await r.text()])", link)
     assert status == 200
     items = ET.fromstring(xml).findall("./channel/item")
-    assert len(items) == min(25, page.evaluate("scoutRun.matches.length"))
+    assert len(items) == min(25, page.evaluate("async () => (await import('/static/js/career-scout.js')).scoutRun.matches.length"))
 
 
 def test_ui_plan_grounding_matches_server_token_rule(browser_app):
@@ -668,11 +695,17 @@ def test_ui_plan_grounding_matches_server_token_rule(browser_app):
         ("machine learning engineer", "machine learning"), ("engineers wanted", "engineer"),
         ("rust_lang team", "rust"), ("über-cool Zürich", "zürich"), ("Gö in Göttingen", "gö"),
     ]
-    browser = page.evaluate("cases => cases.map(([goal, phrase]) => phraseGrounded(goal, phrase))", cases)
+    browser = page.evaluate("""async cases => {
+        const {phraseGrounded} = await import('/static/js/career-scout.js');
+        return cases.map(([goal, phrase]) => phraseGrounded(goal, phrase));
+    }""", cases)
     assert browser == [scout.phrase_grounded(goal, phrase) for goal, phrase in cases]
     assert browser[:4] == [False, True, True, False]
     plan = json.dumps({"required": ["go"], "preferred": [], "excluded": []})
-    assert page.evaluate("([plan, goal]) => { try { validatePlan(plan, goal); return true; } catch { return false; } }",
+    assert page.evaluate("""async ([plan, goal]) => {
+        const {validatePlan} = await import('/static/js/career-scout.js');
+        try { validatePlan(plan, goal); return true; } catch { return false; }
+    }""",
                          [plan, "Django developer"]) is False
 
 
@@ -787,7 +820,7 @@ def test_scout_edits_clear_proof_and_cancel_pending_check(browser_app):
     page.get_by_label("Preferred phrases").fill("remote")
     expect(page.locator("#scoutStatus")).to_contain_text("Goal edited")
     pending[0].fulfill(json=snapshot)
-    page.evaluate("renderMain()")
+    page.evaluate("async () => (await import('/static/js/results.js')).renderMain()")
     expect(page.locator(".scout-proof")).to_have_count(0)
     assert page.evaluate(f"localStorage.getItem('{SCOUT_KEY}')") == saved
 
@@ -1060,7 +1093,8 @@ def test_scout_uses_explicit_text_not_legacy_work_mode(browser_app):
     inferred.get_by_role("button", name="Date evidence").click()
     expect(page.locator("#sheet")).to_contain_text("Work mode unverified")
     page.keyboard.press("Escape")
-    page.evaluate("""key => {
+    page.evaluate("""async key => {
+        const {S} = await import('/static/js/core.js');
         const job = {...S.loadedJobs.find(j => j.title === 'Distributed Systems Engineer'), work_mode: 'Remote'};
         localStorage.setItem(key, JSON.stringify({[job.job_hash]: {status: 'SAVED', job}}));
     }""", TRACKER_KEY)
@@ -1108,10 +1142,10 @@ def test_save_reload_restore_current_results_and_remove(browser_app, width):
     playwright.expect(page.get_by_label("Sort openings")).to_have_value("score")
     playwright.expect(page.locator("#main")).to_contain_text("Newly updated Hyderabad role")
     playwright.expect(page.locator("#resultMeta")).to_contain_text("1 matching roles")
-    assert page.evaluate("S.page") == 1
+    assert page.evaluate("async () => (await import('/static/js/core.js')).S.page") == 1
     playwright.expect(page.locator("#savedSearchStatus")).to_have_text("Search restored.")
-    assert page.evaluate("S.loc") == "india"
-    assert page.evaluate("S.freshness") == "fresh_72h"
+    assert page.evaluate("async () => (await import('/static/js/core.js')).S.loc") == "india"
+    assert page.evaluate("async () => (await import('/static/js/core.js')).S.freshness") == "fresh_72h"
     playwright.expect(page.get_by_role("button", name="1 per company")).to_be_disabled()
     assert any("q=Hyderabad" in url and "one_per_company=false" in url and "page=1" in url for url in requests)
     for selector in (".restore-search", ".saved-search-row button:last-child"):
@@ -1182,7 +1216,7 @@ def test_restored_search_empty_error_retry_and_missing_company(browser_app):
     page.unroute("**/api/jobs?**")
     page.get_by_role("button", name="Retry jobs").click()
     playwright.expect(page.locator("#main")).to_contain_text("No roles match")
-    assert page.evaluate("searchFilters()") == filters
+    assert page.evaluate("async () => (await import('/static/js/storage.js')).searchFilters()") == filters
 
 
 def test_restoring_search_ignores_outdated_response(browser_app):
@@ -1194,7 +1228,10 @@ def test_restoring_search_ignores_outdated_response(browser_app):
     page.route("**/api/jobs?**", lambda route: delayed.append(route) if "q=outdated" in route.request.url else route.fallback())
     page.get_by_role("textbox", name="Search openings").fill("outdated")
     with page.expect_request("**/api/jobs?q=outdated&**"):
-        page.evaluate("() => { clearTimeout(debounceTimer); window.pendingRender = renderMain(); }")
+        page.evaluate("""async () => {
+            clearTimeout((await import('/static/js/search-ui.js')).debounceTimer);
+            window.pendingRender = (await import('/static/js/results.js')).renderMain();
+        }""")
     page.locator(".restore-search").click()
     playwright.expect(page.locator("#resultMeta")).to_contain_text("1 matching roles")
     assert len(delayed) == 1
@@ -1282,7 +1319,7 @@ def test_clean_visitor_role_city_evidence_apply_and_save(browser_app, width):
     playwright.expect(page.locator(".restore-search")).to_have_count(1)
     page.locator(".restore-search").click()
     playwright.expect(page.locator("#main .card")).to_have_count(2)
-    assert page.evaluate("S.resumeText") == ""
+    assert page.evaluate("async () => (await import('/static/js/core.js')).S.resumeText") == ""
     assert not any("/api/apply/" in url for url in requests)
     for selector in ("#searchInput", "#main .card", "#savedSearches .restore-search"):
         bounds = page.locator(selector).first.bounding_box()
@@ -1309,7 +1346,7 @@ def test_nonmatch_recovery_retains_query_and_explains_older_updates(browser_app)
     page.get_by_role("button", name="Clear query, keep filters").click()
     playwright.expect(page.get_by_role("textbox", name="Search openings")).to_have_value("")
     playwright.expect(page.locator("#main .card").first).to_be_visible()
-    assert page.evaluate("S.freshness") == ""
+    assert page.evaluate("async () => (await import('/static/js/core.js')).S.freshness") == ""
 
 
 def test_source_check_time_is_distinct_from_publication_and_failed_check_is_not_closure(browser_app):
@@ -1402,8 +1439,8 @@ def test_empty_live_index_retry_preserves_search_and_tracker(browser_app, monkey
     assert page.evaluate(f"localStorage.getItem('{SEARCH_KEY}')") == saved
     assert page.evaluate(f"localStorage.getItem('{TRACKER_KEY}')") == tracker
     page.route("**/api/stats/live", lambda route: route.fulfill(status=503, json={"detail": "Unavailable"}))
-    page.evaluate("retryLiveJobs()")
-    assert page.evaluate("S.liveMetrics.active_jobs") == 1
+    page.evaluate("async () => (await import('/static/js/job-actions.js')).retryLiveJobs()")
+    assert page.evaluate("async () => (await import('/static/js/core.js')).S.liveMetrics.active_jobs") == 1
     playwright.expect(page.locator("#resultMeta")).to_contain_text("1 matching roles")
 
 
@@ -1460,9 +1497,15 @@ def test_tracker_storage_failure_preserves_previous_status_and_notes(browser_app
     page.evaluate("""() => {
         Storage.prototype.setItem = () => { throw new DOMException('Full', 'QuotaExceededError'); };
     }""")
-    page.evaluate("markJobStatus(S.loadedJobs[0].job_hash, 'APPLIED')")
+    page.evaluate("""async () => {
+        const {S} = await import('/static/js/core.js');
+        return (await import('/static/js/job-actions.js')).markJobStatus(S.loadedJobs[0].job_hash, 'APPLIED');
+    }""")
     playwright.expect(page.locator("#toast")).to_contain_text("could not be saved")
-    assert page.evaluate("getLocalStatus(S.loadedJobs[0].job_hash)") == "SAVED"
+    assert page.evaluate("""async () => {
+        const {S} = await import('/static/js/core.js');
+        return (await import('/static/js/storage.js')).getLocalStatus(S.loadedJobs[0].job_hash);
+    }""") == "SAVED"
     assert page.evaluate(f"localStorage.getItem('{TRACKER_KEY}')") == previous
     page.reload()
     page.get_by_role("button", name="Tracker", exact=False).click()
@@ -1497,7 +1540,7 @@ def test_ghost_index_failure_is_retryable_without_false_zeroes(browser_app, widt
     playwright.expect(page.locator("#main")).to_contain_text("No companies match")
     page.get_by_label("Minimum open roles").select_option("1")
     playwright.expect(page.locator("#main .ghost-tbl")).to_be_visible()
-    assert page.evaluate("S.ghostData.total_companies") > 0
+    assert page.evaluate("async () => (await import('/static/js/core.js')).S.ghostData.total_companies") > 0
 
 
 def synthetic_pdf(text, compressed, indirect_length=False):
@@ -1548,12 +1591,12 @@ def test_resume_matching_upload_reload_clear_and_export_filters(browser_app, wid
     })
     playwright.expect(page.locator("#resumeBtn")).to_contain_text("Resume")
     playwright.expect(page.locator("#main .score-badge").first).to_be_visible()
-    assert page.evaluate("S.sort") == "match"
-    assert page.evaluate("S.resumeText") == resume
+    assert page.evaluate("async () => (await import('/static/js/core.js')).S.sort") == "match"
+    assert page.evaluate("async () => (await import('/static/js/core.js')).S.resumeText") == resume
     assert not any("SYNTHETIC_RESUME_PRIVATE_MARKER" in value for value in requests + bodies)
     page.get_by_role("button", name="Close drawer").click()
     page.reload()
-    assert page.evaluate("S.resumeText") == resume
+    assert page.evaluate("async () => (await import('/static/js/core.js')).S.resumeText") == resume
     open_resume(page)
     page.get_by_role("button", name="Clear Resume", exact=False).click()
     playwright.expect(page.locator("#main .score-badge")).to_have_count(0)
@@ -1588,14 +1631,14 @@ def test_unreadable_pdf_keeps_existing_resume_and_offers_paste(browser_app):
     page, _ = browser_app
     open_app(page)
     original = "Synthetic Python infrastructure engineer"
-    page.evaluate("text => setResumeText(text)", original)
+    page.evaluate("async text => (await import('/static/js/resume-matcher.js')).setResumeText(text)", original)
     open_resume(page)
     page.locator("#resumeFileInput").set_input_files({
         "name": "synthetic-scanned.pdf", "mimeType": "application/pdf",
         "buffer": synthetic_pdf("", False),
     })
     playwright.expect(page.locator("#toast")).to_contain_text("Paste your resume text")
-    assert page.evaluate("S.resumeText") == original
+    assert page.evaluate("async () => (await import('/static/js/core.js')).S.resumeText") == original
 
 
 def test_compressed_pdf_with_indirect_stream_length_ignores_delimiter_newline(browser_app):
@@ -1608,7 +1651,7 @@ def test_compressed_pdf_with_indirect_stream_length_ignores_delimiter_newline(br
         "buffer": synthetic_pdf(text, True, indirect_length=True),
     })
     playwright.expect(page.locator("#main .score-badge").first).to_be_visible()
-    assert page.evaluate("S.resumeText") == text
+    assert page.evaluate("async () => (await import('/static/js/core.js')).S.resumeText") == text
 
 
 @pytest.mark.parametrize("width", [390, 1280])
@@ -1649,7 +1692,7 @@ def test_pagination_previous_next_and_resume_rerank_starts_at_page_one(browser_a
     page.locator("#resumeTextarea").fill("Synthetic Python Kubernetes platform engineer")
     page.get_by_role("button", name="Score & Rank Jobs Locally").click()
     playwright.expect(page.locator("#main .card").first).to_be_visible()
-    assert page.evaluate("S.page") == 1
+    assert page.evaluate("async () => (await import('/static/js/core.js')).S.page") == 1
     playwright.expect(page.locator(".pager")).to_contain_text("Page 1 of 1")
     page.get_by_role("button", name="Ghost Index", exact=False).click()
     page.locator("select").last.select_option("25")
@@ -1661,7 +1704,7 @@ def test_resume_storage_failures_do_not_claim_success_or_clear_existing_resume(b
     page, _ = browser_app
     open_app(page)
     original = "Synthetic candidate Python platform engineer"
-    page.evaluate("text => setResumeText(text)", original)
+    page.evaluate("async text => (await import('/static/js/resume-matcher.js')).setResumeText(text)", original)
     page.evaluate("""() => {
         Storage.prototype.setItem = () => { throw new DOMException('Full', 'QuotaExceededError'); };
         Storage.prototype.removeItem = () => { throw new DOMException('Blocked', 'SecurityError'); };
@@ -1670,12 +1713,12 @@ def test_resume_storage_failures_do_not_claim_success_or_clear_existing_resume(b
     page.locator("#resumeTextarea").fill("Synthetic replacement Rust distributed systems engineer")
     page.get_by_role("button", name="Score & Rank Jobs Locally").click()
     playwright.expect(page.locator("#toast")).to_contain_text("could not be changed")
-    assert page.evaluate("S.resumeText") == original
+    assert page.evaluate("async () => (await import('/static/js/core.js')).S.resumeText") == original
     page.get_by_role("button", name="Clear Resume").click()
     playwright.expect(page.locator("#toast")).to_contain_text("Previous browser data was kept")
     assert page.evaluate("localStorage.getItem('ghostless_resume_text')") == original
     page.reload()
-    assert page.evaluate("S.resumeText") == original
+    assert page.evaluate("async () => (await import('/static/js/core.js')).S.resumeText") == original
 
 
 def test_companies_failure_retry_and_empty_filter(browser_app):
@@ -1701,7 +1744,7 @@ def test_initial_jobs_do_not_wait_for_metrics_or_company_filters(browser_app):
     open_app(page)
     playwright.expect(page.locator("#main .role-btn").first).to_be_visible()
     assert len(pending) == 3
-    if page.evaluate("S.mode") == "demo":
+    if page.evaluate("async () => (await import('/static/js/core.js')).S.mode") == "demo":
         playwright.expect(page.locator("#heroStrip")).to_contain_text("illustrative")
         playwright.expect(page.locator("#main .card").first).to_contain_text("EXAMPLE")
         playwright.expect(page.locator("#main a.apply-link")).to_have_count(0)
@@ -1727,7 +1770,7 @@ def test_startup_auxiliary_failures_do_not_block_search(browser_app):
     page.get_by_role("textbox", name="Search openings").fill("engineer Hyderabad")
     playwright.expect(page.locator("#main .card")).to_have_count(2)
     playwright.expect(page.locator("#liveNote")).to_have_text("Index status unavailable")
-    assert page.evaluate("S.mode") == "live_index"
+    assert page.evaluate("async () => (await import('/static/js/core.js')).S.mode") == "live_index"
 
 
 @pytest.mark.parametrize("width", [320, 390, 1440])

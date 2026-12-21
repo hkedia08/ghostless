@@ -253,7 +253,9 @@ def landing(url: str | None = None):
         try:
             parts = parse_job_url(url.strip())
         except ValueError:
-            tip = f'<p role="status">{_INVALID} <a href="/companies">Browse the company directory</a></p>'
+            tip = """<div class="check-guide"><strong>Find the official job link</strong>
+                <ol><li>On the listing, click Apply / View job.</li>
+                <li>If it opens Greenhouse, Lever, Ashby, or SmartRecruiters, paste that URL here.</li></ol> <a href="/companies">Browse the company directory ↗</a></div>"""
         else:
             return RedirectResponse("/check/" + "/".join(parts), status_code=302, headers={"Cache-Control": "no-store"})
     snap = seo.get_seo_snapshot()
@@ -265,7 +267,7 @@ def landing(url: str | None = None):
         on the official ATS API, not the pasted page. Tracking parameters are not shared.</p>
         <form class="check-form" method="post"><div class="entry"><input type="url" required name="url" maxlength="2048"
         aria-label="Job URL" placeholder="https://boards.greenhouse.io/…"><button class="primary">Check real age</button></div>
-        <span role="status"></span></form>{tip}<p>{intro}</p><div class="cta">{buttons}</div>
+        <div role="status">{tip}</div></form><p>{intro}</p><div class="cta">{buttons}</div>
         <p>{seo.DISCLAIMER}</p>"""
     return HTMLResponse(seo.public_page("/check", "Ghost-check any job URL", "Check public ATS posting dates and updates.", content))
 
@@ -300,7 +302,9 @@ def receipt(request: Request, ats: str, slug: str, job_id: str):
     query = " ".join(job.title.split()[:4])[:100]
     alert = seo.alert_form("company", job.company, f"Get fresh ≤72h roles at {job.company}") if known else (
         seo.alert_form("query", query, f"This board isn’t indexed. Watch indexed boards for: {query}"))
-    tone = {"FRESH": "fresh", "ACTIVE": "active", "AGING": "warn", "GHOST": "bad"}.get(job.tier, "neutral")
+    refreshed = job.tier == "GHOST" and job.days_open is not None and job.days_open <= GHOST_AGE_THRESHOLD_DAYS
+    tone = {"FRESH": "fresh", "ACTIVE": "active", "AGING": "warn",
+            "GHOST": "refreshed" if refreshed else "bad"}.get(job.tier, "neutral")
     stats = "".join([
         seo.stat("First published", job.published[:10]), seo.stat("Last updated", job.updated[:10]),
         seo.stat("Days open", str(job.days_open) if job.days_open is not None else "", tone),
@@ -309,8 +313,10 @@ def receipt(request: Request, ats: str, slug: str, job_id: str):
     # Reconstruct from the validated identity, never a user-supplied redirect or arbitrary ATS field.
     official = _LISTINGS[job.ats].format(slug=job.slug, job_id=job.job_id)
     body = f"""<span class="badge">{seo.PLATFORMS[job.ats]}</span>
-        <h2 class="badge signal fx-{job.tier.lower()}">{escape(job.verdict)}</h2>
-        <dl class="stats receipt-stats">{stats}</dl><p>ATS date signals, not proof of fake jobs. A refresh can be an edit.
+        <h2 class="badge signal fx-{'refreshed' if refreshed else job.tier.lower()}">{escape(job.verdict)}</h2>
+        <dl class="stats receipt-stats">{stats}</dl>
+        {seo.receipt_timeline(job.published, job.updated)}
+        <p>ATS date signals, not proof of fake jobs. A refresh can be an edit.
         Confirm availability with the employer.</p>
         <div class="cta"><a class="action primary" href="{escape(official)}" target="_blank" rel="noopener noreferrer nofollow"
         data-event="apply">Open Official Listing ↗</a>{seo.share_x(job.path, summary)}

@@ -28,9 +28,11 @@ from .ghost_xray import (
 from .scanner import (
     classify_region,
     make_job_hash,
+    normalize_location,
     parse_age_days,
     parse_jobs_from_response,
     score_public_job,
+    smartrecruiters_window,
 )
 
 PUBLIC_INDEX_PATH = ROOT_DIR / "feeds" / "public_index.json"
@@ -150,23 +152,37 @@ async def _fetch_single_board(
     url = validate_ats_url(board["url"])
     ats_type = str(board["ats_type"]).lower()
     cfg = {"type": ats_type, "slug": board.get("slug", ""), "url": url}
+    truncated = False
 
     async def attempt(index: int) -> list:
-        async with client.stream("GET", url, timeout=10.0 if not index else 30.0,
-                                 follow_redirects=False, headers={"Accept-Encoding": "identity"}) as resp:
-            if resp.status_code != 200:
-                raise httpx.HTTPStatusError("Board unavailable", request=resp.request, response=resp)
-            if int(resp.headers.get("content-length", "0")) > MAX_BOARD_BYTES:
-                raise Oversized
-            body = bytearray()
-            async for chunk in resp.aiter_bytes(chunk_size=64 * 1024):
-                if len(body) + len(chunk) > MAX_BOARD_BYTES or resp.num_bytes_downloaded > MAX_BOARD_BYTES:
+        nonlocal truncated
+        remaining = MAX_BOARD_BYTES
+
+        async def read_page(page_url: str) -> str:
+            nonlocal remaining
+            async with client.stream("GET", page_url, timeout=10.0 if not index else 30.0,
+                                     follow_redirects=False, headers={"Accept-Encoding": "identity"}) as resp:
+                if resp.status_code != 200:
+                    raise httpx.HTTPStatusError("Board unavailable", request=resp.request, response=resp)
+                if int(resp.headers.get("content-length", "0")) > remaining:
                     raise Oversized
-                body.extend(chunk)
-        return parse_jobs_from_response(ats_type, cfg, body.decode("utf-8-sig"), 200, strict=True)
+                body = bytearray()
+                async for chunk in resp.aiter_bytes(chunk_size=64 * 1024):
+                    if len(body) + len(chunk) > remaining or resp.num_bytes_downloaded > remaining:
+                        raise Oversized
+                    body.extend(chunk)
+                remaining -= max(len(body), resp.num_bytes_downloaded)
+            return body.decode("utf-8-sig")
+
+        if ats_type == "smartrecruiters":
+            jobs, truncated = await smartrecruiters_window(url, cfg, read_page)
+            return jobs
+        return parse_jobs_from_response(ats_type, cfg, await read_page(url), 200, strict=True)
 
     async with sem:
         jobs = await (policy or CrawlPolicy()).fetch(ats_type, board["name"], attempt)
+        if truncated:
+            board = {**board, "truncated": True}
         return board, jobs or [], jobs is not None
 
 
@@ -207,7 +223,7 @@ def _persist_batch_results(
                 url = _safe_http_url(j.get("url"))
                 if not title or not url:
                     continue
-                loc = str(j.get("location") or "").strip()
+                loc = normalize_location(j.get("location"))
                 posted = str(j.get("posted_at") or "").strip()
                 first_pub = str(j.get("first_published_at", posted) or "").strip()
                 upd_at = str(j.get("updated_at") or first_pub).strip()
@@ -332,10 +348,13 @@ def _persist_batch_results(
                         ),
                     )
 
+            truncated = bool(board.get("truncated"))
             cur.execute(
-                "UPDATE companies SET health_ok=1, fail_streak=0, last_checked_at=?, jobs_found=? WHERE name=?",
-                (now, comp_matched, cname),
+                "UPDATE companies SET health_ok=?, truncated=?, fail_streak=0, last_checked_at=?, jobs_found=? WHERE name=?",
+                (not truncated, truncated, now, comp_matched, cname),
             )
+            if truncated:
+                continue
             # Consecutive refreshes can share a second. Membership, not a timestamp tie, decides closure.
             cur.executemany(
                 "UPDATE jobs SET status='CLOSED' WHERE job_hash=? AND status='NEW'",

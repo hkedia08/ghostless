@@ -251,9 +251,13 @@ def init_db() -> None:
         if col not in existing_cols:
             conn.execute(f"ALTER TABLE jobs ADD COLUMN {col} {coldef}")
     company_cols = {r[1] for r in conn.execute("PRAGMA table_info(companies)")}
-    for name, definition in (("slug", "TEXT"), ("ats_slug", "TEXT DEFAULT ''")):
+    for name, definition in (("slug", "TEXT"), ("ats_slug", "TEXT DEFAULT ''"),
+                             ("truncated", "INTEGER NOT NULL DEFAULT 0")):
         if name not in company_cols:
             conn.execute(f"ALTER TABLE companies ADD COLUMN {name} {definition}")
+    if "truncated" not in company_cols:
+        # Legacy SmartRecruiters observations fetched only the first 100 postings.
+        conn.execute("UPDATE companies SET truncated=1 WHERE lower(ats_type)='smartrecruiters'")
     if "date_known" not in existing_cols:
         conn.execute("""UPDATE jobs SET date_known=0, age_days=NULL, days_open=NULL, freshness_tier='UNKNOWN'
                         WHERE julianday(first_published_at) IS NULL AND julianday(updated_at) IS NULL

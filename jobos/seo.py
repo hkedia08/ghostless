@@ -27,7 +27,10 @@ from .db import active_db_path, get_conn, utc_now
 from .ghost_xray import _safe_http_url, compute_company_grade, parse_iso_datetime
 from .http_policy import script_nonce, trusted_scripts
 from .live_index import LIVE_INDEX_STATE, company_summaries, flagged_split
-from .scanner import EUROPE_LOC_RE, INDIA_LOC_RE, REMOTE_LOC_RE, SOFTWARE_ROLE, US_ONLY_RE, is_tech_student
+from .scanner import (
+    EUROPE_LOC_RE, INDIA_LOC_RE, REMOTE_LOC_RE, SOFTWARE_ROLE, US_ONLY_RE, is_tech_student,
+    listing_identity, normalize_location,
+)
 
 router = APIRouter()
 SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
@@ -69,6 +72,12 @@ def theme_head() -> str:
     return trusted_scripts(_template("theme.html"))
 
 
+def receipt_timeline(published: str, updated: str) -> str:
+    script = trusted_scripts('<script type="module" src="/static/js/timeline.js?v={{assets}}"></script>')
+    return (f'<div id="receiptTimeline" data-published="{escape(published)}" '
+            f'data-updated="{escape(updated)}"></div>{script}')
+
+
 THEME_BUTTON = """<button id="themeBtn" type="button" aria-label="Toggle Light or Dark theme">
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
     <g class="theme-sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/></g>
@@ -77,11 +86,8 @@ THEME_BUTTON = """<button id="themeBtn" type="button" aria-label="Toggle Light o
 
 
 def _monogram(name: str) -> str:
-    value = 0
-    for char in name.lower():
-        value = (value * 31 + ord(char)) & 0xFFFFFFFF
-    initials = "".join(word[0] for word in re.findall(r"[A-Za-z0-9]+", name))[:2].upper()
-    return f'<span aria-hidden="true" class="monogram hue-{value % 6}">{initials or "•"}</span>'
+    initials = "".join(word[0] for word in re.findall(r"[^\W_]+", name))[:2].upper()
+    return f'<span aria-hidden="true" class="monogram">{escape(initials) or "•"}</span>'
 
 
 PLATFORMS = {"greenhouse": "Greenhouse", "ashby": "Ashby", "lever": "Lever", "smartrecruiters": "SmartRecruiters"}
@@ -131,6 +137,7 @@ class CompanySeoRecord:
     stale_over45_pct: float
     refreshed_under45_count: int
     refreshed_under45_pct: float
+    truncated: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -248,7 +255,7 @@ def get_seo_snapshot() -> SeoSnapshot | None:
 def _report(companies: list[CompanySeoRecord], ages: dict[str, list[int]]) -> Report:
     platforms = []
     for ats in PLATFORMS:
-        group = [c for c in companies if c.ats_type == ats]
+        group = [c for c in companies if c.ats_type == ats and c.health_ok and not c.truncated]
         total = sum(c.total_open for c in group)
         dated = ages.get(ats)
         platforms.append(PlatformStats(
@@ -283,8 +290,8 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
     from .checker import parse_job_url
 
     global _SNAPSHOT
-    by_company = defaultdict(list)
-    by_region = defaultdict(list)
+    by_company = defaultdict(dict)
+    by_region = defaultdict(dict)
     counts = defaultdict(Counter)
     recent = defaultdict(Counter)
     tiers = defaultdict(Counter)
@@ -295,21 +302,22 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
     examples = {}
     with closing(get_conn()) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
-        rows = conn.execute("SELECT name, slug, tier, domain, ats_type, ats_slug, career_url, health_ok, last_checked_at"
+        rows = conn.execute("SELECT name, slug, tier, domain, ats_type, ats_slug, career_url, health_ok, last_checked_at, truncated"
                             " FROM companies ORDER BY tier, name").fetchall()
         aliases = {r[0].lower(): r[1] for r in conn.execute("SELECT alias, company_slug FROM company_slug_aliases")}
         slugs = {r["name"]: r["slug"] or canonical_slug(r["name"]) for r in rows}
         platforms = {r["name"]: (r["ats_type"] or "").lower() for r in rows}
         greenhouse = {r["name"]: r["ats_slug"] for r in rows if r["ats_type"] == "greenhouse" and r["ats_slug"]}
-        healthy = {r["name"] for r in rows if r["health_ok"] == 1}
+        healthy = {r["name"] for r in rows if r["health_ok"] == 1 and not r["truncated"]}
         summaries = {r["company_name"]: r for r in company_summaries(conn, public=True)}
         for job in conn.execute("""
             SELECT company_name, title, location, region, work_mode, salary_text, ats_type, url, freshness_tier, days_open, date_known,
                    first_published_at, updated_at FROM jobs WHERE status='NEW' AND is_synthetic=0
-            ORDER BY CASE freshness_tier WHEN 'FRESH' THEN 0 WHEN 'ACTIVE' THEN 1 WHEN 'AGING' THEN 2
-                     WHEN 'GHOST' THEN 3 ELSE 4 END, days_open ASC NULLS LAST, tech_priority(title) DESC, fit_score DESC, job_hash"""):
+            ORDER BY date_known DESC, CASE freshness_tier WHEN 'FRESH' THEN 0 WHEN 'ACTIVE' THEN 1 WHEN 'AGING' THEN 2
+                     WHEN 'GHOST' THEN 3 ELSE 4 END, days_open ASC NULLS LAST, tech_priority(title) DESC,
+                     (NULLIF(first_published_at, '') IS NOT NULL) DESC, fit_score DESC, job_hash"""):
             slug = slugs.get(job["company_name"])
-            if slug and job["date_known"] and job["days_open"] is not None:
+            if slug and job["company_name"] in healthy and job["date_known"] and job["days_open"] is not None:
                 platform_ages[platforms[job["company_name"]]].append(job["days_open"])
             url = _safe_http_url(job["url"])
             if not slug or not url:
@@ -320,7 +328,7 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
                 if len(ids) == 1 and link.hostname and re.fullmatch(r"[0-9]{1,30}", ids[0]):
                     greenhouse_links[link.hostname, ids[0]] = greenhouse[job["company_name"]]
             tier = job["freshness_tier"] if job["date_known"] else "UNKNOWN"
-            loc = job["location"] or ""
+            loc = normalize_location(job["location"])
             pub, upd = (parse_iso_datetime(job[key]) for key in ("first_published_at", "updated_at"))
             gap = (upd - pub).days if pub and upd and upd > pub else None
             card = JobCard(job["title"], job["company_name"], loc, url, tier,
@@ -341,11 +349,11 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
                         pass  # Not all indexed employer landing pages have an ATS identifier.
                     else:
                         examples[label] = "/check/" + "/".join(parts)
+            # Keep the best dated card before applying the display limit. Inventory still counts requisitions.
+            identity = listing_identity(card.company_name, card.title, card.location)
             if len(by_company[slug]) < 50:
-                by_company[slug].append(card)
+                by_company[slug].setdefault(identity, card)
             if is_tech_student(card.title):
-                # Input is ordered by tier, age and relevance. Keep the best representative.
-                identity = tuple(" ".join(v.lower().split()) for v in (card.company_name, card.title, card.location))
                 student_jobs.setdefault(identity, (slug, card))
             for region in REGIONS:
                 if not in_region(job, region):
@@ -361,7 +369,7 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
                 if tier == "FRESH":
                     recent[region][slug] += 1
                 if len(by_region[region]) < 50:
-                    by_region[region].append(card)
+                    by_region[region].setdefault(identity, card)
         conn.execute("DELETE FROM company_ghost_stats")
         conn.executemany("INSERT INTO company_ghost_stats VALUES (?, ?)",
                          ((name, json.dumps(stats)) for name, stats in summaries.items()))
@@ -378,10 +386,11 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
             row["health_ok"] == 1, row["last_checked_at"] or "", stats.get("total_open", 0),
             stats.get("fresh_72h_count", 0), stats.get("active_count", 0), stats.get("aging_count", 0),
             stats.get("ghost_count", 0), stats.get("median_days_open"), stats.get("reposted_jobs", 0),
-            stats.get("health_grade", "N/A"), tuple(by_company[slug]), stats.get("fresh_tier_count", 0),
+            stats.get("health_grade", "N/A"), tuple(by_company[slug].values()), stats.get("fresh_tier_count", 0),
             stats.get("fresh_count", 0), stats.get("fresh_pct", 0.0),
             stats.get("stale_over45_count", 0), stats.get("stale_over45_pct", 0.0),
             stats.get("refreshed_under45_count", 0), stats.get("refreshed_under45_pct", 0.0),
+            bool(row["truncated"]),
         )
     regions = {}
     for region, label in REGIONS.items():
@@ -394,12 +403,12 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
         top = sorted((s for s in counts[region] if s in companies),
                      key=lambda s: (-recent[region][s], -counts[region][s], s))
         regions[region] = RegionSeoRecord(
-            label, total, recent[region].total(), flagged_pct, len(top), tuple(top[:20]), tuple(by_region[region]),
+            label, total, recent[region].total(), flagged_pct, len(top), tuple(top[:20]), tuple(by_region[region].values()),
             bucket["ACTIVE"], bucket["AGING"], bucket["GHOST"], median, grade,
         )
     populated = [c for c in companies.values() if c.total_open]
     report = _report(populated, platform_ages)
-    eligible = [c for c in populated if c.total_open >= 10 and c.median_days_open is not None]
+    eligible = [c for c in populated if c.name in healthy and c.total_open >= 10 and c.median_days_open is not None]
     freshest = sorted(eligible, key=lambda c: (-c.fresh_pct, -c.fresh_72h_count / c.total_open, -c.total_open, c.name))
     longest = sorted(eligible, key=lambda c: (-c.median_days_open, -c.stale_over45_pct, c.name))
     snap = SeoSnapshot(active_db_path(), utc_now(), report.total_roles,
@@ -632,8 +641,8 @@ def aggregate_badge(request: Request):
         return _error(False, cold=True)
     if request.url.path.startswith("/internships"):
         s = snap.internships
-        return _badge(request, "Tech Internships",
-                      f"{s.percent(s.stale_over45_count)} open >45d · {s.fresh_count:,} fresh ≤7d", cards.GREEN)
+        return _badge(request, "Tech internships & new grads",
+                      f"{s.fresh_count:,} of {s.total_open:,} fresh ≤7d", cards.GREEN)
     r = snap.report
     return _badge(request, "Tech ATS Freshness", f"{r.stale_over45_pct:.1f}% open >45d · {r.total_roles:,} roles", cards.SKY)
 
@@ -705,7 +714,7 @@ def _platform_table(report: Report) -> str:
         rows.append(f'<tr><th scope="row">{_source(p.ats_type)}</th><td>{p.board_count:,}</td>'
                     f'<td>{p.total_roles:,}</td><td class="stat-fresh">{fresh}</td><td class="stat-bad">{old}</td>'
                     f'<td>{_days(p.median_days_open)}</td></tr>')
-    return ('<h2>ATS platform comparison</h2><table class="platforms"><caption>Active feeds by platform. '
+    return ('<h2>ATS platform comparison</h2><table class="platforms"><caption>Complete, successful feeds only. '
             'Medians use individual dated roles, not company averages.</caption><thead><tr>'
             '<th>Platform</th><th>Boards</th><th>Roles</th><th>Fresh ≤7d</th><th>Open &gt;45d</th>'
             '<th>Median age</th></tr></thead><tbody>' + "".join(rows) + "</tbody></table>")
@@ -754,7 +763,8 @@ def _study(snap: SeoSnapshot) -> str:
           as refreshed only when its update is at least 21 days after publication.</p>
           <p>Fresh counts exclude flagged roles; the 7-day figure includes the first 3 days.
           Percentages use all listings in each group, including undated roles. Medians exclude unknown dates.
-          Rankings require at least 10 roles and one known date. Feeds can retain their last successful
+          Rankings and platform comparisons exclude partial or failed feeds, including capped SmartRecruiters boards.
+          Inventory totals include retained observations. Rankings require at least 10 roles and one known date. Feeds can retain their last successful
           listings when a refresh fails. The CSV includes every active company, not just the top ten.</p>
         </section>"""
 
@@ -852,9 +862,10 @@ def _job_listing(job: JobCard) -> str:
         tier, age = "UNKNOWN", "AGE UNKNOWN"
     else:
         age = f"{'OLDER' if tier == 'GHOST' else tier} · {job.days_open}d"
+    suffix = f" ({job.work_mode})"
+    place = job.location[:-len(suffix)] if job.work_mode and job.location.lower().endswith(suffix.lower()) else job.location
     mode = (f'<span class="badge work-mode" title="Inferred from listing text; confirm with the employer">'
-            f'{escape(job.work_mode)}</span>') if job.work_mode else ""
-    place = job.location.removesuffix(f" ({job.work_mode})") if mode else job.location
+            f'{escape(job.work_mode)}</span>') if job.work_mode and not re.search(r"\b(remote|hybrid)\b", place, re.I) else ""
     salary = f'<span class="badge">Posted salary: {escape(job.salary_text)}</span>' if job.salary_text else ""
     update = f'<span>Updated +{job.updated_after}d after publish</span>' if job.updated_after else ""
     return (
@@ -1023,7 +1034,9 @@ def listing_page(request: Request, slug: str):
         alert = alert_form("company", record.name, f"Get emailed when {record.name} posts a fresh ≤72h role")
         alert += _embed(path, record.name)
         details = f"Updates observed between crawls: {record.reposted_jobs:,} listings. An edit does not prove a repost."
-        if not record.health_ok:
+        if record.truncated:
+            details = "Partial feed. Counts cover indexed listings only; unseen roles may be out of date. " + details
+        elif not record.health_ok:
             details = "Last source check failed. Listings may be out of date. " + details
         peers = [c for c in snap.companies.values() if c.slug != key and c.total_open
                  and (c.tier == record.tier or (c.domain and c.domain == record.domain))][:6]

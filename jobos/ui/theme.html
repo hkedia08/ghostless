@@ -17,71 +17,10 @@
     setTimeout(() => root.classList.remove('theme-change'), 200);
   }
   restoreTheme();
-  document.addEventListener('DOMContentLoaded', () => document.getElementById('themeBtn').addEventListener('click', toggleTheme));
+  document.addEventListener('click', event => {
+    if (event.target.closest('#themeBtn')) toggleTheme();
+  });
   addEventListener('storage', e => { if (e.key === themeKey || e.key === null) applyTheme(e.newValue); });
   addEventListener('pageshow', e => { if (e.persisted) restoreTheme(); });
 </script>
-<style>
-  :root {
-    color-scheme: dark;
-    --bg:#0b0e14; --surface:#121620; --surface-hover:#181d2a; --well:#0e121a;
-    --surface-2:#181d2a; --surface-3:#232b3b; --nav-glass:#0e121a;
-    --hairline:rgba(255,255,255,0.08); --hairline-strong:rgba(255,255,255,0.16);
-    --text:#f1f5f9; --text-2:#94a3b8; --text-3:#64748b;
-    --accent:#3b82f6; --accent-hover:#2563eb; --blue:#93baff; --blue-h:#b7d2ff; --blue-soft:rgba(59,130,246,0.14);
-    --green:#10b981; --sky:#38bdf8; --amber:#f59e0b; --orange:#fb923c; --red:#f43f5e;
-    --green-soft:rgba(16,185,129,.12); --amber-soft:rgba(245,158,11,.12); --red-soft:rgba(244,63,94,.12);
-    --purple:#c4b5fd; --purple-soft:rgba(139,92,246,.14);
-    --shadow-card:0 8px 24px rgb(3 7 18 / 20%); --shadow-sheet:0 28px 70px rgb(3 7 18 / 50%);
-    --seg-bg:var(--well); --seg-active:var(--surface-hover); --specular:none; --bg-glow:none;
-    --font:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
-    background:var(--bg); color:var(--text); font-variant-numeric:tabular-nums;
-  }
-  :root[data-theme="light"] {
-    color-scheme: light;
-    --bg:#f8fafc; --surface:#ffffff; --surface-hover:#f5f8fd; --well:#f8fafc;
-    --surface-2:#f1f5f9; --surface-3:#e2e8f0; --nav-glass:#fff;
-    --hairline:#e2e8f0; --hairline-strong:#bdc9dc;
-    --text:#0f172a; --text-2:#475569; --text-3:#64748b;
-    --accent:#2563eb; --accent-hover:#1d4ed8; --blue:#1d4ed8; --blue-h:#1e40af; --blue-soft:#eaf1ff;
-    --green:#047857; --sky:#0369a1; --amber:#92400e; --orange:#c2410c; --red:#be123c; --purple:#6d28d9;
-    --shadow-card:0 4px 16px rgb(27 48 84 / 6%); --shadow-sheet:0 24px 60px rgb(15 23 42 / 18%);
-  }
-  @media (prefers-reduced-motion:no-preference) {
-    .theme-change, .theme-change :is(body,header,footer,article,button,input,select,.kpi,.spotlight) {
-      transition:background-color .18s, border-color .18s, color .18s;
-    }
-  }
-  button, input, select, .tag, .badge, .n, .tnum, .kpi, .stat { font-variant-numeric:tabular-nums }
-  #themeBtn { cursor:pointer; display:inline-grid; place-items:center; width:44px; height:44px; padding:0; border-radius:50%; color:var(--text-2); border:1px solid var(--hairline); background:var(--surface); }
-  #themeBtn:hover { background:var(--surface-hover); color:var(--text); border-color:var(--hairline-strong) }
-  [data-theme=dark] .theme-moon, [data-theme=light] .theme-sun { display:none }
-  .monogram {
-    display:inline-grid; place-items:center; flex-shrink:0; width:38px; height:38px; border-radius:11px;
-    font:700 13px var(--font); letter-spacing:-.03em;
-    color:color-mix(in srgb,var(--hue) 62%,var(--text));
-    background:color-mix(in srgb,var(--hue) 14%,var(--surface));
-    border:1px solid color-mix(in srgb,var(--hue) 24%,transparent);
-  }
-  .hue-0 { --hue:#818cf8 } .hue-1 { --hue:#10b981 } .hue-2 { --hue:#f59e0b }
-  .hue-3 { --hue:#fb7185 } .hue-4 { --hue:#a78bfa } .hue-5 { --hue:#06b6d4 }
-  [data-theme=light] .monogram { color:color-mix(in srgb,var(--hue) 48%,var(--text)) }
-  .badge {
-    display:inline-flex; align-items:center; gap:5px; padding:4px 8px; font-size:11px; line-height:1.35;
-    font-weight:600; border-radius:7px; background:var(--surface-2); color:var(--text-2);
-    border:1px solid var(--hairline); overflow-wrap:anywhere;
-  }
-  .fx-fresh, .g-a { --signal:var(--green) }
-  .fx-active, .g-b { --signal:var(--sky) }
-  .fx-aging, .g-c { --signal:var(--amber) }
-  .fx-refreshed { --signal:var(--orange) }
-  .fx-ghost, .g-f { --signal:var(--red) }
-  .fx-unknown { --signal:var(--text-2) }
-  .badge.signal, .grade-pill {
-    background:color-mix(in srgb,var(--signal) 11%,var(--surface));
-    color:color-mix(in srgb,var(--signal) 76%,var(--text));
-    border:1px solid color-mix(in srgb,var(--signal) 24%,transparent);
-  }
-  .signal::before { content:""; width:6px; height:6px; background:var(--signal); border-radius:50%; flex:none }
-  .grade-pill { display:inline-flex; align-items:center; font-size:12px; font-weight:700; padding:4px 9px; border-radius:7px }
-</style>
+<link rel="stylesheet" href="/static/css/tokens.css?v={{assets}}">

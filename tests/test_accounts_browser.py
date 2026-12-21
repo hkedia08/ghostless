@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+import socket
 import threading
 import time
 from datetime import timedelta
@@ -23,7 +24,7 @@ import uvicorn  # noqa: E402
 from jobos.saas import billing, email, inbox  # noqa: E402
 from jobos.saas.routes import RUNTIME  # noqa: E402
 from jobos.server import app  # noqa: E402
-from oidc_test_provider import RunningProvider, free_port  # noqa: E402
+from oidc_test_provider import RunningProvider  # noqa: E402
 from test_accounts import _seed_index, add_listing  # noqa: E402
 
 expect = playwright.expect
@@ -33,9 +34,11 @@ GUEST_NOTE = "guest-only private note"
 @pytest.fixture()
 def live(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     _seed_index(tmp_path, monkeypatch)
-    port = free_port()
-    origin = f"http://localhost:{port}"
-    with RunningProvider() as provider:
+    with RunningProvider() as provider, socket.socket() as listener:
+        # Reserve the browser origin through startup; releasing the port lets another server claim it.
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        origin = f"http://localhost:{port}"
         provider.state.register("ghostless-e2e", "e2e-secret", origin + "/auth/callback")
         for key in list(os.environ):
             if key.startswith("SAAS_"):
@@ -47,19 +50,21 @@ def live(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setenv("SAAS_PUBLIC_ORIGIN", origin)
         monkeypatch.setenv("SAAS_DATABASE_URL", "sqlite:///" + str(tmp_path / "accounts.db"))
         server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-        thread = threading.Thread(target=server.run, daemon=True)
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
         thread.start()
-        deadline = time.time() + 15
-        while not server.started:
-            assert time.time() < deadline, "app did not start"
-            time.sleep(0.05)
-        assert RUNTIME.ready, RUNTIME.problems
-        with playwright.sync_playwright() as pw:
-            browser = pw.chromium.launch()
-            yield browser, origin
-            browser.close()
-        server.should_exit = True
-        thread.join(timeout=10)
+        try:
+            deadline = time.time() + 15
+            while not server.started:
+                assert thread.is_alive() and time.time() < deadline, "app did not start"
+                time.sleep(0.05)
+            assert RUNTIME.ready, RUNTIME.problems
+            with playwright.sync_playwright() as pw:
+                browser = pw.chromium.launch()
+                yield browser, origin
+                browser.close()
+        finally:
+            server.should_exit = True
+            thread.join(timeout=10)
 
 
 def new_page(browser, origin, *, width=1280, height=900):
