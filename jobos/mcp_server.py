@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from functools import wraps
 from typing import Any
 
-from . import scout
+from . import __version__, scout
 from .db import get_conn, init_db, visible_jobs_sql
 from .ghost_xray import GHOST_AGE_THRESHOLD_DAYS, HIDDEN_REPOST_GAP_DAYS, _safe_http_url, parse_iso_datetime
 from .live_index import initialize_public_index, load_public_catalog, public_ats_hosts, query_ghost_index
@@ -27,7 +27,7 @@ from .scanner import search_terms
 
 SERVER_INFO = {
     "name": "ghostless-mcp",
-    "version": "3.2.1",
+    "version": __version__,
 }
 
 PROTOCOL_VERSION = "2024-11-05"

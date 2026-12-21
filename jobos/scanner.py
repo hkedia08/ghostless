@@ -444,6 +444,7 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str | dict, status_
             raise ValueError("No listing response")
         return []
     jobs = []
+    skipped_stubs = 0
     try:
         if ats_type != "google_xml":
             data = text if isinstance(text, dict) else json.loads(text)
@@ -583,6 +584,9 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str | dict, status_
         elif ats_type == "workday":
             ep = workday_cxs.parse_workday_cxs_url(cfg["url"])
             for j in data.get("jobPostings", []):
+                if not str(j.get("title") or "").strip() and not str(j.get("externalPath") or "").strip():
+                    skipped_stubs += 1
+                    continue
                 ext_path = workday_cxs.listing_path(j.get("externalPath"))
                 parsed = workday_cxs.parse_workday_posted_on(j.get("postedOn"))
                 jobs.append(
@@ -676,7 +680,7 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str | dict, status_
                 key = {"greenhouse": "jobs", "ashby": "jobs", "smartrecruiters": "content",
                        "workable": "results", "workday": "jobPostings"}[ats_type]
                 rows = data[key]
-            if (not isinstance(rows, list) or len(rows) != len(jobs)
+            if (not isinstance(rows, list) or len(rows) != len(jobs) + skipped_stubs
                     or any(not isinstance(j["title"], str) or not j["title"].strip() or not _safe_http_url(j["url"]) for j in jobs)):
                 raise ValueError("Incomplete ATS listing collection")
             # Reject text that would abort a whole SQLite or PostgreSQL batch.
@@ -750,6 +754,7 @@ async def fetch_feed(
             complete = not truncated
             return jobs
         paged = ats_type == "workday" and method == "POST"
+        complete = True
         body = cfg.get("body")
         if body is None and ats_type == "workable":
             body = {"query": "", "location": [], "department": [], "worktype": [], "remote": []}
@@ -767,21 +772,23 @@ async def fetch_feed(
                 raise httpx.ConnectError("Feed address unavailable") from exc
             if r.status_code != 200:
                 raise httpx.HTTPStatusError("Feed unavailable", request=r.request, response=r)
-            page_jobs = parse_jobs_from_response(ats_type, cfg, r.text, r.status_code, strict=True)
-            jobs.extend(page_jobs)
             if not paged:
-                return jobs
+                return parse_jobs_from_response(ats_type, cfg, r.text, r.status_code, strict=True)
+            payload = r.json()
+            page_jobs = parse_jobs_from_response(ats_type, cfg, payload, r.status_code, strict=True)
+            jobs.extend(page_jobs)
+            raw_count = len(payload["jobPostings"])
+            if raw_count != len(page_jobs):
+                complete = False
             if not page:
-                total = r.json().get("total")
+                total = payload.get("total")
                 if type(total) is not int or total < 0:
                     complete = False
                     return jobs
-            if total == len(jobs):
+            if total == body["offset"] + raw_count:
                 return jobs
-            if len(page_jobs) < 20:
-                if total is not None:
-                    raise ValueError("Incomplete Workday feed")
-                return jobs
+            if raw_count < 20:
+                raise ValueError("Incomplete Workday feed")
         # Keep the original five-page sample, but don't expire roles outside the window.
         complete = False
         logger.warning("Workday scan window reached for %s; retaining unseen roles", company["name"])

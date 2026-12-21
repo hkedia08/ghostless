@@ -416,12 +416,15 @@ async def refresh_live_index(
     max_boards: int | None = None,
     client: httpx.AsyncClient | None = None,
     policy: CrawlPolicy | None = None,
+    priority_boards: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """Crawl curated public ATS boards with bounded concurrency and SSRF allowlisting."""
     from . import history
 
     durable = history.get_history_db()
     boards = load_public_catalog(catalog_path)
+    if priority_boards:
+        boards.sort(key=lambda board: board["name"] not in priority_boards)
     if max_boards is not None:
         boards = boards[: max(0, max_boards)]
 
@@ -575,20 +578,23 @@ def _finish_crawl(started, t0, count, total_ok, total_err, total_new):
     finally:
         conn.close()
 
-def initial_crawl_delay(interval_hours: float, snapshot_age: float | None) -> float:
-    if snapshot_age is not None and 0 <= snapshot_age < 4 * 3600:
+
+def initial_crawl_delay(interval_hours: float, snapshot_age: float | None, *, catalog_complete: bool = True) -> float:
+    if catalog_complete and snapshot_age is not None and 0 <= snapshot_age < 4 * 3600:
         return max(60.0, interval_hours * 3600 - snapshot_age)
     return 5.0
 
 
-async def live_index_background_loop(interval_hours: float = DEFAULT_REFRESH_INTERVAL_HOURS, *, snapshot_age=None) -> None:
+async def live_index_background_loop(interval_hours: float = DEFAULT_REFRESH_INTERVAL_HOURS, *, snapshot_age=None,
+                                     missing_boards: frozenset[str] = frozenset()) -> None:
     """Non-blocking background ATS refresh loop (starts on boot, refreshes every 6h)."""
     sleep_sec = max(300.0, float(interval_hours) * 3600.0)
     try:
-        await asyncio.sleep(initial_crawl_delay(interval_hours, snapshot_age))
+        await asyncio.sleep(initial_crawl_delay(interval_hours, snapshot_age, catalog_complete=not missing_boards))
         while True:
             try:
-                await refresh_live_index(concurrency=DEFAULT_CONCURRENCY)
+                await refresh_live_index(concurrency=DEFAULT_CONCURRENCY, priority_boards=missing_boards)
+                missing_boards = frozenset()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

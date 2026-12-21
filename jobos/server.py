@@ -58,7 +58,7 @@ from .live_index import (
     initialize_public_index,
 )
 from .scanner import fetch_feed, listing_identity, make_job_hash, normalize_location, run_full_scan, score_job, search_terms
-from . import admin_routes, analytics, cards, checker, company_requests, ext_api, history, saas, scout, scout_ai, seo
+from . import __version__, admin_routes, analytics, cards, checker, company_requests, ext_api, history, saas, scout, scout_ai, seo
 from .saas.billing import monthly_prices
 from .seo import _public_base_url
 
@@ -208,7 +208,9 @@ async def _lifespan(_app: FastAPI):
             interval_h = float(os.environ.get("JOBOS_REFRESH_HOURS", "6") or "6")
             # The initial delay is part of warmup, not a cacheable empty crawl.
             LIVE_INDEX_STATE["running"] = age is None and not snap.total_jobs
-            scheduler_task = asyncio.create_task(live_index_background_loop(interval_hours=interval_h, snapshot_age=age))
+            missing = frozenset(c.name for c in snap.companies.values() if not c.last_checked_at) if age is not None else frozenset()
+            scheduler_task = asyncio.create_task(live_index_background_loop(
+                interval_hours=interval_h, snapshot_age=age, missing_boards=missing))
     elif _is_demo():
         _ensure_demo_template()
         from .demo_seed import seed_demo_db
@@ -242,7 +244,7 @@ async def _lifespan(_app: FastAPI):
             await asyncio.to_thread(saas.RUNTIME.db.close)
 
 
-app = FastAPI(title="Ghostless API", version="3.1.0", lifespan=_lifespan)
+app = FastAPI(title="Ghostless API", version=__version__, lifespan=_lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 app.include_router(seo.router)
 app.include_router(checker.router)

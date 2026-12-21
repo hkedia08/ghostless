@@ -273,6 +273,7 @@ async def fetch_board(board: dict, policy: CrawlPolicy, sem: asyncio.Semaphore) 
         except PlannerError as exc:
             raise ValueError("Unusable Workday destination") from exc
         seen = {}
+        truncated = False
         facets = board.get("india_applied_facets")
         global_total = None
         for india, cap in ((False, MAX_GLOBAL_JOBS), (True, MAX_INDIA_JOBS)):
@@ -306,7 +307,11 @@ async def fetch_board(board: dict, policy: CrawlPolicy, sem: asyncio.Semaphore) 
                 elif page.get("total") not in (None, 0, total):
                     raise ValueError("Workday total changed during pagination")
                 jobs = parse_jobs_from_response("workday", board, page, 200, strict=True)
-                if len(jobs) > WORKDAY_MAX_PAGE_SIZE or (total is not None and offset + len(jobs) > total):
+                # A stub occupies a CXS page slot, but cannot establish listing identity.
+                raw_count = len(page["jobPostings"])
+                if raw_count != len(jobs):
+                    truncated = True
+                if raw_count > WORKDAY_MAX_PAGE_SIZE or (total is not None and offset + raw_count > total):
                     raise ValueError("Inconsistent Workday page")
                 for job in jobs:
                     if india:
@@ -317,10 +322,10 @@ async def fetch_board(board: dict, policy: CrawlPolicy, sem: asyncio.Semaphore) 
                         if not re.search(r"\bindia\b", job["location"], re.I):
                             job["location"] = (job["location"] + " · India").lstrip(" ·")
                     seen[job["external_job_id"]] = job
-                if total is None or len(jobs) < WORKDAY_MAX_PAGE_SIZE or offset + len(jobs) == total:
+                if total is None or raw_count < WORKDAY_MAX_PAGE_SIZE or offset + raw_count == total:
                     break
             if not india:
-                truncated = global_total is None or global_total >= WORKDAY_API_TOTAL_CAP or global_total != len(seen)
+                truncated |= global_total is None or global_total >= WORKDAY_API_TOTAL_CAP or global_total != len(seen)
         return list(seen.values())
 
     async with policy.lanes[cluster], sem:

@@ -142,6 +142,35 @@ def test_empty_boot_is_indexing_before_scheduled_crawl(live_env, monkeypatch):
         assert client.get("/api/report").status_code == 200
 
 
+def test_warm_boot_crawls_new_catalog_boards_promptly(empty_db, live_env, tmp_path, monkeypatch):
+    empty_db.migrate()
+    live.initialize_public_index([BOARD])
+    _sync(empty_db, [_role(1)], NOW - timedelta(hours=1), monkeypatch)
+    added = next(b for b in live.load_public_catalog() if b["name"] == "Salesforce")
+    monkeypatch.setenv("JOBOS_DISABLE_SCHEDULER", "0")
+    monkeypatch.setenv("JOBOS_REFRESH_HOURS", "6")
+    monkeypatch.setenv("GHOSTLESS_HISTORY_DATABASE_URL", empty_db._url)
+    monkeypatch.setattr(live, "refresh_live_index", AsyncMock())
+    original_delay = live.initial_crawl_delay
+    delays = []
+
+    def capture_delay(*args, **kwargs):
+        delay = original_delay(*args, **kwargs)
+        delays.append(delay)
+        return delay
+
+    monkeypatch.setattr(live, "initial_crawl_delay", capture_delay)
+    for catalog in ([BOARD], [BOARD, added]):
+        monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / f"warm-{len(catalog)}.db"))
+        monkeypatch.setattr(live, "load_public_catalog", lambda catalog=catalog: catalog)
+        with TestClient(app) as client:
+            assert client.get("/api/report").status_code == 200
+            stats = client.get("/api/stats/live").json()
+            assert stats["indexing"]["hydrated_from_history"] and stats["index_state"] == "ready"
+            assert client.get("/api/jobs").json()["total"] == 1
+    assert delays[0] > 4 * 3600 and delays[1] == 5
+
+
 def test_warm_boot_and_published_history(live_env, monkeypatch, tmp_path):
     with TestClient(app) as client:
         db = history.get_history_db()

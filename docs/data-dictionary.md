@@ -97,7 +97,9 @@ totals or premature short pages cannot establish complete coverage.
 Workday reads six global pages of 20 plus up to two India pages using exact
 country or location facets. Do not count Indiana as India. Missing totals,
 fewer distinct IDs than reported, mismatched windows or totals of 2,000 or
-more cannot establish completeness. Partial Workday checks persist positive
+more cannot establish completeness. Workday stubs missing both title and listing
+path count toward pagination but are skipped and mark the board partial.
+Partial Workday checks persist positive
 observations only, never inferred disappearances or new lineage links.
 
 Company and regional cards and public RSS show one representative per normalized

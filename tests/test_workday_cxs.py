@@ -235,6 +235,50 @@ def _policy():
     return CrawlPolicy(sleep=AsyncMock(), jitter=lambda low, high: low)
 
 
+@pytest.mark.parametrize("facet_stub", [False, True])
+def test_workday_stubs_preserve_jobs_and_raw_page_offsets(monkeypatch, facet_stub):
+    board = next(b for b in BOARDS if b["name"] == "Salesforce")
+    offsets = []
+
+    async def page(ep, address, body):
+        india = bool(body["appliedFacets"])
+        offset = body["offset"]
+        if india != facet_stub:
+            return _response(0, []) if india else _response(21, [_posting(i) for i in range(offset, min(21, offset + 20))])
+        offsets.append(offset)
+        posts = [_posting(i, "Bengaluru") for i in range(offset, min(21, offset + 20))]
+        if not offset:
+            posts[3] = {"bulletFields": ["JR350272"]}
+        return _response(21, posts)
+
+    monkeypatch.setattr(wd, "public_address", AsyncMock(return_value="8.8.8.8"))
+    monkeypatch.setattr(wd, "_post", page)
+    result, jobs, ok = asyncio.run(wd.fetch_board(board, _policy(), asyncio.Semaphore(1)))
+    assert ok and result["truncated"] and offsets == [0, 20]
+    expected = {f"R{i}" for i in range(21) if facet_stub or i != 3}
+    assert {j["external_job_id"] for j in jobs} == expected
+
+
+def test_local_workday_stub_preserves_later_pages_without_authorizing_closures(monkeypatch):
+    async def page(client, method, url, *, json, timeout):
+        if not json["offset"]:
+            return _response(21, [{"bulletFields": ["JR350272"]}, *[_posting(i) for i in range(19)]])
+        return _response(21, [_posting(20)])
+
+    monkeypatch.setattr(scanner, "pinned_request", page)
+    cfg = {"type": "workday", "url": BOARD["url"]}
+
+    async def fetch():
+        async with httpx.AsyncClient(trust_env=False) as client:
+            return await scanner.fetch_feed(client, {}, asyncio.Semaphore(1), BOARD, cfg, _policy())
+
+    _, _, jobs, complete = asyncio.run(fetch())
+    assert not complete and len(jobs) == 20 and jobs[-1]["external_job_id"] == "R20"
+    for invalid in ({"title": "Engineer"}, {"externalPath": "/job/Engineer_R1"}):
+        with pytest.raises(ValueError, match="Invalid ATS payload"):
+            scanner.parse_jobs_from_response("workday", cfg, {"jobPostings": [invalid]}, 200, strict=True)
+
+
 def test_catalog_and_exact_facet_window(live_env, tmp_path, monkeypatch):
     assert len({b["url"] for b in BOARDS}) == 35
     assert all(wd.parse_workday_cxs_url(b["url"]).tenant == b["slug"] and b["india_applied_facets"] for b in BOARDS)

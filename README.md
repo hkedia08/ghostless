@@ -5,7 +5,7 @@
 [![Optional OIDC accounts](https://img.shields.io/badge/OIDC-optional%20accounts-215bd7.svg)](docs/accounts.md)
 [![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-336791.svg)](docs/accounts.md#configuration)
 [![HSTS and CSP](https://img.shields.io/badge/security-HSTS%20%2B%20CSP-23734b.svg)](docs/accounts.md#custom-domain-and-branded-entra-external-id)
-[![PyPI](https://img.shields.io/badge/PyPI-3.2.1-0a84ff.svg)](https://pypi.org/project/ghostless/)
+[![PyPI](https://img.shields.io/pypi/v/ghostless.svg)](https://pypi.org/project/ghostless/)
 [![Watch 54s Launch Demo](https://img.shields.io/badge/YouTube-54s%20Launch%20Demo-ff0000.svg)](https://youtu.be/4lV5uaWrlj0)
 [![Listed in ToolIndex](https://toolindex.org/badges/toolindex.svg)](https://toolindex.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-30d158.svg)](LICENSE)
@@ -184,8 +184,9 @@ storage for hosted deployments. Demo mode writes no history.
 Only complete board checks can mark a disappearance. Changed listings sync each
 crawl, unchanged records at least once per day. An empty SQLite index can restore
 up to 72 hours of recent board state. A snapshot under four hours old defers the
-next crawl until the usual interval; otherwise the crawler starts after five
-seconds. With the scheduler enabled and no listings to restore, reports show
+next crawl only if every catalog board has a restored check. Otherwise the
+crawler starts after five seconds, prioritizing missing boards while restored
+listings stay available. With the scheduler enabled and no listings to restore, reports show
 `503` with `Cache-Control: no-store` during that delay and the first crawl.
 An unavailable history database does not replace local results.
 See [observation definitions and sample gates](docs/data-dictionary.md).
