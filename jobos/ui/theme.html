@@ -17,6 +17,10 @@
     setTimeout(() => root.classList.remove('theme-change'), 200);
   }
   restoreTheme();
+  document.addEventListener('DOMContentLoaded', () => {
+    const active = document.querySelector('.command-nav [aria-current]');
+    if (active) active.parentElement.scrollLeft = active.offsetLeft - active.parentElement.clientWidth / 2 + active.offsetWidth / 2;
+  });
   document.addEventListener('click', event => {
     if (event.target.closest('#themeBtn')) toggleTheme();
   });

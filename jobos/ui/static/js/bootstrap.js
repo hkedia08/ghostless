@@ -65,8 +65,22 @@ document.addEventListener('toggle', event => {
 }, true);
 document.addEventListener('input', event => {
   if (event.target.id !== 'searchInput') return;
-  if (S.view === 'jobs') S.q = event.target.value;
-  else if (S.view === 'ghost-index') S.ghostQ = event.target.value;
+  if (S.view === 'jobs') {
+    const field = event.target;
+    const check = /^https?:\/\//i.test(field.value.trim());
+    const button = field.form.querySelector('button[type=submit]');
+    field.form.classList.toggle('check-form', check);
+    document.getElementById('urlCheckStatus').replaceChildren();
+    button.textContent = check ? 'Check age' : 'Search';
+    button.disabled = false;
+    if (check) {
+      // Never copy a pasted posting URL to search, RSS, alerts or saved criteria.
+      cancelPendingSearch();
+      if (event.inputType === 'insertFromPaste') field.form.requestSubmit();
+      return;
+    }
+    S.q = field.value;
+  } else if (S.view === 'ghost-index') S.ghostQ = event.target.value;
   else if (S.view === 'companies') S.compQ = event.target.value;
   debouncedRender();
 });
@@ -86,6 +100,11 @@ document.addEventListener('change', event => {
 });
 document.addEventListener('click', event => {
   if (activateRow(event.target)) return;
+  const tab = event.target.closest('.command-nav a[data-view]');
+  if (tab && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+    event.preventDefault();
+    return switchView(tab.dataset.view);
+  }
   const link = event.target.closest('a[data-event]');
   if (link) pingEvent(link.dataset.event);
   const button = event.target.closest('button');
@@ -159,7 +178,7 @@ document.addEventListener('click', event => {
   if (el && !el.disabled) wsAction(el, event);
 });
 document.addEventListener('submit', event => {
-  if (event.target.matches('.search-form')) {
+  if (event.target.matches('.search-form:not(.check-form)')) {
     event.preventDefault();
     cancelPendingSearch();
     pingEvent('filter_search');
@@ -175,7 +194,8 @@ document.addEventListener('submit', event => {
 (async () => {
   const params = new URLSearchParams(location.search);
   S.company = (params.get('company') || '').slice(0, 160);
-  S.q = (params.get('q') || '').slice(0, 160);
+  const initialQuery = params.get('q') || '';
+  S.q = /^https?:\/\//i.test(initialQuery.trim()) ? '' : initialQuery.slice(0, 160);
   if (['india','us','europe','remote'].includes(params.get('loc'))) S.loc = params.get('loc');
   if (['no_ghost','fresh_72h','7d','ghost',''].includes(params.get('freshness'))) S.freshness = params.get('freshness');
   loadLocalTracker();

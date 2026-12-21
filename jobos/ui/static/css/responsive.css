@@ -18,23 +18,18 @@
   .opening-list .card-foot { max-width:126px }
   .opening-list .company-avatar { width:32px; height:32px }
 }
+@media (min-width:1024px) and (max-width:1179px) {
+  body:has(#wsTab:not([hidden])) #inspector { top:105px; max-height:calc(100dvh - 119px) }
+}
 @media (max-width: 1023px) {
   .opening-list .job-card[aria-current=true] { border-color:var(--hairline); background:var(--surface); box-shadow:var(--specular) }
   .opening-list .job-card:focus-within { border-color:var(--hairline-strong) }
 }
 @media (max-width: 980px) {
-  header.nav { grid-template-columns: 1fr auto; padding: 8px 20px 0; gap: 4px 12px; }
-  header.nav > .seg-nav { grid-column: 1 / -1; grid-row: 2; justify-content: center; gap: 6px; padding-bottom: 8px; }
-  .nav-right { grid-column: 2; grid-row: 1; }
   .container { padding: 28px 20px 48px; }
   .hero-title { font-size: 29px; }
 }
 @media (max-width: 600px) {
-  header.nav { padding: 6px 16px 0; }
-  header.nav > .seg-nav { display:flex; justify-content:space-between; gap:0; width:100%; padding-bottom:6px; }
-  header.nav > .seg-nav .seg-tab { font-size:clamp(10px,2.85vw,12px); padding:8px clamp(2px,calc(6vw - 17px),12px); gap:3px; min-width:0; }
-  .brand-title { font-size: 18px; }
-  .nav-right { gap: 2px; }
   .tool-menu { position: fixed; top: 56px; right: 16px; }
   .container { padding: 12px 16px 40px; }
   .hero-strip { margin-bottom: 8px; }
@@ -54,6 +49,10 @@
   .search-box .ico { left: 10px; }
   .kbd { display:none }
   .filter-shell { display:flex; gap:4px; margin-bottom:0; }
+  .filter-shell:has(.search-form) { display:grid; grid-template-columns:minmax(0,1fr) auto }
+  .search-form { min-width:0 }
+  .search-form .search-input { text-overflow:ellipsis }
+  #ghostSortSelect, #ghostMinJobsSelect { flex:1 1 0; min-width:0; padding-inline:7px }
   .filter-shell:not(:has(.search-form)) { margin-bottom:14px; }
   .filter-row > .select { font-size:12px; padding-inline:8px; }
   .filter-content { padding:14px; }
@@ -68,25 +67,22 @@
   .quick-first .chip { min-height:44px; }
   .quick-first .full-label { display:none }
   .short-label { display:inline }
-  .criteria-line .search-examples { font-size:10px }
-  .criteria-line .text-action { padding-inline:0 }
-  .criteria-line .active-criteria { flex:1; min-width:0; }
+  .sub-meta:has(#activeCriteria) { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:0 6px }
+  .sub-meta #activeCriteria { font-size:10px; grid-area:2/1 }
+  .sub-meta .search-examples { grid-area:2/2; font-size:10px }
+  .sub-meta .text-action { padding-inline:0; justify-self:end }
   .search-form { padding:3px; }
   .search-form .search-input, .search-form .pill-btn { min-height:44px; }
   .alert-toggle { font-size:12px; padding:8px; }
-  .utility-row { gap:4px }
-  .utility-row .entry { gap:4px }
-  .utility-row .entry input { font-size:12px }
-  .utility-row .entry button, #resumeBtn { font-size:12px; padding:8px }
+  #resumeBtn { font-size:12px; padding:8px }
   #resumeBtn .compact { display:inline }
   #resumeBtnTxt { display:none }
   .sub-meta { margin-bottom:2px }
   .filter-disclosure > summary { width:80px; gap:4px; padding:4px; font-size:11px; }
-  .filter-disclosure > summary > span[aria-hidden] { display:none; }
+  .filter-disclosure > summary > svg:first-child { display:none }
   .save-search { padding:0; width:44px; }
   .save-search span { display:none; }
   .save-search svg { width:17px; height:17px; }
-  .filter-shell .active-criteria { font-size:10px; }
   .sub-meta { font-size: 12px; gap: 4px; }
   .sub-meta .privacy-note { display: none; }
   .job-card { grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 12px; }
@@ -129,13 +125,10 @@
   .filter-disclosure > summary { width:64px }
   .filter-disclosure > summary svg { display:none }
   .alert-toggle { padding-inline:5px }
-  .criteria-line { flex-wrap:wrap }
 }
 @media (max-width: 600px) {
-  header.nav > .seg-nav:has(#wsTab:not([hidden])) .seg-tab { font-size:clamp(9.5px,2.65vw,12px); padding-inline:2px; white-space:normal; flex-shrink:1; }
   #wsTab { position:relative }
   #cnt-inbox:not(:empty) { position:absolute; top:-5px; right:0; }
-  #accountBtn { max-width: 96px; padding: 9px 10px; }
   .ws-item .card-actions { display: grid; grid-template-columns: 1fr 1fr; width: 100%; }
   .ws-item .card-actions .primary { grid-column: 1 / -1; }
 }

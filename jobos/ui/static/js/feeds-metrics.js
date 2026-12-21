@@ -99,6 +99,13 @@ export function sourceCheckExplanation(job) {
     : ' A feed observation is not a hiring guarantee.');
 }
 
+function freshnessPercent(tier, days) {
+  if (tier === 'GHOST' || days > 45) return 12;
+  if (tier === 'FRESH') return [100, 92, 87, 82][days] ?? 82;
+  if (tier === 'ACTIVE') return 75 - Math.max(0, Math.min(17, days - 4)) * 20 / 17;
+  return 45 - Math.max(0, days - 22) * 20 / 23;
+}
+
 export function freshnessBadge(job, meter = false) {
   if (isExampleJob(job)) return '<span class="tag t-neutral">EXAMPLE · Not a confirmed opening</span>';
   const days = listingAge(job);
@@ -113,8 +120,8 @@ export function freshnessBadge(job, meter = false) {
   const repost = gap >= 21 || job.repost_count > 0
     ? `<span class="badge fx-refreshed">${gap > 0 ? `Updated +${gap}d after publish` : `${Number(job.repost_count)} update signal(s)`}</span>`
     : '';
-  const bar = meter ? `<span class="age-meter ${cls}" aria-hidden="true" title="Age on a 45-day scale">
-    <i style="width:${Math.min(100, days / 45 * 100)}%"></i></span>` : '';
+  const bar = meter ? `<span class="age-meter ${cls}" aria-hidden="true" title="Freshness signal · fuller means more recent">
+    <i style="width:${freshnessPercent(tier, days)}%"></i></span>` : '';
   return `<span class="age-signal"><span class="badge signal ${cls}" title="${esc(freshnessExplanation(job))}">${label} · ${days}d</span>${bar}</span>${repost}`;
 }
 

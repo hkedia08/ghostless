@@ -37,6 +37,157 @@ def _assert_whole_pills(page):
     assert not clipped, clipped
 
 
+def test_saas_topbar_fits_before_and_after_sign_in(live):
+    browser, origin = live
+    page, errors = accounts.new_page(browser, origin, width=1366, height=768)
+    page.emulate_media(reduced_motion="reduce")
+    expect(page.locator("#accountBtn")).to_have_text("Sign in")
+    failures = []
+    for name in ("", "Harsh Kedia", "Alexander Hamilton"):
+        if name == "Harsh Kedia":
+            accounts.sign_in(page, "topbar")
+            accounts.onboard(page, name)
+            expect(page.locator("#wsTab")).to_be_visible()
+        page.evaluate("""name => {
+          document.getElementById('cnt-tracker').textContent = '12';
+          if (name) {
+            document.getElementById('accountBtn').textContent = name;
+            document.getElementById('cnt-inbox').textContent = name === 'Harsh Kedia' ? '3' : '12';
+          }
+        }""", name)
+        for width in (320, 366, 375, 380, 390, 1024, 1100, 1180, 1200, 1250, 1280, 1366):
+            page.set_viewport_size({"width": width, "height": 844})
+            geometry = page.evaluate("""() => {
+              const rect = selector => document.querySelector(selector).getBoundingClientRect();
+              const nav = document.querySelector('.command-nav');
+              return {
+                gap: rect('.nav-right').left - rect('.brand').right,
+                account: rect('#accountBtn').height, theme: rect('#themeBtn').height,
+                right: rect('#themeBtn').right, accountWidth: rect('#accountBtn').width,
+                clipped: nav.scrollWidth - nav.clientWidth, links: nav.querySelectorAll('a').length
+              };
+            }""")
+            if (geometry["gap"] < 4 or geometry["right"] > width or geometry["accountWidth"] < 36
+                    or geometry["account"] != 36 or geometry["theme"] != 36 or geometry["links"] != 6
+                    or (width >= 1024 and geometry["clipped"] > 0)):
+                failures.append(f"{name or 'guest'} at {width}px: {geometry}")
+    assert not failures, "\n".join(failures)
+    assert not errors, errors
+
+
+def test_command_bar_first_fold_and_unified_brand(live):
+    browser, origin = live
+    page, errors = accounts.new_page(browser, origin, width=1366, height=768)
+    page.emulate_media(reduced_motion="reduce")
+    page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+    paths = ["/", "/check", "/internships", "/ghost-index", "/report", "/companies"]
+
+    def geometry():
+        links = page.locator(".command-nav a")
+        assert links.evaluate_all("links => links.map(a => a.pathname)") == paths
+        assert page.locator("header").bounding_box()["height"] == 60
+        assert page.locator(".topbar").bounding_box()["width"] == 1216
+        logo = page.locator(".topbar .brand svg")
+        assert logo.bounding_box()["width"] == logo.bounding_box()["height"] == 30
+        return page.locator("header, .brand, .command-nav a, #themeBtn").evaluate_all(
+            "els => els.map(el => {const {x,y,width,height}=el.getBoundingClientRect(); return [x,y,width,height]})")
+
+    expect(page.locator("#inspector h3")).to_be_visible()
+    before = geometry()
+    assert page.locator(".openings").bounding_box()["y"] <= 300
+    assert page.locator(".opening-list article").evaluate_all(
+        "cards => cards.filter(el => el.getBoundingClientRect().bottom <= innerHeight).length") >= 3
+    apply = page.locator("#inspector a[data-event=apply]")
+    for control in (page.locator("#inspector .listing-timeline"), apply):
+        expect(control).to_be_in_viewport(ratio=1)
+        assert control.bounding_box()["y"] + control.bounding_box()["height"] <= 768
+    card = page.locator(".opening-list .job-card").first
+    expect(card).to_contain_text("FRESH · 0d")
+    assert card.locator(".age-meter").evaluate("""el => {
+      const bar = el.firstElementChild;
+      return bar.getBoundingClientRect().width >= .8 * el.getBoundingClientRect().width &&
+             getComputedStyle(bar).backgroundColor === 'rgb(16, 185, 129)';
+    }""")
+    assert page.locator(".opening-list .apply-link").evaluate_all("""links =>
+      getComputedStyle(links[0]).backgroundColor !== getComputedStyle(links[1]).backgroundColor""")
+    modules = page.evaluate("""() => performance.getEntriesByType('resource')
+      .map(r => new URL(r.name)).filter(url => url.pathname.startsWith('/static/js/'))
+      .map(url => [url.pathname, url.searchParams.get('v')])""")
+    assert len(modules) == len({path for path, _ in modules}) >= 13
+    assert len({version for _, version in modules}) == 1 and modules[0][1]
+    assert page.evaluate("""async () => (await import('/static/js/core.js')).S.loadedJobs.length > 0""")
+    assert page.evaluate("""async () => {
+      const {freshnessBadge} = await import('/static/js/feeds-metrics.js');
+      return [['FRESH', 0], ['FRESH', 1], ['FRESH', 3], ['ACTIVE', 4], ['ACTIVE', 21],
+              ['AGING', 22], ['AGING', 45], ['GHOST', 46], ['GHOST', 35]].map(([tier, days]) => {
+        const el = document.createElement('div');
+        el.innerHTML = freshnessBadge({first_published_at:'2025-01-01', updated_at:'2025-01-25',
+          date_known:1, days_open:days, freshness_tier:tier}, true);
+        return parseFloat(el.querySelector('.age-meter i').style.width);
+      });
+    }""") == [100, 92, 82, 75, 55, 45, 25, 12, 12]
+    page.get_by_role("link", name="Check URL").click()
+    expect(page).to_have_url(origin + "/check")
+    assert geometry() == before
+    expect(page.locator("main")).not_to_contain_text("Questions?")
+    for path in ("/favicon.svg", "/og-image.svg"):
+        image = page.request.get(origin + path)
+        assert image.status == 200 and image.headers["content-type"].startswith("image/svg+xml")
+        assert image.headers["content-security-policy"] == "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+        assert image.headers["cache-control"] == "public, max-age=86400"
+        assert "M11 38.89V26A19" in image.text() and "#10b981" in image.text()
+    page.goto(origin + "/og-image.svg")
+    assert page.locator("text").evaluate_all("nodes => nodes.length > 0 && nodes.every(el => el.getBoundingClientRect().right <= innerWidth - 64)")
+    page.set_viewport_size({"width": 390, "height": 844})
+    for path in ["/", "/check", "/internships", "/ghost-index", "/report", "/companies/stripe", "/jobs/india"]:
+        page.goto(origin + path)
+        expect(page.locator('link[rel=icon]')).to_have_attribute("href", "/favicon.svg")
+        active = page.locator('.command-nav [aria-current="page"]')
+        expect(active).to_be_in_viewport(ratio=1)
+        box = active.bounding_box()
+        assert box["width"] >= 44 and 36 <= box["height"] <= 44
+        accounts.no_horizontal_overflow(page)
+        if path == "/":
+            expect(page.locator(".opening-list .apply-link").first).to_be_visible()
+            box = page.locator("#main .apply-link").first.bounding_box()
+            assert box["y"] + box["height"] <= 760
+            _assert_whole_pills(page)
+        elif path == "/ghost-index":
+            assert page.locator("#ghostSortSelect, #ghostMinJobsSelect").evaluate_all("""els => {
+              const ctx = document.createElement('canvas').getContext('2d');
+              return els.length === 2 && els.every(el => {
+                ctx.font = getComputedStyle(el).font;
+                return [...el.options].every(opt => ctx.measureText(opt.text).width + 36 <= el.clientWidth);
+              });
+            }""")
+    assert not errors, errors
+
+
+def test_command_paste_does_not_search_or_store_job_urls(live, monkeypatch):
+    browser, origin = live
+    checker._cache.clear()
+    monkeypatch.setattr(checker, "_fetch", lambda _: {"title": "Software Engineer", "id": 891})
+    page, errors = accounts.new_page(browser, origin, width=1366, height=768)
+    urls = []
+    page.on("request", lambda r: urls.append(r.url))
+    field = page.get_by_label("Search openings")
+    field.fill("https://www.linkedin.com/jobs/view/123")
+    page.get_by_role("button", name="Check age").click()
+    expect(page.locator("#urlCheckStatus")).to_contain_text("Click Apply")
+    field.fill("engineer")
+    expect(page.locator("#urlCheckStatus")).to_be_empty()
+    url = "https://boards.greenhouse.io/stripe/jobs/891?source=private-marker"
+    with page.expect_response("**/api/check-url") as check:
+        field.evaluate("""(el, url) => {
+          el.value = url;
+          el.dispatchEvent(new InputEvent('input', {inputType:'insertFromPaste', bubbles:true}));
+        }""", url)
+    assert check.value.request.post_data_json == {"url": url}
+    expect(page).to_have_url(origin + "/check/greenhouse/stripe/891")
+    assert not any("private-marker" in value or "linkedin.com" in value for value in urls)
+    assert not errors, errors
+
+
 @pytest.mark.parametrize("width,height", VIEWPORTS)
 def test_nonce_pages_complete_pills_and_one_click_receipt(live, monkeypatch, width, height):
     browser, origin = live
@@ -292,7 +443,7 @@ def test_live_xray_inspector_and_receipt(live, outbox, monkeypatch, width, heigh
     accounts.no_horizontal_overflow(page)
     expect(first.locator(".age-meter")).to_be_visible()
     meter = first.locator(".age-meter")
-    assert meter.locator("i").bounding_box()["width"] / meter.bounding_box()["width"] == pytest.approx(12 / 45, abs=.01)
+    assert meter.locator("i").bounding_box()["width"] / meter.bounding_box()["width"] == pytest.approx(.656, abs=.01)
     panel = page.locator("#inspector")
     if width < 1024:
         expect(panel).to_be_hidden()
@@ -573,7 +724,7 @@ def test_url_receipt_guest_alert_and_radar(live, outbox, monkeypatch, width, hei
     page, errors = accounts.new_page(browser, origin, width=width, height=height)
     page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
     page.on("request", lambda req: errors.append(req.url) if urlsplit(req.url).hostname != "localhost" else None)
-    page.get_by_label("Ghost-check any job URL").fill("https://boards.greenhouse.io/stripe/jobs/42")
+    page.get_by_label("Search openings").fill("https://boards.greenhouse.io/stripe/jobs/42")
     page.get_by_role("button", name="Check age").click()
     expect(page).to_have_url(origin + "/check/greenhouse/stripe/42")
     expect(page.locator("h2")).to_contain_text("FRESH")

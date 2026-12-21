@@ -36,7 +36,8 @@
     if (!form.matches('.check-form, .alert-form')) return;
     event.preventDefault();
     const check = form.matches('.check-form');
-    const status = form.querySelector('[role=status]');
+    const command = form.matches('.search-form');
+    const status = command ? document.getElementById('urlCheckStatus') : form.querySelector('[role=status]');
     const button = form.querySelector('button');
     if (button.disabled) return;
     const body = check ? {url: form.elements.url.value.trim()} : {
@@ -63,6 +64,7 @@
         method:'POST', credentials:'omit', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)
       });
       const result = await response.json();
+      if (command && (!form.isConnected || form.elements.url.value.trim() !== body.url)) return;
       if (check && response.ok) {
         location.assign(result.path);
         return;
@@ -73,9 +75,9 @@
       }
       if (response.ok) form.reset();
     } catch {
-      status.textContent = 'Could not reach Ghostless. Please try again.';
+      if (!command || form.elements.url.value.trim() === body.url) status.textContent = 'Could not reach Ghostless. Please try again.';
     } finally {
-      button.disabled = false;
+      if (!command || form.elements.url.value.trim() === body.url) button.disabled = false;
     }
   });
 </script>

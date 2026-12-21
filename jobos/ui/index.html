@@ -6,43 +6,22 @@
 <!-- THEME_HEAD -->
 <!-- ACTIONS -->
 <!-- SEO_METADATA -->
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%230a84ff'/%3E%3Ccircle cx='16' cy='16' r='9' fill='none' stroke='%23ffffff' stroke-width='2.2'/%3E%3Ccircle cx='16' cy='16' r='3' fill='%2330d158'/%3E%3Cpath d='M8 24L24 8' stroke='%23ff453a' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E" />
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="stylesheet" href="/static/css/components.css?v={{assets}}">
 <link rel="stylesheet" href="/static/css/layout.css?v={{assets}}">
 <link rel="stylesheet" href="/static/css/responsive.css?v={{assets}}">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to results</a>
-  <header class="nav">
-    <div class="brand-wrap">
-      <button class="brand-link" data-command="home" title="Ghostless — Job dates. Less guesswork." aria-label="Ghostless home">
-        <div class="app-icon">
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <path d="M6 17V8a6 6 0 0 1 12 0v9l-3-2-3 2-3-2-3 2Z" stroke="white" stroke-width="1.8" stroke-linejoin="round"/>
-            <path d="M10 8v2m4-2v2" stroke="white" stroke-width="1.8" stroke-linecap="round"/>
-          </svg>
-        </div>
-        <span class="brand-title">Ghostless</span>
-      </button>
-      <span class="live-pill" id="livePill" title="Direct ATS index status">
-        <span class="live-dot" id="liveDot"></span>
-        <span id="liveNote">Connecting live ATS…</span>
-      </span>
-    </div>
-
-    <nav class="seg-nav" aria-label="Primary sections">
-      <button class="seg-tab active" data-view="jobs" aria-current="page">Openings <span class="n" id="cnt-jobs">–</span></button>
-      <button class="seg-tab" data-view="ghost-index">Ghost Index <span class="n" id="cnt-ghost">–</span></button>
-      <a class="seg-tab" href="/report">Report</a>
-      <button class="seg-tab" data-view="tracker">Tracker <span class="n" id="cnt-tracker">0</span></button>
-      <button class="seg-tab" data-view="companies">Companies <span class="n" id="cnt-comps">–</span></button>
-      <button class="seg-tab" id="wsTab" data-command="workspace" hidden>Workspace <span class="n" id="cnt-inbox"></span></button>
-    </nav>
-
+  <header class="nav"><div class="topbar">
+    <!-- COMMAND_NAV -->
     <div class="nav-right">
+      <button class="seg-tab" id="navTracker" data-view="tracker">Tracker <span class="n" id="cnt-tracker">0</span></button>
+      <button class="seg-tab" id="wsTab" data-command="workspace" hidden>Workspace <span class="n" id="cnt-inbox"></span></button>
       <details class="toolbox" id="toolbox">
-        <summary>Tools <span aria-hidden="true">⌄</span></summary>
+        <summary>Tools <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="m2 4 4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></summary>
         <div class="tool-menu">
+      <button class="pill-btn" data-view="companies">Search companies</button>
       <button class="pill-btn" data-command="rss" title="Copy filtered RSS feed URL for your feed reader or Slack/Discord">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/></svg>
         <span>Copy filtered RSS feed</span>
@@ -57,7 +36,11 @@
       <button class="pill-btn primary" id="accountBtn" type="button" hidden data-command="account">Sign in</button>
       <!-- THEME_BUTTON -->
     </div>
-  </header>
+  </div></header>
+  <div hidden id="livePill">
+    <span id="liveDot"></span><span id="liveNote">Connecting live ATS…</span>
+    <span id="cnt-jobs"></span><span id="cnt-ghost"></span><span id="cnt-comps"></span>
+  </div>
 
   <main class="wrap">
     <div class="container">
@@ -95,6 +78,7 @@
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <template id="companyAlert"><!-- COMPANY_ALERT --></template>
+<script type="importmap">/* MODULE_MAP */</script>
 <script type="application/json" id="skillLexiconData">/* SKILL_RULES */</script>
 <script type="module" src="/static/js/bootstrap.js?v={{assets}}"></script>
 </body>

@@ -92,14 +92,17 @@ requests do not delay the first results. At 1024px and wider, select a role or u
 On smaller screens, tap a role to open its drawer. `/` focuses search and Escape
 closes the drawer and restores focus. The timeline uses ATS publication and update
 dates, never the first index observation. Missing or equal dates use a text list.
-The meter shows age up to 45 days. **Save / Track** saves locally for guests or to
+Fuller meters indicate fresher date signals; flagged listings show a short bar.
+Paste an HTTPS listing into search for a direct age check, or use **Check URL**.
+**Save / Track** saves locally for guests or to
 Workspace when signed in. Company alerts require separate email confirmation.
 The theme button remembers dark or light mode. Animations respect reduced motion.
 
 The UI needs no frontend build. `jobos/ui/static/css/` contains shared tokens
 and layout styles, and `jobos/ui/static/js/bootstrap.js` loads native ES modules.
 The wheel includes both directories. Restart the server after asset changes to
-refresh the content version; relative module imports revalidate with ETags.
+refresh the content version. A nonce-bound import map gives relative and dynamic
+module imports the same versioned URL. Unversioned requests revalidate with ETags.
 
 ## 1-Command Quickstarts
 

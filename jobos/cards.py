@@ -14,9 +14,14 @@ if TYPE_CHECKING:
     from .seo import CompanySeoRecord, SeoSnapshot
 
 WIDTH, HEIGHT = 1200, 630
-CANVAS, PANEL, WELL, LINE = "0b0e14", "121620", "181d2a", "2b3344"
-INK, MUTED, BLUE = "f1f5f9", "a5b4cc", "3b82f6"
-GREEN, SKY, AMBER, ORANGE, ROSE = "34d399", "38bdf8", "fbbf24", "fb923c", "fb5875"
+CANVAS, PANEL, WELL, LINE = "08090c", "101218", "161a23", "2b303b"
+INK, MUTED = "f8fafc", "adb5c2"
+GREEN, SKY, AMBER, ORANGE, ROSE = "10b981", "38bdf8", "f59e0b", "fb923c", "f43f5e"
+GHOST_MARK = """<svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <path d="M11 38.89V26A19 19 0 0 1 44.64 13.89Z" fill="currentColor"/>
+  <path d="M48.12 20.28A19 19 0 0 1 49 26V55L39.5 47.5L30 55L20.5 47.5L11 55V47.86Z" fill="currentColor"/>
+  <circle cx="52.5" cy="13" r="4.6" fill="#10b981"/>
+</svg>"""
 
 # Monoline uppercase paths. Each hex pair is an (x,y) point on an 8 x 10 grid;
 # spaces lift the pen. Rasterize only the glyphs used, not a supersampled full card.
@@ -75,17 +80,31 @@ def _glyph(char: str, size: int) -> tuple[int, tuple[tuple[int, int, int], ...]]
     return math.ceil(width / scale) + max(2, size // 6), tuple(pixels)
 
 
+@lru_cache(maxsize=1)
+def _ghost_pixels():
+    """Rasterize the 64-unit mark at pixel centers, including the two diagonal cut edges."""
+    pixels = []
+    for y in range(64):
+        for x in range(64):
+            u, v = x + .5, y + .5
+            if (u - 52.5)**2 + (v - 13)**2 <= 4.6**2:
+                pixels.append((x, y, GREEN))
+            elif 11 <= u <= 49 and (v >= 26 or (u - 30)**2 + (v - 26)**2 <= 19**2):
+                hem = 55 - min((u - 11) % 19, (49 - u) % 19) * 7.5 / 9.5
+                if v <= 38.89 - (u - 11) * 25 / 33.64 or 47.86 - (u - 11) * 27.58 / 37.12 <= v <= hem:
+                    pixels.append((x, y, INK))
+    return pixels
+
+
 class _Card:
-    def __init__(self, date: str):
+    def __init__(self, date: str = ""):
         self.rows = [bytearray(b"\0" + bytes.fromhex(CANVAS) * WIDTH) for _ in range(HEIGHT)]
-        self.rect(44, 32, 46, 46, BLUE, 12)
-        self.rect(55, 41, 24, 30, INK, 12)
-        self.rect(55, 53, 24, 16, INK)
-        for x in (61, 70):
-            self.rect(x, 51, 4, 6, BLUE, 2)
-            self.rect(x - 1, 65, 6, 6, BLUE, 3)
-        self.text(106, 42, "Ghostless", 26, INK)
-        self.text(1156, 46, f"ATS SNAPSHOT  /  {date[:10]}", 17, MUTED, right=True)
+        self.rect(44, 20, 64, 64, "111827", 16)
+        for x, y, color in _ghost_pixels():
+            self.rect(44 + x, 20 + y, 1, 1, color)
+        self.text(124, 39, "Ghostless", 26, INK)
+        if date:
+            self.text(1156, 46, f"ATS SNAPSHOT  /  {date[:10]}", 17, MUTED, right=True)
         self.rect(44, 104, 1112, 460, LINE, 24)
         self.rect(46, 106, 1108, 456, PANEL, 22)
         self.text(48, 588, "ATS date signals, not proof of fake jobs · Ghostless", 16, MUTED)
@@ -137,6 +156,20 @@ class _Card:
         for x, label, color in labels:
             self.rect(x, y + 40, 13, 13, color, 4)
             self.text(x + 22, y + 39, label, 16, MUTED)
+
+
+@lru_cache(maxsize=1)
+def home_card() -> bytes:
+    card = _Card()
+    card.text(92, 165, "How old is that job?", 57, INK, limit=1000)
+    card.text(92, 257, "Check employer listing dates before you apply.", 25, MUTED, limit=1000)
+    for i, (label, color) in enumerate((("Fresh ≤3d", GREEN), ("Active 4-21d", SKY),
+                                        ("Aging 22-45d", AMBER), ("Open >45d", ROSE))):
+        x = 92 + i * 256
+        card.rect(x, 368, 244, 8, color, 4)
+        card.text(x, 400, label, 18, INK, limit=240)
+    card.text(92, 483, "A 21+ day update gap is a separate refresh signal.", 18, ORANGE, limit=1000)
+    return encode_png(card.rows)
 
 
 def company_card(c: CompanySeoRecord, date: str, source: str, median: str) -> bytes:

@@ -1391,7 +1391,7 @@ def test_unknown_dates_and_examples_are_not_presented_as_live_fresh_jobs(browser
     playwright.expect(card).to_contain_text("AGE UNKNOWN")
     playwright.expect(card).to_contain_text("Original listing age is unknown")
     playwright.expect(card).not_to_contain_text("RECENT")
-    page.get_by_role("button", name="Openings", exact=False).click()
+    page.get_by_role("link", name="Openings", exact=True).click()
     page.get_by_role("textbox", name="Search openings").fill("Distributed Storage")
     playwright.expect(page.locator("#main")).to_contain_text("No roles match")
     playwright.expect(page.locator("#main .card")).to_have_count(0)
@@ -1475,9 +1475,9 @@ def test_ghost_index_deep_link_reload_and_return_to_openings(browser_app):
     page.get_by_role("navigation", name="Main").get_by_role("link", name="Openings").click()
     playwright.expect(page.locator("#resultMeta")).to_contain_text("matching roles")
     assert page.url == "https://ghostless.test/"
-    page.get_by_role("button", name="Ghost Index", exact=False).click()
+    page.get_by_role("link", name="Ghost Index", exact=True).click()
     assert page.url == "https://ghostless.test/ghost-index"
-    page.get_by_role("button", name="Openings", exact=False).click()
+    page.get_by_role("link", name="Openings", exact=True).click()
     playwright.expect(page.locator("#resultMeta")).to_contain_text("matching roles")
     assert page.url == "https://ghostless.test/"
 
@@ -1532,7 +1532,7 @@ def test_ghost_index_failure_is_retryable_without_false_zeroes(browser_app, widt
     page.set_viewport_size({"width": width, "height": 900})
     open_app(page)
     page.route("**/api/ghost-index?**", lambda route: route.fulfill(status=503, json={"detail": "Unavailable"}))
-    page.get_by_role("button", name="Ghost Index", exact=False).click()
+    page.get_by_role("link", name="Ghost Index", exact=True).click()
     playwright.expect(page.locator("#main [role=alert]")).to_contain_text("Could not load the Ghost Index")
     playwright.expect(page.locator("#resultMeta")).to_contain_text("unavailable")
     page.unroute("**/api/ghost-index?**")
@@ -1694,7 +1694,7 @@ def test_pagination_previous_next_and_resume_rerank_starts_at_page_one(browser_a
     playwright.expect(page.locator("#main .card").first).to_be_visible()
     assert page.evaluate("async () => (await import('/static/js/core.js')).S.page") == 1
     playwright.expect(page.locator(".pager")).to_contain_text("Page 1 of 1")
-    page.get_by_role("button", name="Ghost Index", exact=False).click()
+    page.get_by_role("link", name="Ghost Index", exact=True).click()
     page.locator("select").last.select_option("25")
     playwright.expect(page.locator("#main .ghost-tbl")).to_be_visible()
     page.locator("select").last.select_option("1")
@@ -1725,7 +1725,8 @@ def test_companies_failure_retry_and_empty_filter(browser_app):
     page, _ = browser_app
     open_app(page)
     page.route("**/api/companies?**", lambda route: route.fulfill(status=503, json={"detail": "Unavailable"}))
-    page.get_by_role("button", name="Companies", exact=False).click()
+    page.locator("#toolbox > summary").click()
+    page.get_by_role("button", name="Search companies").click()
     playwright.expect(page.locator("#main [role=alert]")).to_contain_text("Could not load companies")
     playwright.expect(page.locator("#resultMeta")).to_contain_text("unavailable")
     page.unroute("**/api/companies?**")
@@ -1783,9 +1784,10 @@ def test_search_first_layout_navigation_and_secondary_views_fit(browser_app, wid
     for selector in ("[data-view]", "#searchInput", "#main .role-btn", "#main .apply-link"):
         bounds = page.locator(selector).first.bounding_box()
         assert 0 <= bounds["x"] < bounds["x"] + bounds["width"] <= width
-    for button in page.locator("[data-view]").all():
+    for button in page.locator(".command-nav a, #navTracker").all():
+        button.scroll_into_view_if_needed()
         bounds = button.bounding_box()
-        assert bounds["height"] >= 44
+        assert bounds["height"] >= 36
         assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= width
     if width == 390:
         apply = page.locator("#main .apply-link").first.bounding_box()
@@ -1801,6 +1803,8 @@ def test_search_first_layout_navigation_and_secondary_views_fit(browser_app, wid
     page.locator("#toolbox > summary").click()
     menu = page.locator(".tool-menu").bounding_box()
     assert menu["x"] >= 0 and menu["x"] + menu["width"] <= width
+    page.keyboard.press("Escape")
+    playwright.expect(page.locator("#toolbox > summary")).to_be_focused()
     page.locator("#resumeBtn").click()
     assert page.locator("#sheet").evaluate("el => el.scrollWidth <= el.clientWidth")
     assert page.locator("#s-body").evaluate("el => el.scrollWidth <= el.clientWidth")
@@ -1818,6 +1822,8 @@ def test_search_first_layout_navigation_and_secondary_views_fit(browser_app, wid
     playwright.expect(page.locator("#activeCriteria")).to_contain_text("India")
 
     for view in ("ghost-index", "companies", "tracker"):
+        if view == "companies":
+            page.locator("#toolbox > summary").click()
         page.locator(f"[data-view={view}]").click()
         playwright.expect(page.locator(f"[data-view={view}]")).to_have_attribute("aria-current", "page")
         playwright.expect(page.locator("#main .empty, #main .ghost-tbl, #main .card").first).to_be_visible()

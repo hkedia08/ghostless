@@ -41,7 +41,6 @@ export function renderHero() {
   } else {
     el.innerHTML = `
       <div>
-        ${S.mode === 'live_index' ? '<p class="eyebrow">Openings · Direct from employers</p>' : ''}
         <h1 class="hero-title">See how old a job really is before you apply.</h1>
         <p class="hero-sub">${S.mode === 'demo' ? 'Explore sample openings' : '<span class="hero-long">Search live Greenhouse, Ashby, Lever &amp; SmartRecruiters openings</span><span class="hero-short">Search official ATS feeds</span>'} with listing-age X-Ray, without a login or resume.</p>
         ${(m.example_jobs || 0) > 0 ? `<p class="listing-evidence" role="status">Index includes ${m.example_jobs} illustrative example(s), not confirmed openings. Examples have no application links and are included in these counts.</p>` : ''}
@@ -61,6 +60,8 @@ export function switchView(v) {
     if (b.dataset.view === v) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');
   });
+  const current = document.querySelector('.command-nav [aria-current]');
+  if (current) current.parentElement.scrollLeft = current.offsetLeft - current.parentElement.clientWidth / 2 + current.offsetWidth / 2;
   document.getElementById('toolbox').open = false;
   renderHero();
   renderDock();
@@ -148,28 +149,25 @@ export function renderDock() {
     ];
     dock.innerHTML = `
       <div class="filter-shell">
-        <form class="search-form" role="search">
+        <form class="search-form" role="search" method="post">
           <div class="search-box">
             <span class="ico">${ICON.search}</span>
-            <input id="searchInput" class="search-input" aria-label="Search openings" aria-describedby="searchHelp" placeholder="Role, skill or city" value="${esc(S.q)}" autocomplete="off" />
+            <input id="searchInput" name="url" class="search-input" aria-label="Search openings" aria-describedby="searchHelp urlCheckStatus" placeholder="Search roles, companies, or paste a job URL…" value="${esc(S.q)}" autocomplete="off" />
             <span class="kbd" aria-hidden="true">/</span>
           </div>
           <button type="submit" class="pill-btn primary">Search</button>
         </form>
         <div class="utility-row">
-          <form class="check-form" method="post">
-            <div class="entry"><input aria-label="Ghost-check any job URL" type="url" name="url" maxlength="2048" required
-              placeholder="Ghost-check any job URL" autocomplete="off">
-              <button type="submit" title="Check the listing age on the official ATS">Check age</button></div>
-            <span role="status"></span>
-          </form>
           <button class="pill-btn" id="resumeBtn" aria-label="Match Resume (100% Local PDF)" data-command="resume">
             <span id="resumeBtnTxt">Match Resume (100% Local PDF)</span><span class="compact">Match PDF</span>
           </button>
         </div>
+        <div role="status" id="urlCheckStatus"></div>
         <div class="search-toolbar">
         <details class="filter-disclosure" id="filtersPanel" ${S.filtersOpen ? 'open' : ''}>
-          <summary>${ICON.filter} Filters <span class="filter-count" id="filterCount">1</span><span aria-hidden="true">⌄</span></summary>
+          <summary>${ICON.filter} Filters <span class="filter-count" id="filterCount">1</span>
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="m2 4 4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </summary>
           <div class="filter-content">
           <div class="filter-row">
           <label class="field-label">Company
@@ -216,16 +214,14 @@ export function renderDock() {
         <button type="button" class="pill-btn save-search" data-command="save-search" aria-label="Save this search" title="Save this search">${ICON.bookmark}<span>Save this search</span></button>
         <button type="button" class="pill-btn alert-toggle" aria-label="Email alerts" aria-controls="searchAlert" aria-expanded="false">Alerts</button>
         </div>
-        <div class="criteria-line"><p class="active-criteria" id="activeCriteria"></p>
-          <span class="search-examples">Try <button class="text-action" data-command="try-city" aria-label="Try engineer Hyderabad">engineer Hyderabad ↗</button></span>
-        </div>
         <section id="savedSearches" aria-label="Saved searches"></section>
       </div>`;
     renderSavedSearches();
     updateResumeButton();
-    updateFilterSummary();
     sb.innerHTML = `
       <span id="resultMeta" class="tnum">Loading openings…</span>
+      <span class="active-criteria" id="activeCriteria"></span>
+      <span class="search-examples">Try <button class="text-action" data-command="try-city" aria-label="Try engineer Hyderabad">engineer Hyderabad ↗</button></span>
       ${S.mode === 'live_index' ? '<button class="text-action" id="watchScout" aria-label="Career scout" data-command="scout">Career scout →</button>' : ''}`;
     updateFilterSummary();
   } else if (S.view === 'scout') {
@@ -241,11 +237,11 @@ export function renderDock() {
             <span class="kbd">/</span>
           </div>
           <select class="select" aria-label="Rank companies" id="ghostSortSelect">
-            <option value="ghost_pct" ${S.ghostSort==='ghost_pct'?'selected':''}>Rank: Older / Flagged (%)</option>
-            <option value="cleanest" ${S.ghostSort==='cleanest'?'selected':''}>Rank: Lowest flagged share</option>
-            <option value="fresh_pct" ${S.ghostSort==='fresh_pct'?'selected':''}>Rank: Freshest (% ≤7d)</option>
-            <option value="total_open" ${S.ghostSort==='total_open'?'selected':''}>Rank: Most Open Roles</option>
-            <option value="median_days_open" ${S.ghostSort==='median_days_open'?'selected':''}>Rank: Oldest Median Age</option>
+            <option value="ghost_pct" ${S.ghostSort==='ghost_pct'?'selected':''}>Most flagged %</option>
+            <option value="cleanest" ${S.ghostSort==='cleanest'?'selected':''}>Least flagged %</option>
+            <option value="fresh_pct" ${S.ghostSort==='fresh_pct'?'selected':''}>Freshest ≤7d</option>
+            <option value="total_open" ${S.ghostSort==='total_open'?'selected':''}>Most roles</option>
+            <option value="median_days_open" ${S.ghostSort==='median_days_open'?'selected':''}>Oldest median</option>
           </select>
           <select class="select" aria-label="Minimum open roles" id="ghostMinJobsSelect">
             <option value="1" ${S.ghostMinJobs===1?'selected':''}>Min Roles: 1+</option>

@@ -2,6 +2,7 @@ import csv
 import io
 import json
 import struct
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
@@ -679,6 +680,15 @@ def test_real_social_card_and_gated_posting_schema(client):
     png = client.get("/og-image.png")
     assert png.headers["content-type"] == "image/png" and png.content[:8] == b"\x89PNG\r\n\x1a\n"
     assert struct.unpack(">II", png.content[16:24]) == (1200, 630)
+    raw = zlib.decompress(png.content[41:-16])
+
+    def pixel(x, y):
+        start = (20 + y) * (1 + 3 * 1200) + 1 + 3 * (44 + x)
+        return raw[start:start + 3].hex()
+
+    assert pixel(52, 13) == "10b981"
+    assert pixel(30, 15) == pixel(30, 40) == "f8fafc"
+    assert pixel(30, 28) == "111827"
     job = dict(_role(1, "London"), company_name="Test", date_known=1, description_snippet="Build </script> & run")
     assert seo.emit_job_posting_jsonld({**job, "date_known": 0}) == ""
     assert seo.emit_job_posting_jsonld({**job, "description_snippet": ""}) == ""

@@ -58,7 +58,7 @@ from .live_index import (
     initialize_public_index,
 )
 from .scanner import fetch_feed, listing_identity, make_job_hash, normalize_location, run_full_scan, score_job, search_terms
-from . import checker, saas, scout, scout_ai, seo
+from . import cards, checker, saas, scout, scout_ai, seo
 from .saas.billing import monthly_prices
 from .seo import _public_base_url
 
@@ -542,12 +542,24 @@ def serve_sitemap(request: Request):
     return seo.render_sitemap(request)
 
 
+@lru_cache(maxsize=1)
+def _module_map() -> str:
+    # Map resolved module URLs, including dynamic imports, to a single immutable identity.
+    imports = {}
+    for path in sorted((STATIC_DIR / "js").glob("*.js")):
+        url = "/static/js/" + path.name
+        imports[url] = f"{url}?v={asset_version()}"
+    return json.dumps({"imports": imports}, separators=(",", ":")).replace("<", "\\u003c")
+
+
 @app.get("/", response_class=HTMLResponse)
 @app.get("/ghost-index", response_class=HTMLResponse)
 def serve_ui(request: Request):
     if not UI_PATH.exists():
         raise HTTPException(status_code=404, detail="UI not found")
     return (trusted_scripts(UI_PATH.read_text(encoding="utf-8"))
+            .replace("<!-- COMMAND_NAV -->", seo.command_nav(request.url.path, app=True), 1)
+            .replace("/* MODULE_MAP */", _module_map(), 1)
             .replace("/* SKILL_RULES */", json.dumps(scout.skill_rules()).replace("<", "\\u003c"), 1)
             .replace("<!-- THEME_HEAD -->", seo.theme_head(), 1)
             .replace("<!-- ACTIONS -->", seo.actions(), 1)
@@ -592,41 +604,36 @@ def serve_public_page(request: Request):
     return seo.public_page(path, title, description, content)
 
 
+@app.get("/favicon.svg")
+def favicon():
+    return Response((STATIC_DIR / "favicon.svg").read_bytes(), media_type="image/svg+xml",
+                    headers={"Cache-Control": "public, max-age=86400"})
+
+
 @app.get("/og-image.svg")
 def serve_og_image():
-    svg = """<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#05060a"/>
-      <stop offset="100%" stop-color="#0e1320"/>
-    </linearGradient>
-    <radialGradient id="glow" cx="50%" cy="15%" r="65%">
-      <stop offset="0%" stop-color="#0a84ff" stop-opacity="0.28"/>
-      <stop offset="100%" stop-color="#0a84ff" stop-opacity="0"/>
-    </radialGradient>
-  </defs>
-  <rect width="1200" height="630" fill="url(#bg)"/>
-  <rect width="1200" height="630" fill="url(#glow)"/>
-  <g transform="translate(88 92)">
-    <rect width="64" height="64" rx="18" fill="#0a84ff"/>
-    <circle cx="32" cy="32" r="18" fill="none" stroke="#fff" stroke-width="4"/>
-    <circle cx="32" cy="32" r="6" fill="#30d158"/>
-    <path d="M16 48L48 16" stroke="#ff453a" stroke-width="4.5" stroke-linecap="round"/>
-    <text x="86" y="45" fill="#f5f5f7" font-family="-apple-system,BlinkMacSystemFont,Inter,sans-serif" font-size="38" font-weight="700" letter-spacing="-1">Ghostless</text>
+    mark = cards.GHOST_MARK.replace("<svg ", '<svg width="64" height="64" ')
+    svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630"
+      font-family="system-ui,sans-serif" fill="#f8fafc">
+  <title>Ghostless — How old is that job?</title>
+  <rect width="1200" height="630" fill="#08090c"/>
+  <g transform="translate(76 50)" color="#f8fafc">
+    <rect width="64" height="64" rx="16" fill="#11151d" stroke="#2b303b"/>{mark}
+    <text x="80" y="45" font-size="38" font-weight="700" letter-spacing="-1.5">Ghostless</text>
   </g>
-  <text x="88" y="255" fill="#f5f5f7" font-family="-apple-system,BlinkMacSystemFont,Inter,sans-serif" font-size="68" font-weight="750" letter-spacing="-2.4">Job dates. Less guesswork.</text>
-  <text x="88" y="335" fill="#a1a1a6" font-family="-apple-system,BlinkMacSystemFont,Inter,sans-serif" font-size="62" font-weight="650" letter-spacing="-2">Direct from company ATS APIs.</text>
-  <text x="88" y="410" fill="#8e8e93" font-family="-apple-system,BlinkMacSystemFont,Inter,sans-serif" font-size="27">200+ live Greenhouse, Ashby, Lever &amp; SmartRecruiters boards · Ghost X-Ray · 100% browser-local resume match</text>
-  <g transform="translate(88 475)">
-    <rect width="215" height="52" rx="26" fill="rgba(48,209,88,0.16)" stroke="rgba(48,209,88,0.4)"/>
-    <text x="107" y="33" text-anchor="middle" fill="#30d158" font-family="-apple-system,Inter,sans-serif" font-size="20" font-weight="600">Recent date signals</text>
-    <rect x="235" width="245" height="52" rx="26" fill="rgba(10,132,255,0.16)" stroke="rgba(10,132,255,0.4)"/>
-    <text x="357" y="33" text-anchor="middle" fill="#4aa3ff" font-family="-apple-system,Inter,sans-serif" font-size="20" font-weight="600">Ghost X-Ray Index</text>
-    <rect x="500" width="265" height="52" rx="26" fill="rgba(255,159,10,0.16)" stroke="rgba(255,159,10,0.4)"/>
-    <text x="632" y="33" text-anchor="middle" fill="#ffb340" font-family="-apple-system,Inter,sans-serif" font-size="20" font-weight="600">Local Resume Match</text>
-    <rect x="785" width="230" height="52" rx="26" fill="rgba(191,90,242,0.16)" stroke="rgba(191,90,242,0.4)"/>
-    <text x="900" y="33" text-anchor="middle" fill="#d08cff" font-family="-apple-system,Inter,sans-serif" font-size="20" font-weight="600">RSS + MCP Ready</text>
+  <text x="76" y="224" font-size="80" font-weight="700" letter-spacing="-3">How old is that job?</text>
+  <text x="80" y="282" font-size="30" fill="#adb5c2">Check employer listing dates before you apply.</text>
+  <rect x="76" y="336" width="1048" height="190" rx="24" fill="#101218" stroke="#2b303b"/>
+  <g font-size="22" font-weight="600">
+    <rect x="110" y="378" width="236" height="9" rx="4" fill="#10b981"/>
+    <rect x="358" y="378" width="236" height="9" rx="4" fill="#38bdf8"/>
+    <rect x="606" y="378" width="236" height="9" rx="4" fill="#f59e0b"/>
+    <rect x="854" y="378" width="236" height="9" rx="4" fill="#f43f5e"/>
+    <text x="110" y="431">Fresh · ≤3d</text><text x="358" y="431">Active · 4–21d</text>
+    <text x="606" y="431">Aging · 22–45d</text><text x="854" y="431">Open · &gt;45d</text>
   </g>
+  <text x="110" y="488" font-size="21" fill="#fb923c">An update 21+ days after publication is a separate refresh signal.</text>
+  <text x="80" y="585" font-size="20" fill="#adb5c2">ATS date signals, not proof of fake jobs.</text>
 </svg>"""
     return Response(content=svg, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=86400"})
 

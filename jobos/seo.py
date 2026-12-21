@@ -72,6 +72,31 @@ def theme_head() -> str:
     return trusted_scripts(_template("theme.html"))
 
 
+def command_nav(path: str, *, app: bool = False) -> str:
+    links = (("/", "Openings"), ("/check", "Check URL"), ("/internships", "Internships"),
+             ("/ghost-index", "Ghost Index"), ("/report", "Report"), ("/companies", "Companies"))
+    section = "/" + path.strip("/").split("/")[0]
+    if section == "/jobs":
+        section = "/"
+    parts = []
+    for url, label in links:
+        active = section == url
+        current = ' aria-current="page"' if active else ""
+        view = {"/": "jobs", "/ghost-index": "ghost-index"}.get(url) if app else None
+        target = f' data-view="{view}"' if view else ""
+        parts.append(f'<a class="seg-tab{" active" if active else ""}" href="{url}"{target}{current}>{label}</a>')
+    return (f'<a class="brand" href="/" aria-label="Ghostless home">{cards.GHOST_MARK}Ghostless</a>'
+            f'<nav class="command-nav" aria-label="Main">{"".join(parts)}</nav>')
+
+
+def _rss_button(url: str) -> str:
+    return (f'<a class="action rss-action" href="{escape(url)}">'
+            '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" '
+            'stroke="currentColor" stroke-width="1.7" stroke-linecap="round">'
+            '<path d="M2 3a11 11 0 0 1 11 11M2 8a6 6 0 0 1 6 6"/><circle cx="2.5" cy="13.5" r=".8"/></svg>'
+            'RSS feed</a>')
+
+
 def receipt_timeline(published: str, updated: str) -> str:
     script = trusted_scripts('<script type="module" src="/static/js/timeline.js?v={{assets}}"></script>')
     return (f'<div id="receiptTimeline" data-published="{escape(published)}" '
@@ -470,7 +495,7 @@ def public_page(path: str, title: str, description: str, content: str, *, extra:
     fields = {
         "theme_head": theme_head(), "theme_button": THEME_BUTTON, "actions": actions(), "login": escape(login),
         "canonical": escape(url), "image": escape(base + image), "description": escape(description),
-        "title": escape(title), "content": content, "support": escape(support), "mailto": mailto,
+        "title": escape(title), "content": content, "command_nav": command_nav(path), "mailto": mailto,
         "metadata": site_verification() + jsonld(schema) + extra + ('<meta name="robots" content="noindex, follow">' if noindex else ""),
     }
     return re.sub(r"{{(\w+)}}", lambda m: fields[m[1]], trusted_scripts(_template("public.html")))
@@ -818,11 +843,11 @@ def internships(request: Request):
     summary = f"{s.fresh_count:,} of {s.total_open:,} internship and new-grad roles dated within 7 days. ATS date signals only."
     table = ("| Student roles | Fresh ≤7d | Flagged |\n|---|---|---|\n"
              f"| {s.total_open} | {s.fresh_count} | {s.ghost_count} |\n\nATS date signals only.")
-    rss = escape(_public_base_url() + "/api/feed.xml?segment=internships&freshness=7d")
+    rss = _public_base_url() + "/api/feed.xml?segment=internships&freshness=7d"
     roles = "".join(_job_listing(j) for j in s.jobs) or "<p>No fresh campus listings yet. Check back after the next refresh.</p>"
     body = f"""<p>{escape(summary)}</p><dl class="stats">{stats}</dl>
       <div class="cta"><a class="action primary" href="/?resume=1">Match Resume (100% Local PDF)</a>
-        <a href="{rss}">RSS Feed</a>{share_x(path, summary)}
+        {_rss_button(rss)}{share_x(path, summary)}
         {_share_links(path, "Download PNG", table, "Copy Reddit Table")}</div>
       {alert_form("segment", "internships", "Get fresh internship and new-grad listings (≤72h) by email")}
       {_embed(path, "Tech internships")}
@@ -832,7 +857,7 @@ def internships(request: Request):
       <h2>Fresh ≤7d internships &amp; new-grad roles</h2>{roles}
       <div class="rankings">{_campus_rank(snap, fresh=True)}{_campus_rank(snap, fresh=False)}</div>"""
     return _cached(request, HTMLResponse(public_page(path, title, description, body,
-                   extra=f'<link rel="alternate" type="application/rss+xml" href="{rss}">', noindex=not s.total_open)))
+                   extra=f'<link rel="alternate" type="application/rss+xml" href="{escape(rss)}">', noindex=not s.total_open)))
 
 
 def _stats(record: CompanySeoRecord | RegionSeoRecord, source: str, updated: str) -> str:
@@ -1051,12 +1076,12 @@ def listing_page(request: Request, slug: str):
                    f"{record.total_open:,} roles at {record.company_count:,} companies.")
         peers = [snap.companies[s] for s in record.companies]
     query = urlencode(params, quote_via=quote)
-    rss = escape(f"{_public_base_url()}/api/feed.xml?{query}&freshness=no_ghost")
-    extra += f'<link rel="alternate" type="application/rss+xml" href="{rss}">'
+    rss = f"{_public_base_url()}/api/feed.xml?{query}&freshness=no_ghost"
+    extra += f'<link rel="alternate" type="application/rss+xml" href="{escape(rss)}">'
     body = f"""{stats}
         <div class="cta"><a class="action primary" data-event="seo_landing_cta" href="/?{escape(query)}&amp;freshness=no_ghost">Search &amp; filter {name} in Openings →</a>
         <a class="action" data-event="seo_landing_cta" href="/?{escape(query)}&amp;scout=1">Watch {name} in Career Scout</a>
-        <a href="{rss}">RSS feed</a>{share}</div><p class="signal-summary">{details}</p>{alert}<h2>Indexed roles</h2>"""
+        {_rss_button(rss)}{share}</div><p class="signal-summary">{details}</p>{alert}<h2>Indexed roles</h2>"""
     items = []
     for job in record.jobs:
         items.append((job.title, job.url))
@@ -1068,34 +1093,6 @@ def listing_page(request: Request, slug: str):
     return _page(request, title, description, body, items, extra=extra, thin=thin)
 
 
-@lru_cache(maxsize=1)
-def _png() -> bytes:
-    """Draw the Ghostless wordmark and a listing card without a font or imaging dependency."""
-    rows = [bytearray(b"\x00" + bytes((12, 20, 34)) * cards.WIDTH) for _ in range(cards.HEIGHT)]
-
-    def rect(x, y, w, h, color):
-        for row in rows[y:y+h]:
-            row[1+x*3:1+(x+w)*3] = bytes(color) * w
-
-    blue, white = (61, 128, 255), (238, 243, 252)
-    letters = {"G": (15, 16, 16, 23, 17, 17, 15), "H": (17, 17, 17, 31, 17, 17, 17),
-               "O": (14, 17, 17, 17, 17, 17, 14), "S": (15, 16, 16, 14, 1, 1, 30),
-               "T": (31, 4, 4, 4, 4, 4, 4), "L": (16, 16, 16, 16, 16, 16, 31),
-               "E": (31, 16, 16, 30, 16, 16, 31)}
-    for i, letter in enumerate("GHOSTLESS"):
-        for y, bits in enumerate(letters[letter]):
-            for x in range(5):
-                if bits & (16 >> x):
-                    rect(123 + i * 108 + x * 18, 130 + y * 18, 18, 18, white if i < 5 else blue)
-    rect(123, 330, 954, 168, (27, 42, 64))
-    rect(165, 368, 86, 86, blue)
-    rect(284, 375, 465, 22, white)
-    rect(284, 427, 320, 16, (145, 181, 255))
-    rect(850, 383, 180, 56, (64, 196, 142))
-
-    return cards.encode_png(rows)
-
-
 @router.get("/og-image.png")
 def og_image(request: Request):
-    return _cached(request, Response(_png(), media_type="image/png"), 86400)
+    return _cached(request, Response(cards.home_card(), media_type="image/png"), 86400)
