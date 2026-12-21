@@ -21,8 +21,10 @@
   {{metadata}}
   <script>
     function countEvent(event) {
+      const surface = location.pathname.startsWith('/check/') ? 'check'
+        : location.pathname === '/internships' ? 'internships' : location.pathname.startsWith('/companies/') ? 'company_page' : 'unknown';
       fetch('/api/events', {method:'POST', credentials:'omit', keepalive:true,
-        headers:{'Content-Type':'application/json'}, body:JSON.stringify({event})}).catch(() => {});
+        headers:{'Content-Type':'application/json'}, body:JSON.stringify({event, surface: event === 'apply' ? surface : undefined})}).catch(() => {});
     }
     document.addEventListener('click', e => {
       const link = e.target.closest('[data-event], a[href^="/auth/login"]');

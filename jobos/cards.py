@@ -246,5 +246,7 @@ def job_card(job: Verdict, site: str) -> bytes:
     )):
         card.text(80 + 355 * i, 388, name, 17, MUTED)
         card.text(80 + 355 * i, 425, value or "Unknown", 26, INK)
-    card.text(80, 503, site + "/check", 18, SKY, limit=1030)
+    if job.history:
+        card.text(80, 471, job.history.summary().replace("×", "x"), 16, MUTED, limit=1030)
+    card.text(80, 511, site + "/check", 18, SKY, limit=1030)
     return encode_png(card.rows)

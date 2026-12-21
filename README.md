@@ -11,7 +11,7 @@
 
 **[Search live openings](https://getghostless.vercel.app)** · [Check Any Job URL](https://getghostless.vercel.app/check) · [Internships Radar](https://getghostless.vercel.app/internships) · [Live Report](https://getghostless.vercel.app/report) · [Pricing](https://getghostless.vercel.app/pricing) · [Privacy](https://getghostless.vercel.app/privacy) · [Terms](https://getghostless.vercel.app/terms)
 
-**Search as a guest.** No sign-in, install or résumé required. Ghostless indexes 200+ employer boards across Greenhouse, Ashby, Lever and SmartRecruiters. Check listing dates with Ghost X-Ray, match résumé keywords locally and track roles in your browser. Coverage depends on successful refreshes. Date signals are heuristics, not proof of active hiring or a ghost job. **Direct Apply** opens the employer’s listing; Ghostless never submits applications.
+**Search as a guest.** No sign-in, install or résumé required. Ghostless covers 279 employer boards across Greenhouse, Ashby, Lever and SmartRecruiters. Check listing dates with Ghost X-Ray, match résumé keywords locally and track roles in your browser. Coverage depends on successful refreshes. Date signals are heuristics, not proof of active hiring or a ghost job. **Direct Apply** opens the employer’s listing; Ghostless never submits applications.
 
 **Sync across devices.** When [OIDC customer accounts](docs/accounts.md) are enabled, save Scouts and track roles and notes in your Workspace. If two devices edit the same role, you choose which version to keep. Opt in to background checks for new matches in your inbox, and separately to transactional email digests via Azure Communication Services (ACS), Resend or SMTP.
 
@@ -171,6 +171,51 @@ and `has_more` for records omitted within the search or Scout snapshot.
 
 ---
 
+## Observation history and private reports
+
+Live mode keeps public observations, not applications, in schema v6. Back up the
+database before upgrading. When Workspace is enabled the existing account pool
+is reused. Otherwise configure `GHOSTLESS_HISTORY_DATABASE_URL` (or `DATABASE_URL`)
+for a dedicated database, or leave both unset for `ghostless_history.db` beside
+the local index. Remote PostgreSQL needs TLS and the `saas` extra. Use persistent
+storage for hosted deployments. Demo mode writes no history.
+
+Only complete board checks can mark a disappearance. Changed listings sync each
+crawl, unchanged records at least once per day. An empty SQLite index can restore
+up to 72 hours of recent board state. A snapshot under four hours old defers the
+next crawl until the usual interval; otherwise the crawler starts after five
+seconds. With the scheduler enabled and no listings to restore, reports show
+`503` with `Cache-Control: no-store` during that delay and the first crawl.
+An unavailable history database does not replace local results.
+See [observation definitions and sample gates](docs/data-dictionary.md).
+
+`/companies` and `/check` accept a company name or HTTPS careers link. Only
+constructed endpoints on the four public ATS hosts are checked. No submitted
+page is fetched; Workday is not probed. Results are candidates, not proof of
+employer identity. Votes are deduplicated daily and previews cached for 24 hours.
+Review the employer, slug and official careers page before manually promoting an
+export. Requests do not modify `feeds/public_index.json`.
+
+```sh
+ghostless metrics-report --days 14 --json
+ghostless requests-report --top 25
+ghostless requests-report --top 25 --export-catalog-json
+```
+
+These commands read the configured, migrated storage. To enable the corresponding
+private HTTP reports, set `GHOSTLESS_ADMIN_TOKEN` to a random secret of at least
+32 characters and send it only as an `Authorization: Bearer` header over HTTPS.
+`GET /api/admin/metrics?days=14` (1–90 days) and `GET /api/admin/company-requests`
+return 404 if the token is missing or shorter than 32 characters. Both endpoints
+share a limit of 10 requests per minute per IP per process, including authorized
+requests. Never put a token in a URL. Restrict access to operators.
+
+Cookieless funnel totals flush every 20 seconds. Visitor counts are approximate
+daily network/browser buckets, not people. The daily key rotates in UTC, hashes
+expire after today and yesterday, and fixed-vocabulary query categories after 30
+days. Reports never store free-text searches or raw network addresses. Event ratios
+are aggregate counts, not user journeys. Cached reads and bots affect coverage.
+
 ## Key API Endpoints
 
 | Endpoint | Description |
@@ -182,6 +227,7 @@ and `has_more` for records omitted within the search or Scout snapshot.
 | `GET /internships`, `GET /api/feed.xml?segment=internships&freshness=7d` | Student and new-grad radar and fresh-role RSS. The radar and URL receipts also support `/card.png`. |
 | `GET /companies/{slug}/badge.svg`, `/report/badge.svg`, `/internships/badge.svg` | Embeddable freshness summaries. Company metrics: `grade`, `fresh`, `age`. |
 | `POST /api/alerts/subscribe` | Guest alerts by email, confirmed separately from Workspace, with one-click unsubscribe. |
+| `POST /api/company-requests` | Same-origin JSON `query` (company name or public careers URL); five submissions per minute per address. Up to five candidate receipt links. |
 | `GET /report`, `GET /api/report` | Listing-age study, platform comparisons and top-ten employer lists (10+ roles and known dates). |
 | `GET /api/ghost-index.csv` | Full company-level report CSV, including both flagged counts and shares, without role-level or account data. |
 | `GET /report/card.png`, `GET /companies/{slug}/card.png` | 1200×630 share cards rendered locally, cached per snapshot and reusable by social previews. |

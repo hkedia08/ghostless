@@ -61,12 +61,33 @@ These signals do not establish work authorization, residence or remote eligibili
 
 | Key | Examples |
 | --- | --- |
-| `india` | India, standalone uppercase IN, Bengaluru/Bangalore, Gurugram/Gurgaon, Hyderabad, Noida, Pune, Mumbai, Chennai, Delhi, Kolkata. Lever secondary locations and `country=IN` contribute. |
+| `india` | India, uppercase IN alone, Bengaluru/Bangalore, Gurugram/Gurgaon, Hyderabad, Noida, Pune, Mumbai, Chennai, Delhi, Kolkata. Lever secondary locations and explicit `country=IN` contribute. US state suffixes such as Indianapolis, IN do not. |
 | `us` | United States, USA and recognized states or cities such as California, Seattle and New York. |
 | `europe` | European place names and regional labels such as London, Berlin, Paris, UK, Europe and EMEA. |
 | `remote` | Remote, anywhere, worldwide, global or a scanner work-mode hint. Scout uses only explicit title/location labels, not the inferred hint. |
 
 ## Operational scope
+
+### Historical observations
+
+`external_job_id` is scoped to ATS and canonical company slug. Missing provider IDs
+fall back to the provider URL identity. `first_seen_at` belongs to this ID, while
+`lineage_first_seen_at` may refer to a matching earlier listing. `observed_days`
+uses the latter when present, never as evidence of publication. `reappearance_count`
+counts same-ID returns; `lineage_repost_count` counts one-to-one links to a previously
+disappeared ID with a matching normalized title and location within 90 days.
+Only complete boards mark disappearances. A match is not proof of an identical
+position, a deceptive repost or a hire. These signals do not rewrite the ATS tier.
+`updated_at_changes` counts observed ATS timestamp advances of at least 24 hours.
+The durable heartbeat can lag by up to 24 hours; the board's last successful check
+provides the observation time for hydration.
+
+Daily samples use UTC. Weekly velocity is newly observed IDs minus disappeared IDs
+in the last seven days, not jobs created or hires. The 90-day median measures time
+from first observation to disappearance among currently absent IDs. Five samples
+are required to publish a median, ten to rank. Flagged-share trends require seven
+observations in the last 30 days and omit unobserved days. A 30-day difference is
+shown only when both endpoints are observed. Unknown metrics remain absent.
 
 Report inventory counts include retained observations. Both top-ten lists and
 all platform comparisons (including median ages) use only successful, complete

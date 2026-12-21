@@ -142,6 +142,15 @@ def init_db() -> None:
         id INTEGER PRIMARY KEY CHECK (id=1), generation INTEGER NOT NULL, dirty INTEGER NOT NULL
     );
     INSERT OR IGNORE INTO index_cache VALUES (1, 0, 1);
+    CREATE TABLE IF NOT EXISTS company_history_cache (
+        company_slug TEXT PRIMARY KEY, median_time_to_close_days REAL, closed_90d_count INTEGER NOT NULL,
+        ghost_rate_30d_delta REAL, new_7d_count INTEGER NOT NULL, closed_7d_count INTEGER NOT NULL,
+        weekly_velocity_net INTEGER NOT NULL, silent_repost_count INTEGER NOT NULL,
+        sparkline_json TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS history_close_stats (
+        ats_type TEXT PRIMARY KEY, median_days REAL NOT NULL, sample_count INTEGER NOT NULL
+    );
 
     CREATE TABLE IF NOT EXISTS jobs (
         job_hash TEXT PRIMARY KEY,
@@ -247,6 +256,12 @@ def init_db() -> None:
         ("salary_text", "TEXT DEFAULT ''"),
         ("department", "TEXT DEFAULT ''"),
         ("description_snippet", "TEXT DEFAULT ''"),
+        ("external_job_id", "TEXT NOT NULL DEFAULT ''"),
+        ("title_location_hash", "TEXT NOT NULL DEFAULT ''"),
+        ("reappearance_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("lineage_repost_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("lineage_first_seen_at", "TEXT"),
+        ("updated_at_changes", "INTEGER NOT NULL DEFAULT 0"),
     ]:
         if col not in existing_cols:
             conn.execute(f"ALTER TABLE jobs ADD COLUMN {col} {coldef}")
@@ -277,6 +292,7 @@ def init_db() -> None:
                 AFTER {op} ON {table} WHEN (SELECT dirty FROM index_cache WHERE id=1)=0
                 BEGIN UPDATE index_cache SET dirty=1 WHERE id=1; END""")
     conn.executescript("""
+        CREATE INDEX IF NOT EXISTS idx_jobs_ats_identity ON jobs(ats_type,company_name,external_job_id);
         CREATE UNIQUE INDEX IF NOT EXISTS idx_companies_slug ON companies(slug);
         CREATE INDEX IF NOT EXISTS idx_jobs_status_score ON jobs(status, fit_score DESC, age_days ASC);
         CREATE INDEX IF NOT EXISTS idx_jobs_open_score ON jobs(is_new_this_run DESC, fit_score DESC, days_open, company_name)

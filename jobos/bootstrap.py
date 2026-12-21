@@ -1,5 +1,4 @@
 import asyncio
-import ipaddress
 import json
 import logging
 import re
@@ -10,30 +9,9 @@ import httpx
 import openpyxl
 from .db import init_db, get_conn, utc_now, ROOT_DIR, MASTER_XLSX, LINKEDIN_XLSX
 from . import scout_ai
+from .http_policy import career_host, public_address
 
 logger = logging.getLogger(__name__)
-
-
-def career_host(url: str) -> str:
-    """Only unambiguous DNS names on the standard HTTPS port are career destinations."""
-    try:
-        parts = urlsplit(url)
-        host = parts.hostname or ""
-        if (parts.scheme != "https" or parts.netloc.lower() not in {host, host + ":443"}
-                or not re.fullmatch(r"(?:[a-zA-Z0-9][a-zA-Z0-9-]{0,62}\.)+[a-zA-Z]{2,63}", host)
-                or host.endswith(".localhost") or re.search(r"[\s\\\x00-\x1f\x7f]", url)):
-            return ""
-        return host
-    except ValueError:
-        return ""
-
-
-async def public_address(host: str) -> str:
-    pinned = await asyncio.to_thread(scout_ai.resolve_pinned, host, 443)
-    address = ipaddress.ip_address(pinned[0][1][0])
-    if not address.is_global or address.is_multicast:
-        raise ValueError("Non-public career destination")
-    return str(address)
 
 
 async def pinned_request(client: httpx.AsyncClient, method: str, url: str, **kwargs) -> httpx.Response:

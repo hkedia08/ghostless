@@ -2,7 +2,7 @@ import { ICON, S, esc, safeUrl, toast } from './core.js';
 import { computeMatchesForJobs, extractSkills, parseResumeFileClientSide, setResumeText } from './resume-matcher.js';
 import {
   freshnessBadge, freshnessExplanation, hasAtsDate, isExampleJob, listingAge,
-  recruiterUrl, referrerUrl, salaryLabel, sourceCheckExplanation
+  observationHistory, recruiterUrl, referrerUrl, salaryLabel, sourceCheckExplanation
 } from './feeds-metrics.js';
 import { scoutTerms } from './career-scout.js';
 import { getLocalNotes, lockHelp, updateLocalTracker } from './storage.js';
@@ -111,6 +111,7 @@ export function openJobDetail(jobHash) {
       <div class="panel-title">Listing date evidence</div>
       <p class="listing-evidence">${esc(freshnessExplanation(j))} ${esc(sourceCheckExplanation(j))}</p>
       ${isExampleJob(j) ? '' : listingTimeline(j.first_published_at, j.updated_at)}
+      ${observationHistory(j)}
       <div class="xray-grid">
         <div class="xray-cell"><div class="k">ATS Age Signal</div><div class="v">${hasAtsDate(j) && listingAge(j) !== null ? listingAge(j) + ' days' : 'Unknown'}</div></div>
         <div class="xray-cell"><div class="k">Update Signals</div><div class="v">${j.repost_count || 0}x</div></div>

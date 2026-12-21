@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 import pytest
 
 import test_accounts_browser as accounts
-from jobos import checker, scout, seo
+from jobos import checker, company_requests, scout, seo
 from jobos.db import get_conn
 from jobos.saas import billing, email
 from jobos.saas.routes import RUNTIME
@@ -73,6 +73,42 @@ def test_saas_topbar_fits_before_and_after_sign_in(live):
                 failures.append(f"{name or 'guest'} at {width}px: {geometry}")
     assert not failures, "\n".join(failures)
     assert not errors, errors
+
+
+@pytest.mark.parametrize("width", [390, 1366])
+def test_observation_labels_and_company_request_preview(live, monkeypatch, width):
+    browser, origin = live
+    with closing(get_conn()) as conn, conn:
+        conn.execute("UPDATE jobs SET external_job_id='42',lineage_repost_count=2,"
+                     "lineage_first_seen_at='2025-01-01T00:00:00Z' WHERE company_name='Stripe'")
+    seo.rebuild_seo_snapshot()
+    urls = []
+
+    async def probe(url):
+        urls.append(url)
+        return (b'{"jobs":[{"title":"Engineer <b>candidate</b>", "id":89,'
+                b'"absolute_url":"https://job-boards.greenhouse.io/sample/jobs/89"}]}')
+
+    monkeypatch.setattr(company_requests, "safe_pinned_request", probe)
+    page, errors = accounts.new_page(browser, origin, width=width, height=844)
+    page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    role = page.locator(".job-card").filter(has_text="Stripe").first
+    expect(role).to_contain_text("Relisted 2×")
+    role.locator(".role-btn").click()
+    panel = page.locator("#sheet" if width == 390 else "#inspector")
+    expect(panel.locator(".history-note")).to_contain_text("First seen by Ghostless")
+    expect(panel.locator(".history-note")).to_contain_text("not a hire")
+    for path in ("/companies", "/check"):
+        page.goto(origin + path)
+        field = page.get_by_label("Company to request")
+        field.fill("https://job-boards.greenhouse.io/sample?tracking=ignore")
+        page.get_by_role("button", name="Request board").click()
+        result = page.locator("#request-board [role=status]")
+        expect(result).to_contain_text("Engineer <b>candidate</b>")
+        expect(result.locator("a")).to_have_attribute("href", "/check/greenhouse/sample/89")
+        expect(result.locator("b")).to_have_count(0)
+        accounts.no_horizontal_overflow(page)
+    assert len(urls) == 1 and not errors
 
 
 def test_command_bar_first_fold_and_unified_brand(live):

@@ -315,13 +315,13 @@ def live_index(tmp_path, monkeypatch):
 def test_canonical_catalog_and_cold_start(live_index, monkeypatch):
     boards = load_public_catalog()
     names = {seo.canonical_slug(b["name"]) for b in boards}
-    assert len(names) == len(boards) == 205
+    assert len(names) == len(boards) == 279
     snapshot = seo.get_seo_snapshot()
     assert set(snapshot.companies) == names
     with pytest.raises(TypeError):
         snapshot.companies["bad"] = None
     aliases = {b["slug"]: seo.canonical_slug(b["name"]) for b in boards if b["slug"] != seo.canonical_slug(b["name"])}
-    assert len(aliases) == 33
+    assert len(aliases) == 56
     for alias, slug in aliases.items():
         response = live_index.get("/companies/" + alias, follow_redirects=False)
         assert response.status_code == 301 and response.headers["location"] == "/companies/" + slug

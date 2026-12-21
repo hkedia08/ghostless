@@ -216,6 +216,62 @@ MIGRATIONS: list[list[str]] = [
         "CREATE INDEX deliveries_recipient_idx ON alert_deliveries(recipient_hash,kind,sent_at)",
         "CREATE INDEX deliveries_global_idx ON alert_deliveries(kind,sent_at)",
     ],
+    [
+        """CREATE TABLE board_crawl_state (
+            ats_type TEXT NOT NULL, company_slug TEXT NOT NULL, company_name TEXT NOT NULL,
+            ats_slug TEXT NOT NULL, last_checked_at TEXT NOT NULL, last_ok_at TEXT,
+            health_ok INTEGER NOT NULL, truncated INTEGER NOT NULL, fail_streak INTEGER NOT NULL,
+            jobs_found INTEGER NOT NULL, PRIMARY KEY(ats_type,company_slug))""",
+        """CREATE TABLE job_observations (
+            ats_type TEXT NOT NULL, company_slug TEXT NOT NULL, external_job_id TEXT NOT NULL,
+            company_name TEXT NOT NULL, job_hash TEXT NOT NULL, title_location_hash TEXT NOT NULL,
+            first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL, disappeared_at TEXT,
+            reappearance_count INTEGER NOT NULL DEFAULT 0, first_published_seen TEXT NOT NULL DEFAULT '',
+            last_updated_seen TEXT NOT NULL DEFAULT '', updated_at_changes INTEGER NOT NULL DEFAULT 0,
+            superseded_by_external_id TEXT, lineage_first_seen_at TEXT, lineage_repost_count INTEGER NOT NULL DEFAULT 0,
+            title TEXT NOT NULL, location TEXT NOT NULL, region TEXT NOT NULL, work_mode TEXT NOT NULL,
+            url TEXT NOT NULL, department TEXT NOT NULL, salary_text TEXT NOT NULL, posted_at TEXT NOT NULL,
+            days_open INTEGER, date_known INTEGER NOT NULL, freshness_tier TEXT NOT NULL, ghost_reason TEXT NOT NULL,
+            fit_score INTEGER NOT NULL, fit_label TEXT NOT NULL, apply_lane TEXT NOT NULL, fit_reasons TEXT NOT NULL,
+            repost_count INTEGER NOT NULL DEFAULT 0, description_snippet TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY(ats_type,company_slug,external_job_id))""",
+        "CREATE INDEX idx_job_obs_active ON job_observations(company_slug,ats_type) WHERE disappeared_at IS NULL",
+        "CREATE INDEX idx_job_obs_repost_match ON job_observations(company_slug,title_location_hash,disappeared_at DESC)"
+        " WHERE disappeared_at IS NOT NULL AND superseded_by_external_id IS NULL",
+        "CREATE INDEX idx_job_obs_disappeared ON job_observations(disappeared_at,company_slug) WHERE disappeared_at IS NOT NULL",
+        "CREATE INDEX idx_job_obs_hash ON job_observations(job_hash)",
+        """CREATE TABLE company_daily_metrics (
+            day TEXT NOT NULL, company_slug TEXT NOT NULL, company_name TEXT NOT NULL, ats_type TEXT NOT NULL,
+            active_roles INTEGER NOT NULL, fresh_72h_count INTEGER NOT NULL, fresh_7d_count INTEGER NOT NULL,
+            active_tier_count INTEGER NOT NULL, aging_count INTEGER NOT NULL, ghost_count INTEGER NOT NULL,
+            stale_over45_count INTEGER NOT NULL, refreshed_under45_count INTEGER NOT NULL,
+            ghost_rate_pct DOUBLE PRECISION NOT NULL, median_days_open DOUBLE PRECISION,
+            median_time_to_close_days DOUBLE PRECISION, closed_90d_count INTEGER NOT NULL,
+            new_7d_count INTEGER NOT NULL, closed_7d_count INTEGER NOT NULL, weekly_velocity_net INTEGER NOT NULL,
+            silent_repost_count INTEGER NOT NULL, health_ok INTEGER NOT NULL, truncated INTEGER NOT NULL,
+            PRIMARY KEY(day,company_slug))""",
+        "CREATE INDEX idx_company_daily_slug_day ON company_daily_metrics(company_slug,day DESC)",
+        """CREATE TABLE funnel_daily_rollups (
+            day TEXT NOT NULL, metric TEXT NOT NULL, dimension TEXT NOT NULL, count INTEGER NOT NULL,
+            PRIMARY KEY(day,metric,dimension))""",
+        "CREATE TABLE analytics_daily_salts(day TEXT PRIMARY KEY,salt_hex TEXT NOT NULL)",
+        "CREATE TABLE funnel_daily_visitors(day TEXT NOT NULL,visitor_hash TEXT NOT NULL,PRIMARY KEY(day,visitor_hash))",
+        """CREATE TABLE funnel_query_daily (
+            day TEXT NOT NULL, query_norm TEXT NOT NULL, searches INTEGER NOT NULL, zero_results INTEGER NOT NULL,
+            PRIMARY KEY(day,query_norm))""",
+        """CREATE TABLE company_requests (
+            company_key TEXT PRIMARY KEY, display_name TEXT NOT NULL, vote_count INTEGER NOT NULL DEFAULT 0,
+            probe_status TEXT NOT NULL DEFAULT 'pending', detected_ats TEXT NOT NULL DEFAULT '',
+            detected_slug TEXT NOT NULL DEFAULT '', detected_api_url TEXT NOT NULL DEFAULT '',
+            detected_job_count INTEGER NOT NULL DEFAULT 0, sample_job_id TEXT NOT NULL DEFAULT '',
+            preview_json TEXT NOT NULL DEFAULT '[]', first_requested_at TEXT NOT NULL, last_requested_at TEXT NOT NULL,
+            last_probed_at TEXT, promoted_at TEXT)""",
+        "CREATE INDEX idx_company_requests_rank ON company_requests(probe_status,vote_count DESC,last_requested_at DESC)",
+        """CREATE TABLE company_request_votes (
+            company_key TEXT NOT NULL, day TEXT NOT NULL, visitor_hash TEXT NOT NULL,
+            PRIMARY KEY(company_key,day,visitor_hash))""",
+        "CREATE INDEX idx_request_vote_day ON company_request_votes(day)",
+    ],
 ]
 
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -260,6 +316,22 @@ class Tx:
         if self._postgres:
             self.run("SELECT pg_advisory_xact_lock(?)", (int(email_hash[:15], 16),))
 
+    def advisory_lock(self, key: int) -> None:
+        if self._postgres:
+            self.run("SELECT pg_advisory_xact_lock(?)", (key,))
+
+    def insert_many(self, table: str, rows: list[dict], conflict: str) -> None:
+        """Multi-row writes for trusted internal column lists; values are always bound."""
+        if not rows:
+            return
+        columns = tuple(rows[0])
+        values = "(" + ",".join("?" for _ in columns) + ")"
+        size = 250 if self._postgres else min(250, self._conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) // len(columns))
+        for i in range(0, len(rows), size):
+            batch = rows[i:i+size]
+            self.run(f"INSERT INTO {table} ({','.join(columns)}) VALUES {','.join([values] * len(batch))}"
+                     f" ON CONFLICT {conflict}", [row[k] for row in batch for k in columns])
+
     def run(self, sql: str, params: tuple | list = ()) -> int:
         cur = self._conn.execute(self._sql(sql), tuple(params))
         return cur.rowcount
@@ -275,7 +347,7 @@ class Tx:
 
 
 class Database:
-    def __init__(self, url: str, *, public_origin: str = ""):
+    def __init__(self, url: str, *, public_origin: str = "", history_only: bool = False):
         from . import billing, email
 
         self.billing = billing.load()
@@ -291,7 +363,8 @@ class Database:
             from psycopg_pool import ConnectionPool
 
             self.pool = ConnectionPool(
-                url, min_size=2, max_size=12, timeout=10, max_lifetime=1800, max_idle=300,
+                url, min_size=1 if history_only else 2, max_size=6 if history_only else 12,
+                timeout=10, max_lifetime=1800, max_idle=300,
                 check=ConnectionPool.check_connection, open=True,
                 kwargs={"row_factory": dict_row, "connect_timeout": 10,
                         "options": "-c statement_timeout=10000 -c lock_timeout=3000 -c idle_in_transaction_session_timeout=15000"},

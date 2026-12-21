@@ -58,7 +58,7 @@ from .live_index import (
     initialize_public_index,
 )
 from .scanner import fetch_feed, listing_identity, make_job_hash, normalize_location, run_full_scan, score_job, search_terms
-from . import cards, checker, saas, scout, scout_ai, seo
+from . import admin_routes, analytics, cards, checker, company_requests, history, saas, scout, scout_ai, seo
 from .saas.billing import monthly_prices
 from .seo import _public_base_url
 
@@ -70,12 +70,6 @@ _DEMO_COOKIE = "ghostless_demo_sid"
 _DEMO_SID_RE = re.compile(r"^[0-9a-f]{32}$")
 _DEMO_MAX_SESSIONS = 128
 _DEMO_LOCK = threading.Lock()
-
-_BOT_UA_RE = re.compile(
-    r"(bot|crawl|spider|slurp|headless|curl|wget|python-urllib|python-requests|httpx|"
-    r"kube-probe|healthcheck|uptime|monitoring|pingdom|datadog|statuscake|go-http-client)",
-    re.I,
-)
 
 _ALLOWED_EVENT_MAP = {
     "search": "searches",
@@ -108,10 +102,7 @@ def _runtime_mode() -> str:
 
 
 def _is_bot_request(request: Request) -> bool:
-    ua = request.headers.get("user-agent", "")
-    if not ua or _BOT_UA_RE.search(ua):
-        return True
-    return False
+    return analytics.is_bot(request)
 
 
 def _demo_sessions_dir() -> Path:
@@ -175,11 +166,16 @@ def _resolve_demo_session(cookie_sid: str | None) -> tuple[str, Path, bool]:
     return sid, db_file, is_new
 
 
+async def _flush_counters():
+    await asyncio.to_thread(flush_events)
+    await asyncio.to_thread(saas.RUNTIME.flush_events)
+    await asyncio.to_thread(analytics.buffer.flush)
+
+
 async def _flush_loop():
     while True:
         await asyncio.sleep(20)
-        await asyncio.to_thread(flush_events)
-        await asyncio.to_thread(saas.RUNTIME.flush_events)
+        await _flush_counters()
 
 
 @asynccontextmanager
@@ -191,16 +187,27 @@ async def _lifespan(_app: FastAPI):
     _cached_jobs.cache_clear()
     _ready.cache_clear()
     _app.state.export_lanes = {"free": anyio.CapacityLimiter(2), "pro": anyio.CapacityLimiter(4)}
+    _app.state.probe_gate = asyncio.Semaphore(4)
+    _app.state.request_locks = [asyncio.Lock() for _ in range(32)]
     scheduler_task = None
     inbox_task = None
-    if os.environ.get("JOBOS_DISABLE_SCHEDULER") != "1":
-        inbox_task = saas.start_background(LIVE_INDEX_STATE)
+    db = None if _is_demo() else await asyncio.to_thread(history.open_history_db, saas.RUNTIME.db)
+    await asyncio.to_thread(analytics.start, db)
     if _is_live_index():
         await asyncio.to_thread(initialize_public_index)
-        await asyncio.to_thread(seo.rebuild_seo_snapshot)
+        age = None
+        if db:
+            try:
+                age = await asyncio.to_thread(history.hydrate_sqlite_from_history, db)
+            except history.database_errors() as exc:
+                logger.warning("Snapshot restore unavailable; using live crawl (%s)", type(exc).__name__)
+        LIVE_INDEX_STATE.update(hydrated_from_history=age is not None, hydrated_at=utc_now() if age is not None else None)
+        snap = await asyncio.to_thread(seo.rebuild_seo_snapshot)
         if os.environ.get("JOBOS_DISABLE_SCHEDULER") != "1":
             interval_h = float(os.environ.get("JOBOS_REFRESH_HOURS", "6") or "6")
-            scheduler_task = asyncio.create_task(live_index_background_loop(interval_hours=interval_h))
+            # The initial delay is part of warmup, not a cacheable empty crawl.
+            LIVE_INDEX_STATE["running"] = age is None and not snap.total_jobs
+            scheduler_task = asyncio.create_task(live_index_background_loop(interval_hours=interval_h, snapshot_age=age))
     elif _is_demo():
         _ensure_demo_template()
         from .demo_seed import seed_demo_db
@@ -213,6 +220,8 @@ async def _lifespan(_app: FastAPI):
     else:
         if os.environ.get("JOBOS_DISABLE_SCHEDULER") != "1":
             scheduler_task = asyncio.create_task(_daily_scheduler_loop())
+    if os.environ.get("JOBOS_DISABLE_SCHEDULER") != "1":
+        inbox_task = saas.start_background(LIVE_INDEX_STATE)
     flush_task = asyncio.create_task(_flush_loop())
     try:
         yield
@@ -225,8 +234,9 @@ async def _lifespan(_app: FastAPI):
                 await task
             except asyncio.CancelledError:
                 pass
-        await asyncio.to_thread(flush_events)
-        await asyncio.to_thread(saas.RUNTIME.flush_events)
+        await _flush_counters()
+        analytics.start(None)
+        await asyncio.to_thread(history.close_history_db)
         if saas.RUNTIME.db:
             await asyncio.to_thread(saas.RUNTIME.db.close)
 
@@ -235,6 +245,8 @@ app = FastAPI(title="Ghostless API", version="3.1.0", lifespan=_lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 app.include_router(seo.router)
 app.include_router(checker.router)
+app.include_router(admin_routes.router)
+app.include_router(company_requests.router)
 saas.install(app)
 
 
@@ -289,6 +301,7 @@ async def _security_headers(request: Request, call_next):
     response.headers.setdefault("Referrer-Policy", "no-referrer")
     response.headers["X-Frame-Options"] = "DENY"
     content_type = response.headers.get("content-type", "").split(";")[0]
+    analytics.buffer.visit(request, response.status_code, content_type)
     if content_type == "image/svg+xml":
         response.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
     elif response.status_code != 304:
@@ -316,6 +329,7 @@ class ApplyRequest(BaseModel):
 
 class EventPing(BaseModel):
     event: str = Field(max_length=40)
+    surface: str = Field(default="unknown", pattern="^(openings|company_page|check|internships|unknown)$")
 
 
 class PreferencesUpdate(BaseModel):
@@ -681,6 +695,10 @@ def api_track_event(body: EventPing, request: Request):
     if _is_bot_request(request):
         return {"ok": True, "counted": False}
     saas.RUNTIME.record_event(col)
+    if col == "applies":
+        analytics.buffer.record("direct_apply", body.surface)
+    elif col in {"share_card", "copy_summary"}:
+        analytics.buffer.record(col)
     return {"ok": True, "counted": True}
 
 
@@ -754,8 +772,9 @@ def api_rss_feed(
     segment: str = Query("", pattern="^(internships)?$"),
     limit: int = Query(50, ge=1, le=200),
 ):
-    if not _is_bot_request(request):
+    if not analytics.is_bot(request, rss=True):
         saas.RUNTIME.record_event("rss_fetches")
+        analytics.buffer.record("rss_hit", segment or "main")
 
     where_sql, params = _build_jobs_where(
         q=q,
@@ -1152,6 +1171,8 @@ def api_scout_feed(
         raise HTTPException(422, str(exc)) from exc
     with closing(get_conn()) as conn:
         result = scout.match_snapshot(scout.read_snapshot(conn), must, want, avoid, freshness)
+    if not analytics.is_bot(request, rss=True):
+        analytics.buffer.record("rss_hit", "scout")
     base = _feed_base_url()
     query = {"required": ",".join(must), "preferred": ",".join(want), "excluded": ",".join(avoid),
              "freshness": freshness, "limit": str(limit)}
@@ -1220,7 +1241,7 @@ def api_scout_feed(
                     headers={"Cache-Control": "private, max-age=300"})
 
 
-def _jobs_body(where_sql: str, params: tuple, sort: str, grouped: bool, page: int, page_size: int) -> bytes:
+def _jobs_body(where_sql: str, params: tuple, sort: str, grouped: bool, page: int, page_size: int) -> tuple[bytes, int]:
     with closing(get_conn()) as conn:
         rows, total = _query_job_rows(
             conn, cols=_JOB_COLUMNS, where_sql=where_sql, params=list(params), sort=sort,
@@ -1234,14 +1255,14 @@ def _jobs_body(where_sql: str, params: tuple, sort: str, grouped: bool, page: in
         "total": total, "page": page, "page_size": page_size,
         "items": [{**dict(r), "url": _safe_http_url(r["url"]), "location": normalize_location(r["location"])}
                   for r in rows],
-    }).body
+    }).body, total
 
 
 _JOB_LOCKS = [threading.Lock() for _ in range(32)]
 
 
 @lru_cache(maxsize=128)
-def _cached_jobs(path: Path, generation: int, minute: int, query: tuple) -> bytes:
+def _cached_jobs(path: Path, generation: int, minute: int, query: tuple) -> tuple[bytes, int]:
     return _jobs_body(*query)
 
 
@@ -1289,7 +1310,10 @@ def api_jobs(
                 body = _cached_jobs(active_db_path(), generation, int(time.monotonic() // 60), query)
     if body is None:
         body = _jobs_body(*query)
-    return _index_response(request, Response(body, media_type="application/json"))
+    content, total = body
+    if page == 1 and q.strip() and not _is_bot_request(request):
+        analytics.buffer.search(q, loc, total == 0)
+    return _index_response(request, Response(content, media_type="application/json"))
 
 
 @app.patch("/api/jobs/{job_hash}/status")

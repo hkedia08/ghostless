@@ -1,5 +1,6 @@
 """Request trust boundaries shared by the guest and Workspace routes."""
 
+import asyncio
 import hashlib
 import ipaddress
 import os
@@ -11,9 +12,62 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request
+import httpx
+
+from . import scout_ai
+from .ghost_xray import ALLOWED_ATS_HOSTS, validate_ats_url
 
 script_nonce: ContextVar[str] = ContextVar("script_nonce", default="")
 STATIC_DIR = Path(__file__).with_name("ui") / "static"
+MAX_PROBE_BYTES = 512 * 1024
+
+
+def career_host(url: str) -> str:
+    """Only unambiguous DNS names on the standard HTTPS port are career destinations."""
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        if (parts.scheme != "https" or parts.netloc.lower() not in {host, host + ":443"}
+                or not re.fullmatch(r"(?:[a-zA-Z0-9][a-zA-Z0-9-]{0,62}\.)+[a-zA-Z]{2,63}", host)
+                or host.endswith(".localhost") or re.search(r"[\s\\\x00-\x1f\x7f]", url)):
+            return ""
+        return host
+    except ValueError:
+        return ""
+
+
+async def public_address(host: str) -> str:
+    pinned = await asyncio.to_thread(scout_ai.resolve_pinned, host, 443)
+    for _, sockaddr in pinned:
+        address = ipaddress.ip_address(sockaddr[0])
+        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+            address = address.ipv4_mapped
+        if not address.is_global or address.is_multicast:
+            raise ValueError("Non-public career destination")
+    return str(pinned[0][1][0])
+
+
+async def safe_pinned_request(url: str) -> bytes:
+    """Fetch only a constructed public ATS endpoint, never a submitted career page."""
+    host = career_host(validate_ats_url(url))
+    if host not in ALLOWED_ATS_HOSTS:
+        raise ValueError("Unsupported provider")
+    async with asyncio.timeout(4):
+        target = httpx.URL(url).copy_with(host=await public_address(host))
+        async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=4) as client:
+            async with client.stream("GET", target, headers={"Host": host, "Connection": "close",
+                                     "Accept-Encoding": "identity", "Accept": "application/json"},
+                                     extensions={"sni_hostname": host}) as response:
+                response.raise_for_status()
+                if (response.status_code != 200 or response.headers.get("content-encoding", "identity") != "identity"
+                        or int(response.headers.get("content-length", "0")) > MAX_PROBE_BYTES):
+                    raise ValueError("Incomplete or oversized board")
+                body = bytearray()
+                async for chunk in response.aiter_bytes(chunk_size=16384):
+                    if len(body) + len(chunk) > MAX_PROBE_BYTES:
+                        raise ValueError("Oversized board")
+                    body.extend(chunk)
+                return bytes(body)
 
 
 @lru_cache(maxsize=1)

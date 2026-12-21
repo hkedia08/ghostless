@@ -33,6 +33,7 @@ from jobos.saas.routes import RUNTIME  # noqa: E402
 from jobos.saas.storage import Database  # noqa: E402
 from jobos.server import app  # noqa: E402
 from oidc_test_provider import RunningProvider  # noqa: E402
+from storage_fixtures import empty_db as empty_db  # noqa: E402
 
 ORIGIN = "https://testserver"
 CLIENT_ID = "ghostless-test"
@@ -834,29 +835,6 @@ def test_expired_and_idle_sessions_are_rejected(server, provider):
 # ---------------------------------------------------------------- storage contract (SQLite always; Postgres opt-in)
 
 
-@pytest.fixture(params=["sqlite", "postgres"])
-def empty_db(request, tmp_path: Path, monkeypatch) -> Database:
-    """An empty account database per backend. Postgres runs only with SAAS_TEST_POSTGRES_URL."""
-    monkeypatch.delenv("BILLING_ENABLED", raising=False)
-    monkeypatch.delenv("EMAIL_PROVIDER", raising=False)
-    if request.param == "postgres":
-        url = os.environ.get("SAAS_TEST_POSTGRES_URL")
-        if not url:
-            pytest.skip("set SAAS_TEST_POSTGRES_URL to a disposable Postgres database to run this case")
-    else:
-        url = "sqlite:///" + str(tmp_path / "contract.db")
-    database = Database(url)
-    if database.postgres:
-        with database.tx() as tx:  # Disposable database only: start from an empty schema.
-            for table in ("public_daily_events", "discovered_boards", "email_alert_sent", "email_alerts", "alert_deliveries",
-                          "digest_deliveries", "billing_events", "subscriptions", "feedback", "action_counts", "activity_days", "tracked_roles", "inbox_items",
-                          "scout_seen", "scouts", "profiles", "login_states", "sessions", "accounts",
-                          "schema_migrations"):
-                tx.run(f"DROP TABLE IF EXISTS {table} CASCADE")
-    yield database
-    database.close()
-
-
 @pytest.fixture()
 def db(empty_db):
     empty_db.migrate()
@@ -872,7 +850,7 @@ def test_upgrade_real_v1_database_preserves_existing_preferences(empty_db, monke
         aid = data.sign_in(empty_db, "https://idp", "legacy")["account_id"]
         with empty_db.tx() as tx:
             tx.run("UPDATE profiles SET display_name = 'Legacy', inbox_enabled = 1 WHERE account_id = ?", (aid,))
-    assert empty_db.migrate() == empty_db.migrate() == 5
+    assert empty_db.migrate() == empty_db.migrate() == 6
     summary = data.account_summary(empty_db, aid)
     assert summary["profile"]["display_name"] == "Legacy" and summary["profile"]["inbox_enabled"]
     assert not summary["profile"]["email_alerts_enabled"] and summary["profile"]["notification_email"] == ""
@@ -882,7 +860,7 @@ def test_upgrade_real_v1_database_preserves_existing_preferences(empty_db, monke
 
 
 def test_storage_migrations_are_idempotent_and_scope_by_product(db):
-    assert db.migrate() == db.migrate() == 5
+    assert db.migrate() == db.migrate() == 6
     a = data.sign_in(db, "https://idp", "same-subject")
     b = data.sign_in(db, "https://other-idp", "same-subject")
     assert a["account_id"] != b["account_id"] and a["created"] and b["created"]
@@ -899,7 +877,7 @@ def test_storage_migrations_are_idempotent_and_scope_by_product(db):
         assert tx.one("SELECT COUNT(*) AS n FROM accounts")["n"] == 1
 
 
-def test_upgrade_real_v2_database_to_v5(empty_db, monkeypatch):
+def test_upgrade_real_v2_database_to_v6(empty_db, monkeypatch):
     from jobos.saas import storage
 
     with monkeypatch.context() as old:
@@ -908,7 +886,7 @@ def test_upgrade_real_v2_database_to_v5(empty_db, monkeypatch):
         aid = data.sign_in(empty_db, "https://idp", "existing")["account_id"]
         with empty_db.tx() as tx:
             tx.run("UPDATE profiles SET notification_email='customer@example.test', email_alerts_enabled=1")
-    assert empty_db.migrate() == empty_db.migrate() == 5
+    assert empty_db.migrate() == empty_db.migrate() == 6
     profile = data.account_summary(empty_db, aid)["profile"]
     assert profile["notification_email"] == "customer@example.test" and not profile["notification_email_verified_at"]
     with empty_db.read_tx() as tx:

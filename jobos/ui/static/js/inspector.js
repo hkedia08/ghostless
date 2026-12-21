@@ -1,5 +1,5 @@
 import { S, esc, pingEvent, safeUrl } from './core.js';
-import { atsLabel, freshnessBadge, hasAtsDate, isExampleJob, listingAge, locationLabel, monogram, salaryLabel } from './feeds-metrics.js';
+import { atsLabel, freshnessBadge, hasAtsDate, isExampleJob, listingAge, locationLabel, monogram, observationHistory, salaryLabel } from './feeds-metrics.js';
 import { getLocalStatus } from './storage.js';
 import { markJobStatus } from './job-actions.js';
 import { copyText, openJobDetail } from './drawers.js';
@@ -47,6 +47,7 @@ function showInspector(panel, job) {
           : `<button class="pill-btn" data-inspector-save aria-pressed="${saved}" title="Save on this browser">${saved ? 'Saved locally' : 'Save / Track'}</button>`}
         <button class="pill-btn" data-copy-receipt>Copy X-Ray Receipt</button>
       </div>
+      ${observationHistory(job)}
     </div>`;
   panel.querySelector('[data-copy-receipt]').addEventListener('click', () => copyReceipt(job));
   panel.querySelector('[data-inspector-save]')?.addEventListener('click', () =>

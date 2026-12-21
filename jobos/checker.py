@@ -8,7 +8,7 @@ import re
 import threading
 import time
 from collections import OrderedDict
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from functools import lru_cache
 from html import escape
@@ -19,7 +19,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
-from . import cards, saas, seo
+from . import analytics, cards, history, saas, seo
 from .db import utc_now
 from .ghost_xray import GHOST_AGE_THRESHOLD_DAYS, compute_ghost_xray, parse_iso_datetime, validate_ats_url
 from .http_policy import client_ip, require_origin
@@ -93,6 +93,27 @@ def parse_job_url(value: str, *, greenhouse_links=None) -> tuple[str, str, str]:
 
 
 @dataclass(frozen=True)
+class Observation:
+    first_seen_at: str
+    observed_days: int
+    lineage_first_seen_at: str | None
+    reappearance_count: int
+    lineage_repost_count: int
+    updated_at_changes: int
+    company_median_close_days: float | None
+    company_closed_90d_count: int | None
+
+    def summary(self) -> str:
+        text = f"First seen by Ghostless {self.observed_days}d ago"
+        relisted = self.reappearance_count + self.lineage_repost_count
+        if relisted:
+            text += f" · Relisted {relisted}×"
+        if self.company_median_close_days is not None:
+            text += f" · Company median time-to-close {self.company_median_close_days:g}d"
+        return text
+
+
+@dataclass(frozen=True)
 class Verdict:
     ats: str
     slug: str
@@ -106,6 +127,7 @@ class Verdict:
     tier: str
     verdict: str
     checked_at: str
+    history: Observation | None = None
 
 
 def _date(value) -> str:
@@ -168,6 +190,12 @@ _lock = threading.Lock()
 
 
 def lookup(ats: str, slug: str, job_id: str, request: Request, *, submitted: bool = False) -> Verdict:
+    job = _lookup_ats(ats, slug, job_id, request, submitted=submitted)
+    observation = history.lookup_job_history(job.ats, job.slug, job.job_id)
+    return replace(job, history=Observation(**observation)) if observation else job
+
+
+def _lookup_ats(ats: str, slug: str, job_id: str, request: Request, *, submitted: bool) -> Verdict:
     ip = client_ip(request)
     try:
         ats, slug, job_id = _identifier(ats, slug, job_id)
@@ -240,7 +268,11 @@ def check_url(request: Request, body: Submission):
     try:
         ats, slug, job_id = parse_job_url(body.url.strip())
     except ValueError as exc:
+        if not analytics.is_bot(request):
+            analytics.buffer.record("check_url", "unsupported")
         raise HTTPException(422, _INVALID) from exc
+    if not analytics.is_bot(request):
+        analytics.buffer.record("check_url", ats)
     result = lookup(ats, slug, job_id, request, submitted=True)
     saas.RUNTIME.record_event("url_checks")
     return asdict(result)
@@ -268,6 +300,7 @@ def landing(url: str | None = None):
         <form class="check-form" method="post"><div class="entry"><input type="url" required name="url" maxlength="2048"
         aria-label="Job URL" placeholder="https://boards.greenhouse.io/…"><button class="primary">Check real age</button></div>
         <div role="status">{tip}</div></form><p>{intro}</p><div class="cta">{buttons}</div>
+        {seo.company_request_form()}
         <p>{seo.DISCLAIMER}</p>"""
     return HTMLResponse(seo.public_page("/check", "Ghost-check any job URL", "Check public ATS posting dates and updates.", content))
 
@@ -312,10 +345,18 @@ def receipt(request: Request, ats: str, slug: str, job_id: str):
     ])
     # Reconstruct from the validated identity, never a user-supplied redirect or arbitrary ATS field.
     official = _LISTINGS[job.ats].format(slug=job.slug, job_id=job.job_id)
+    observed = ""
+    if job.history:
+        observed = f'<p class="history-note"><strong>{escape(job.history.summary())}</strong>'
+        if (job.days_open is not None and job.days_open <= 7 and job.history.lineage_repost_count
+                and job.history.observed_days > 30):
+            observed += (" The ATS date is recent, but a matching title and location previously left this feed. "
+                         "This may be a different opening.")
+        observed += " Disappearance from a feed does not confirm a hire.</p>"
     body = f"""<span class="badge">{seo.PLATFORMS[job.ats]}</span>
         <h2 class="badge signal fx-{'refreshed' if refreshed else job.tier.lower()}">{escape(job.verdict)}</h2>
         <dl class="stats receipt-stats">{stats}</dl>
-        {seo.receipt_timeline(job.published, job.updated)}
+        {observed}{seo.receipt_timeline(job.published, job.updated)}
         <p>ATS date signals, not proof of fake jobs. A refresh can be an edit.
         Confirm availability with the employer.</p>
         <div class="cta"><a class="action primary" href="{escape(official)}" target="_blank" rel="noopener noreferrer nofollow"

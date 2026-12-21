@@ -30,6 +30,13 @@ SNAPSHOT_COLUMNS = """
     j.fit_score, j.fit_label, j.apply_lane, j.status, j.is_new_this_run,
     j.age_days, j.days_open, j.date_known, j.repost_count, j.freshness_tier, j.ghost_reason,
     j.work_mode, j.fit_reasons, j.salary_text, j.department, j.description_snippet,
+    j.reappearance_count, j.lineage_repost_count, j.lineage_first_seen_at, j.updated_at_changes,
+    j.reappearance_count + j.lineage_repost_count AS relisted_count,
+    CASE WHEN j.external_job_id<>'' AND j.is_synthetic=0
+         AND julianday(COALESCE(j.lineage_first_seen_at,j.first_seen_at)) <= julianday('now')
+         THEN CAST(julianday('now')-julianday(COALESCE(j.lineage_first_seen_at,j.first_seen_at)) AS INTEGER)
+    END AS observed_days,
+    (SELECT median_time_to_close_days FROM company_history_cache WHERE company_slug=c.slug) AS company_median_close_days,
     c.domain, c.comp_band, c.conns, c.recs, c.tracker_status,
     c.health_ok AS source_health_ok, c.last_checked_at AS source_last_checked_at
 """

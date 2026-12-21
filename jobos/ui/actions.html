@@ -1,4 +1,17 @@
 <style>
+  .request-form { margin:16px 0; padding:16px; background:var(--surface); border:1px solid var(--hairline); border-radius:14px; font-size:14px }
+  #request-board { scroll-margin-top:112px }
+  .history-note { font-size:13px; margin:12px 0 }
+  .request-form .entry { margin-block:8px }
+  .request-form small, .history-note, .history-trend { color:var(--text-2); line-height:1.5 }
+  .history-trend { margin:16px 0; padding:14px; border:1px solid var(--hairline); border-radius:12px; font-size:14px }
+  .history-trend svg { color:var(--sky); display:block; margin-top:8px }
+  .request-form [role=status] a { display:block; color:var(--text); margin-top:6px; overflow-wrap:anywhere }
+  .request-form [role=status]:not(:empty) { margin-top:10px }
+  @media(max-width:480px) {
+    .request-form .entry { flex-wrap:wrap }
+    .request-form .entry input { flex-basis:100% }
+  }
   .alert-form, .check-form { min-width:0; font-size:14px; overflow-wrap:anywhere }
   .alert-form { background:var(--surface); border:1px solid var(--hairline-strong); padding:18px; border-radius:14px; margin:18px 0; display:grid; gap:6px; grid-template-columns:minmax(0,1fr) minmax(300px,42%); align-items:center }
   .alert-form small { font-size:12px; color:var(--text-2); grid-column:1 }
@@ -29,7 +42,48 @@
 </style>
 <script>
   document.addEventListener('DOMContentLoaded', () => {
-    document.querySelectorAll('.alert-form button').forEach(button => { button.disabled = false; });
+    document.querySelectorAll('.alert-form button, .request-form button').forEach(button => { button.disabled = false; });
+  });
+  document.addEventListener('submit', async event => {
+    const form = event.target;
+    if (!form.matches('.request-form')) return;
+    event.preventDefault();
+    const button = form.querySelector('button');
+    if (button.disabled) return;
+    const status = form.querySelector('[role=status]');
+    const query = form.elements.query.value.trim();
+    button.disabled = true;
+    status.textContent = 'Checking public job boards…';
+    try {
+      const response = await fetch('/api/company-requests', {
+        method:'POST', credentials:'omit', headers:{'Content-Type':'application/json'}, body:JSON.stringify({query})
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        status.textContent = typeof data.detail === 'string' ? data.detail : 'Check the company name or careers link.';
+        return;
+      }
+      function link(path, label) {
+        if (!/^\/(?:companies|check)\/[\w./-]+$/.test(path)) return;
+        const a = document.createElement('a');
+        a.href = path;
+        a.textContent = label;
+        status.append(a);
+      }
+      status.replaceChildren();
+      if (data.status === 'already_indexed') link(data.company_url, `${data.company_name} is indexed · ${data.open_roles} roles →`);
+      else if (data.status === 'check_directly') link(data.check_path, 'Check this listing →');
+      else {
+        status.textContent = data.message || (data.status === 'found'
+          ? `Vote recorded. Found ${data.detected_job_count} listings on a candidate board. Check the employer before applying.`
+          : 'Vote recorded. No supported listings found yet.');
+        for (const job of data.live_preview || []) link(job.check_path, `${job.title} · ${job.location || 'Location not listed'} →`);
+      }
+    } catch {
+      status.textContent = 'Could not check this company. Try again later.';
+    } finally {
+      button.disabled = false;
+    }
   });
   document.addEventListener('submit', async event => {
     const form = event.target;
@@ -48,6 +102,14 @@
       status.innerHTML = `<span class="check-guide"><strong>Find the official job link</strong>
         <span>1. Click Apply / View job on the listing.</span>
         <span>2. If it opens Greenhouse, Lever, Ashby, or SmartRecruiters, paste that URL here.</span> <a href="/companies">Browse the company directory ↗</a></span>`;
+      const company = document.getElementById('companyQuery');
+      if (company) {
+        const request = document.createElement('button');
+        request.type = 'button';
+        request.textContent = 'Request a missing company';
+        request.addEventListener('click', () => company.focus());
+        status.querySelector('.check-guide').append(request);
+      }
     }
     if (check) {
       let url;

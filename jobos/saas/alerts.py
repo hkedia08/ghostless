@@ -144,6 +144,8 @@ def _send_confirmation(db: Database, alert_id: str, address: str, kind: str, val
     with db.tx() as tx:
         tx.run("UPDATE alert_deliveries SET kind='verify' WHERE token_hash=?", (token_hash(verify),))
     RUNTIME.record_event("alert_subscribes")
+    from .. import analytics
+    analytics.buffer.record("alert_requested", kind)
 
 
 def _fresh_jobs() -> list[dict]:
@@ -303,9 +305,11 @@ def confirm(token: str, request: Request):
             return _page("Alert limit reached", _CAP, 409)
         row = tx.one("UPDATE email_alerts SET verified_at=?,verify_token_hash=NULL"
                      " WHERE verify_token_hash=? AND verified_at IS NULL AND created_at>?"
-                     " RETURNING id,email_hash", (iso_now(), token_hash(token), iso_now(-_TTL)))
+                     " RETURNING id,email_hash,scope_type", (iso_now(), token_hash(token), iso_now(-_TTL)))
     if not row:
         return _page("Link unavailable", "This confirmation link has expired or was already used.", 410)
+    from .. import analytics
+    analytics.buffer.record("alert_confirmed", row["scope_type"])
     sent = _deliver(db, row["email_hash"], _fresh_jobs(), initial=row["id"])
     return _page("Alert confirmed", "Your first matches are on their way." if sent else
                  "We’ll check for fresh matches in the background. Unsubscribe from any alert email.")

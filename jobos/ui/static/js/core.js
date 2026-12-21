@@ -89,7 +89,7 @@ export function pingEvent(eventName) {
     credentials: 'omit',
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ event: eventName }),
+    body: JSON.stringify({ event: eventName, surface: eventName === 'apply' ? 'openings' : undefined }),
     keepalive: true,
   }).catch(() => {});
 }

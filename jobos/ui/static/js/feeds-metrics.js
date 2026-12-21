@@ -106,6 +106,22 @@ function freshnessPercent(tier, days) {
   return 45 - Math.max(0, days - 22) * 20 / 23;
 }
 
+export function observationHistory(job, compact = false) {
+  if (isExampleJob(job) || !Number.isInteger(job.observed_days) || job.observed_days < 0) return '';
+  const notes = [];
+  if (!compact || job.observed_days > 45 || (job.days_open != null && job.observed_days > job.days_open + 14)) {
+    notes.push(`First seen by Ghostless ${job.observed_days}d ago`);
+  }
+  if (job.relisted_count > 0) notes.push(`Relisted ${Number(job.relisted_count)}×`);
+  if (!compact && Number.isFinite(job.company_median_close_days)) {
+    notes.push(`Company median time-to-close ${job.company_median_close_days}d`);
+  }
+  if (!notes.length) return '';
+  const caveat = 'Title and location matches may be separate roles. Time-to-close measures disappearance from a feed, not a hire.';
+  if (compact) return `<span class="badge fx-refreshed" title="${caveat}">${notes.join(' · ')}</span>`;
+  return `<p class="history-note"><strong>${notes.join(' · ')}</strong><br>${caveat}</p>`;
+}
+
 export function freshnessBadge(job, meter = false) {
   if (isExampleJob(job)) return '<span class="tag t-neutral">EXAMPLE · Not a confirmed opening</span>';
   const days = listingAge(job);

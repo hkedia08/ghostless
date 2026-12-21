@@ -3,7 +3,7 @@ import { getLocalStatus, searchFilters } from './storage.js';
 import { companyPath, freshRolesButton, medianLabel, spotlightStrip, statusVersion } from './job-actions.js';
 import {
   atsLabel, freshnessBadge, gradeClass, hasAtsDate, isExampleJob, locationLabel, monogram,
-  referrerUrl, salaryLabel
+  observationHistory, referrerUrl, salaryLabel
 } from './feeds-metrics.js';
 import { W, renderWorkspace } from './workspace.js';
 import { renderScoutResults } from './career-scout.js';
@@ -55,6 +55,7 @@ export function renderJobCard(j, matchInfo, proof = '') {
           <div class="comp-row">${locationLabel(j)}</div>
           <div class="job-signals">
             ${freshnessBadge(j, true)}
+            ${observationHistory(j, true)}
             ${salaryLabel(j)}
           </div>
           ${skillsHtml}
@@ -180,6 +181,7 @@ export async function renderMain(preferredHash) {
           ${S.company || S.loc || S.freshness || S.one_per_company ? '<button class="pill-btn" data-command="broaden">Keep query, clear filters</button>' : ''}
           ${S.q ? '<button class="pill-btn" data-command="clear-query">Clear query, keep filters</button>' : ''}
           ${S.q || S.company || S.loc ? '<button class="pill-btn" data-search-alert>Email me new ≤72h matches</button>' : ''}
+          ${S.mode === 'live_index' ? '<a class="pill-btn" href="/companies#request-board">Request a missing company</a>' : ''}
           <button class="pill-btn" data-command="reset">Reset Filters</button>${presets}
         </div></div>`;
       return;

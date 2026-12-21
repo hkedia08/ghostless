@@ -18,7 +18,8 @@ from .routes import NO_STORE, RUNTIME, router
 
 logger = logging.getLogger(__name__)
 
-_PRIVATE_PREFIXES = ("/auth/", "/api/account", "/api/me/", "/api/billing/", "/api/alerts/", "/alerts/", "/api/check-url")
+_PRIVATE_PREFIXES = ("/auth/", "/api/account", "/api/me/", "/api/billing/", "/api/alerts/", "/alerts/", "/api/check-url",
+                     "/api/admin/", "/api/company-requests")
 
 
 def init_runtime() -> None:
@@ -67,7 +68,8 @@ class _AccountBodyLimit:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if (scope["type"] != "http" or not scope["path"].startswith(("/api/me/", "/api/alerts/", "/api/check-url", "/api/events"))
+        if (scope["type"] != "http" or not scope["path"].startswith(
+                ("/api/me/", "/api/alerts/", "/api/check-url", "/api/events", "/api/company-requests"))
                 or scope["method"] in ("GET", "HEAD")):
             await self.app(scope, receive, send)
             return

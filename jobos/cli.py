@@ -96,8 +96,34 @@ def main():
     )
     p_acct.add_argument("--days", type=int, default=28, help="Metrics window in days (1-365)")
     p_acct.add_argument("--feedback", type=int, default=20, help="Number of recent feedback messages to show")
+    metrics = sub.add_parser("metrics-report", help="Read aggregate product metrics from local or configured storage")
+    metrics.add_argument("--days", type=int, default=14)
+    metrics.add_argument("--json", action="store_true")
+    requests = sub.add_parser("requests-report", help="Review candidate boards without promoting them")
+    requests.add_argument("--top", type=int, default=25)
+    requests.add_argument("--export-catalog-json", action="store_true")
 
     args = parser.parse_args()
+
+    if args.cmd in {"metrics-report", "requests-report"}:
+        from . import analytics, company_requests, history
+        from .saas.storage import Database
+
+        try:
+            with closing(Database(history.history_url(cli=True), history_only=True)) as db:
+                if args.cmd == "metrics-report":
+                    report = analytics.query_admin_metrics(db, args.days)
+                    if not args.json:
+                        for key, value in report["summary"].items():
+                            print(f"{key}: {value}")
+                        return
+                else:
+                    report = company_requests.ranked_requests(db, args.top, export=args.export_catalog_json)
+                print(json.dumps(report, indent=2, default=str))
+        except (*history.database_errors(), ImportError, ValueError) as exc:
+            print("ERROR: cannot read history storage. Check the configured URL, driver and server migrations.", file=sys.stderr)
+            raise SystemExit(1) from exc
+        return
 
     if args.cmd == "init":
         try:

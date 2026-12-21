@@ -33,7 +33,7 @@ from .scanner import (
 )
 
 router = APIRouter()
-SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
+SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
 GRAD_ROLE = re.compile(r"\b(new[ -]grad|university[ -]grad)\b", re.I)
 REGIONS = {"india": "India", "us": "US", "europe": "Europe", "remote": "Remote"}
 _RULES = {"india": INDIA_LOC_RE, "us": US_ONLY_RE, "europe": EUROPE_LOC_RE, "remote": REMOTE_LOC_RE}
@@ -163,6 +163,14 @@ class CompanySeoRecord:
     refreshed_under45_count: int
     refreshed_under45_pct: float
     truncated: bool = False
+    median_time_to_close_days: float | None = None
+    closed_90d_count: int = 0
+    ghost_rate_30d_delta: float | None = None
+    new_7d_count: int | None = None
+    closed_7d_count: int | None = None
+    weekly_velocity_net: int | None = None
+    silent_repost_count: int | None = None
+    sparkline_30d: tuple = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,6 +197,7 @@ class PlatformStats:
     fresh_pct: float
     stale_over45_pct: float
     median_days_open: float | None
+    median_time_to_close_days: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,6 +217,11 @@ class Report:
     refreshed_under45_count: int
     refreshed_under45_pct: float
     platforms: tuple[PlatformStats, ...]
+    median_time_to_close_days: float | None = None
+    total_silent_reposts: int | None = None
+    fastest_closing: tuple = ()
+    highest_repost_churn: tuple = ()
+    trend_30d: tuple = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -277,7 +291,7 @@ def get_seo_snapshot() -> SeoSnapshot | None:
     return snap if snap and snap.database == active_db_path() else None
 
 
-def _report(companies: list[CompanySeoRecord], ages: dict[str, list[int]]) -> Report:
+def _report(companies: list[CompanySeoRecord], ages: dict[str, list[int]], close_stats: dict) -> Report:
     platforms = []
     for ats in PLATFORMS:
         group = [c for c in companies if c.ats_type == ats and c.health_ok and not c.truncated]
@@ -288,6 +302,7 @@ def _report(companies: list[CompanySeoRecord], ages: dict[str, list[int]]) -> Re
             round(100 * sum(c.fresh_count for c in group) / total, 1) if total else 0.0,
             round(100 * sum(c.stale_over45_count for c in group) / total, 1) if total else 0.0,
             statistics.median(dated) if dated else None,
+            close_stats.get(ats),
         ))
     total = sum(c.total_open for c in companies)
     fresh_3 = sum(c.fresh_72h_count for c in companies)
@@ -296,6 +311,19 @@ def _report(companies: list[CompanySeoRecord], ages: dict[str, list[int]]) -> Re
     active = sum(c.active_count + c.fresh_tier_count for c in companies) - fresh_3
     aging = sum(c.aging_count for c in companies)
     flagged = sum(c.ghost_count for c in companies)
+    observed = [c for c in companies if c.health_ok and not c.truncated and c.silent_repost_count is not None]
+    fastest = sorted((c for c in observed if c.closed_90d_count >= 10 and c.median_time_to_close_days is not None),
+                     key=lambda c: (c.median_time_to_close_days, c.name))
+    relisted = sorted((c for c in observed if c.silent_repost_count), key=lambda c: (-c.silent_repost_count, c.name))
+    daily = defaultdict(list)
+    for c in observed:
+        for day, pct, num in c.sparkline_30d:
+            daily[day].append((pct, num))
+    trend = []
+    for day, values in sorted(daily.items())[-30:]:
+        n = sum(num for _, num in values)
+        if n:
+            trend.append((day, round(sum(p * num for p, num in values) / n, 1), n))
     return Report(
         total_roles=total, active_companies=len(companies),
         fresh_72h_count=fresh_3, fresh_72h_pct=round(100 * fresh_3 / total, 1) if total else 0.0,
@@ -303,6 +331,11 @@ def _report(companies: list[CompanySeoRecord], ages: dict[str, list[int]]) -> Re
         active_count=active, aging_count=aging, unknown_count=total - fresh_3 - active - aging - flagged,
         ghost_count=flagged, **flagged_split(total, flagged, sum(c.stale_over45_count for c in companies)),
         platforms=tuple(platforms),
+        median_time_to_close_days=close_stats.get("all"),
+        total_silent_reposts=sum(c.silent_repost_count for c in observed) if observed else None,
+        fastest_closing=tuple((c.slug, c.name, c.median_time_to_close_days, c.closed_90d_count) for c in fastest[:10]),
+        highest_repost_churn=tuple((c.slug, c.name, c.silent_repost_count, c.total_open) for c in relisted[:10]),
+        trend_30d=tuple(trend),
     )
 
 
@@ -334,6 +367,8 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
         platforms = {r["name"]: (r["ats_type"] or "").lower() for r in rows}
         greenhouse = {r["name"]: r["ats_slug"] for r in rows if r["ats_type"] == "greenhouse" and r["ats_slug"]}
         healthy = {r["name"] for r in rows if r["health_ok"] == 1 and not r["truncated"]}
+        history = {r["company_slug"]: dict(r) for r in conn.execute("SELECT * FROM company_history_cache")}
+        close_stats = dict(conn.execute("SELECT ats_type,median_days FROM history_close_stats"))
         summaries = {r["company_name"]: r for r in company_summaries(conn, public=True)}
         for job in conn.execute("""
             SELECT company_name, title, location, region, work_mode, salary_text, ats_type, url, freshness_tier, days_open, date_known,
@@ -406,6 +441,7 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
         if not SLUG.fullmatch(slug):
             continue
         stats = summaries.get(name, {})
+        metrics = history.get(slug, {}) if name in healthy else {}
         companies[slug] = CompanySeoRecord(
             name, slug, row["tier"], row["domain"] or "", platforms[name], _safe_http_url(row["career_url"]),
             row["health_ok"] == 1, row["last_checked_at"] or "", stats.get("total_open", 0),
@@ -416,6 +452,10 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
             stats.get("stale_over45_count", 0), stats.get("stale_over45_pct", 0.0),
             stats.get("refreshed_under45_count", 0), stats.get("refreshed_under45_pct", 0.0),
             bool(row["truncated"]),
+            metrics.get("median_time_to_close_days"), metrics.get("closed_90d_count", 0),
+            metrics.get("ghost_rate_30d_delta"), metrics.get("new_7d_count"), metrics.get("closed_7d_count"),
+            metrics.get("weekly_velocity_net"), metrics.get("silent_repost_count"),
+            tuple(tuple(point) for point in json.loads(metrics.get("sparkline_json", "[]"))),
         )
     regions = {}
     for region, label in REGIONS.items():
@@ -432,7 +472,7 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
             bucket["ACTIVE"], bucket["AGING"], bucket["GHOST"], median, grade,
         )
     populated = [c for c in companies.values() if c.total_open]
-    report = _report(populated, platform_ages)
+    report = _report(populated, platform_ages, close_stats)
     eligible = [c for c in populated if c.name in healthy and c.total_open >= 10 and c.median_days_open is not None]
     freshest = sorted(eligible, key=lambda c: (-c.fresh_pct, -c.fresh_72h_count / c.total_open, -c.total_open, c.name))
     longest = sorted(eligible, key=lambda c: (-c.median_days_open, -c.stale_over45_pct, c.name))
@@ -623,6 +663,16 @@ def share_x(path: str, summary: str) -> str:
             'target="_blank" rel="noopener noreferrer">Share on X</a>')
 
 
+def company_request_form() -> str:
+    return """<form id="request-board" class="request-form" method="post" action="/api/company-requests">
+        <label for="companyQuery">Missing a company? Request a board</label>
+        <span class="entry"><input id="companyQuery" required minlength="2" maxlength="300" name="query"
+          placeholder="Company name or HTTPS careers link" autocomplete="off" aria-label="Company to request">
+          <button type="submit" disabled>Request board</button></span>
+        <small>Company requests are stored for review. Don’t include personal details.</small>
+        <div role="status"></div></form>"""
+
+
 def alert_form(kind: str, value: str, prompt: str) -> str:
     return f"""<form method="post" class="alert-form" data-scope="{escape(kind)}" data-value="{escape(value)}">
         <strong>{escape(prompt)}</strong>
@@ -738,11 +788,36 @@ def _platform_table(report: Report) -> str:
         old = f"{p.stale_over45_pct:.1f}%" if p.total_roles else "—"
         rows.append(f'<tr><th scope="row">{_source(p.ats_type)}</th><td>{p.board_count:,}</td>'
                     f'<td>{p.total_roles:,}</td><td class="stat-fresh">{fresh}</td><td class="stat-bad">{old}</td>'
-                    f'<td>{_days(p.median_days_open)}</td></tr>')
+                    f'<td>{_days(p.median_days_open)}</td><td>{_days(p.median_time_to_close_days)}</td></tr>')
     return ('<h2>ATS platform comparison</h2><table class="platforms"><caption>Complete, successful feeds only. '
             'Medians use individual dated roles, not company averages.</caption><thead><tr>'
             '<th>Platform</th><th>Boards</th><th>Roles</th><th>Fresh ≤7d</th><th>Open &gt;45d</th>'
-            '<th>Median age</th></tr></thead><tbody>' + "".join(rows) + "</tbody></table>")
+            '<th>Median age</th><th>Median close</th></tr></thead><tbody>' + "".join(rows) + "</tbody></table>")
+
+
+def _trend(points: tuple) -> str:
+    if len(points) < 7:
+        return ""
+    coords = " ".join(f"{2 + 276*i/(len(points)-1):.1f},{54 - pct*.52:.1f}"
+                      for i, (_, pct, _) in enumerate(points))
+    return (f'<figure class="history-trend"><figcaption>Flagged share · {escape(points[0][0])} to {escape(points[-1][0])}'
+            f' · {points[-1][1]:.1f}% of {points[-1][2]:,} roles at last observation</figcaption>'
+            '<svg width="280" height="56" viewBox="0 0 280 56" aria-hidden="true" style="max-width:100%">'
+            f'<polyline points="{coords}" fill="none" stroke="currentColor" stroke-width="2"/></svg></figure>')
+
+
+def _history_report(r: Report) -> str:
+    content = _trend(r.trend_30d)
+    if r.median_time_to_close_days is not None:
+        content += f"<p>Median time-to-close: {_days(r.median_time_to_close_days)} over the last 90 days.</p>"
+    for label, ranking, unit in (("Fastest-closing feeds · 90 days", r.fastest_closing, "d"),
+                                 ("Frequently relisted roles", r.highest_repost_churn, " relisted")):
+        if ranking:
+            content += f"<h2>{label}</h2><ol>"
+            for slug, name, value, count in ranking:
+                content += f'<li><a href="/companies/{slug}">{escape(name)}</a> · {value:g}{unit} (n={count})</li>'
+            content += "</ol>"
+    return content + "<p>Closure means a listing left a complete feed, not a confirmed hire.</p>" if content else ""
 
 
 def _study(snap: SeoSnapshot) -> str:
@@ -778,6 +853,7 @@ def _study(snap: SeoSnapshot) -> str:
         {_embed("/report", "Tech")}
         <div class="rankings">{_ranking(snap.freshest, fresh=True)}{_ranking(snap.longest_sitting, fresh=False)}</div>
         {_platform_table(r)}
+        {_history_report(r)}
         <section id="methodology"><h2>How we count</h2>
           <p>These automated ATS timestamp heuristics describe listing age, not hiring intent. An older
           listing can be an evergreen pipeline. Edits and HRIS syncs can change timestamps. Neither
@@ -938,6 +1014,7 @@ def companies(request: Request):
         if c.total_open:
             groups[c.tier].append(c)
     body = '<p>Browse employer feeds by category, or compare dates in the <a href="/ghost-index">Ghost Index</a>.</p>'
+    body += company_request_form()
     for tier, group in groups.items():
         body += f'<h2>{escape(tier)}</h2><div class="directory">'
         for c in sorted(group, key=lambda c: (-c.fresh_72h_count, c.name)):
@@ -1053,6 +1130,18 @@ def listing_page(request: Request, slug: str):
             org["sameAs"] = record.career_url
         extra = jsonld(org)
         stats = _stats(record, _source(record.ats_type), record.last_checked_at)
+        if record.median_time_to_close_days is not None or len(record.sparkline_30d) >= 7:
+            stats += '<dl class="stats study-kpis">'
+            if record.median_time_to_close_days is not None:
+                stats += stat("Median time-to-close", _days(record.median_time_to_close_days),
+                              note=f"{record.closed_90d_count} disappeared in 90 days, not confirmed hires")
+            if len(record.sparkline_30d) >= 7:
+                delta = record.ghost_rate_30d_delta
+                note = f"Net {record.weekly_velocity_net:+d}"
+                if delta is not None:
+                    note += f" · Flagged share {delta:+.1f} pp in 30d"
+                stats += stat("Newly seen / disappeared · 7d", f"+{record.new_7d_count} / -{record.closed_7d_count}", note=note)
+            stats += "</dl>" + _trend(record.sparkline_30d)
         summary = (f"{record.name} · {record.total_open:,} indexed roles. {record.fresh_pct:.1f}% fresh within 7 days. "
                    f"{_split_text(record)} ATS date signals, not hiring verdicts.")
         share = _share_links(path, "Share Card (PNG)", summary, "Copy summary")

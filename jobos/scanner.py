@@ -49,7 +49,7 @@ STRONG_SKILL_RE = re.compile(
 
 INDIA_LOC_RE = re.compile(
     r"\b(india|bengaluru|bangalore|hyderabad|pune|gurugram|gurgaon|noida|mumbai|chennai|delhi|kolkata|ahmedabad|karnataka|telangana|maharashtra)\b"
-    r"|(?:^|[,(/| -])(?-i:IN)(?=$|[,)/| -])",
+    r"|^\s*(?-i:IN)\s*$",
     re.I,
 )
 
@@ -133,7 +133,7 @@ EUROPE_LOC_RE = re.compile(
 )
 
 US_ONLY_RE = re.compile(
-    r"\b(united states|usa|u\.s\.|us only|san francisco|new york|nyc|seattle|austin|boston|"
+    r"\b(united states|usa|u\.s\.|us only|indiana|indianapolis|san francisco|new york|nyc|seattle|austin|boston|"
     r"mountain view|palo alto|menlo park|los angeles|chicago|denver|atlanta|miami|washington|"
     r"california|texas|massachusetts|illinois|colorado|virginia|bay area|silicon valley|sunnyvale|cupertino|redmond|bellevue)\b",
     re.I,
@@ -460,6 +460,7 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str | dict, status_
                         "title": j.get("title", ""),
                         "location": loc,
                         "url": j.get("absolute_url", ""),
+                        "external_job_id": str(j.get("id") or "").strip(),
                         "posted_at": posted,
                         "first_published_at": first_pub,
                         "updated_at": upd_at or first_pub,
@@ -488,6 +489,7 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str | dict, status_
                         "title": j.get("title", ""),
                         "location": str(loc),
                         "url": j.get("jobUrl") or j.get("applyUrl") or "",
+                        "external_job_id": str(j.get("id") or "").strip().lower(),
                         "posted_at": first_pub[:10],
                         "first_published_at": first_pub,
                         "updated_at": upd_at,
@@ -527,6 +529,7 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str | dict, status_
                             "title": j.get("text", ""),
                             "location": loc,
                             "url": j.get("hostedUrl") or j.get("applyUrl") or "",
+                            "external_job_id": str(j.get("id") or "").strip().lower(),
                             "posted_at": first_pub[:10],
                             "first_published_at": first_pub,
                             "updated_at": upd_at,
@@ -537,7 +540,8 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str | dict, status_
         elif ats_type == "smartrecruiters":
             for j in data.get("content", []):
                 loc_d = j.get("location") or {}
-                loc = ", ".join(filter(None, [loc_d.get("city"), loc_d.get("country")]))
+                country = loc_d.get("country") or ""
+                loc = ", ".join(filter(None, [loc_d.get("city"), "India" if country.lower() == "in" else country]))
                 if loc_d.get("remote"):
                     loc = normalize_location(loc, "Remote")
                 ref_id = j.get("id", "")
@@ -550,6 +554,7 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str | dict, status_
                         "title": j.get("name", ""),
                         "location": loc,
                         "url": f"https://jobs.smartrecruiters.com/{comp_id}/{ref_id}" if ref_id else "",
+                        "external_job_id": str(ref_id).strip(),
                         "posted_at": first_pub[:10],
                         "first_published_at": first_pub,
                         "updated_at": upd_at,
@@ -587,6 +592,7 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str | dict, status_
                         "title": j.get("title", ""),
                         "location": j.get("locationsText", ""),
                         "url": full_url,
+                        "external_job_id": ext_path.rstrip("/").split("/")[-1],
                         "posted_at": str(j.get("postedOn") or ""),
                     }
                 )
@@ -671,10 +677,12 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str | dict, status_
             if (not isinstance(rows, list) or len(rows) != len(jobs)
                     or any(not isinstance(j["title"], str) or not j["title"].strip() or not _safe_http_url(j["url"]) for j in jobs)):
                 raise ValueError("Incomplete ATS listing collection")
-            # JSON may contain unpaired surrogates that would abort a whole SQLite batch.
+            # Reject text that would abort a whole SQLite or PostgreSQL batch.
             for job in jobs:
                 for value in job.values():
                     if isinstance(value, str):
+                        if "\x00" in value:
+                            raise ValueError("Invalid ATS text")
                         value.encode("utf-8")
     except (ValueError, KeyError, AttributeError, TypeError, OverflowError, OSError, ET.ParseError) as exc:
         if strict:
@@ -682,6 +690,12 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str | dict, status_
         return []
     for job in jobs:
         job["location"] = normalize_location(job.get("location"))
+        if ats_type == "greenhouse" and not job.get("external_job_id"):
+            match = re.search(r"(?:/jobs/|[?&]gh_jid=)(\d+)(?:[/?&#]|$)", str(job.get("url")))
+            if match:
+                job["external_job_id"] = match[1]
+        if not job.get("external_job_id") and _safe_http_url(job.get("url")):
+            job["external_job_id"] = make_job_hash(cfg.get("slug") or ats_type, str(job["title"]), job["url"])
     return [job for job in jobs if _safe_http_url(job.get("url"))]
 
 

@@ -23,6 +23,7 @@ from .ghost_xray import (
     _safe_http_url,
     compute_company_grade,
     compute_ghost_xray,
+    parse_iso_datetime,
     validate_ats_url,
 )
 from .scanner import (
@@ -190,6 +191,9 @@ def _persist_batch_results(
     batch_results: list[tuple[dict[str, Any], list[dict[str, Any]], bool]],
 ) -> tuple[int, int, int, int]:
     """Write a batch of crawled ATS boards to SQLite with Ghost X-Ray tracking."""
+    from .history import make_title_location_hash
+    from .seo import canonical_slug
+
     now = utc_now()
     ref_now = datetime.now(UTC)
     conn = get_conn()
@@ -213,8 +217,9 @@ def _persist_batch_results(
             ok_boards += 1
             comp_matched = 0
             previous = {r["job_hash"]: r for r in cur.execute(
-                "SELECT job_hash, status, first_seen_at, first_published_at, updated_at, repost_count"
+                "SELECT job_hash, status, external_job_id, first_seen_at, first_published_at, updated_at, repost_count"
                 " FROM jobs WHERE company_name = ?", (cname,))}
+            by_external = {r["external_job_id"]: r["job_hash"] for r in previous.values() if r["external_job_id"]}
             unseen = {key for key, row in previous.items() if row["status"] == "NEW"}
             processed = set()
             cur.execute("UPDATE jobs SET is_new_this_run=0 WHERE company_name=? AND is_new_this_run=1", (cname,))
@@ -233,6 +238,12 @@ def _persist_batch_results(
 
                 age_fallback = parse_age_days(posted)
                 jhash = make_job_hash(cname, title, url)
+                external_id = str(j.get("external_job_id") or "").strip() or jhash
+                if external_id in by_external:
+                    jhash = by_external[external_id]
+                elif (jhash in previous and previous[jhash]["external_job_id"]) or jhash in processed:
+                    jhash = make_job_hash(cname, external_id, url)
+                by_external[external_id] = jhash
                 if jhash in processed:
                     continue
                 processed.add(jhash)
@@ -242,6 +253,9 @@ def _persist_batch_results(
                     xray = compute_ghost_xray(first_pub, upd_at, now, age_days_fallback=age_fallback, now=ref_now)
                 else:
                     orig_pub = existing["first_published_at"] or first_pub
+                    observed_pub = parse_iso_datetime(first_pub)
+                    if observed_pub and observed_pub < (parse_iso_datetime(orig_pub) or ref_now):
+                        orig_pub = first_pub
                     xray = compute_ghost_xray(
                         orig_pub,
                         upd_at,
@@ -268,6 +282,7 @@ def _persist_batch_results(
                 region = classify_region(loc)
                 comp_matched += 1
                 jobs_upserted += 1
+                identity = make_title_location_hash(canonical_slug(cname), title, loc)
 
                 if existing is None:
                     new_jobs += 1
@@ -278,8 +293,8 @@ def _persist_batch_results(
                             posted_at, first_published_at, updated_at, first_seen_at, last_seen_at,
                             fit_score, fit_label, apply_lane, status, is_new_this_run,
                             age_days, days_open, date_known, repost_count, freshness_tier, ghost_reason,
-                            work_mode, fit_reasons, salary_text, department, description_snippet
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            work_mode, fit_reasons, salary_text, department, description_snippet, external_job_id, title_location_hash
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             jhash,
@@ -309,6 +324,8 @@ def _persist_batch_results(
                             sal,
                             dept,
                             snippet,
+                            external_id,
+                            identity,
                         ),
                     )
                 else:
@@ -320,7 +337,7 @@ def _persist_batch_results(
                             repost_count=?, freshness_tier=?, ghost_reason=?,
                             fit_score=?, fit_label=?, apply_lane=?, work_mode=?,
                             fit_reasons=?, salary_text=?, department=?, description_snippet=?,
-                            status='NEW', is_new_this_run=0
+                            status='NEW', is_new_this_run=0, title=?, url=?, external_job_id=?, title_location_hash=?
                         WHERE job_hash=?
                         """,
                         (
@@ -344,6 +361,10 @@ def _persist_batch_results(
                             sal,
                             dept,
                             snippet,
+                            title,
+                            url,
+                            external_id,
+                            identity,
                             jhash,
                         ),
                     )
@@ -379,6 +400,9 @@ async def refresh_live_index(
     policy: CrawlPolicy | None = None,
 ) -> dict[str, Any]:
     """Crawl curated public ATS boards with bounded concurrency and SSRF allowlisting."""
+    from . import history
+
+    durable = history.get_history_db()
     boards = load_public_catalog(catalog_path)
     if max_boards is not None:
         boards = boards[: max(0, max_boards)]
@@ -455,6 +479,12 @@ async def refresh_live_index(
                         state.last_good_at = LIVE_INDEX_STATE["by_ats"].get(provider, {}).get("last_good_at")
                 LIVE_INDEX_STATE.update(boards_err=total_err + len(batch), boards_done=idx + len(batch))
                 raise
+            if durable:
+                try:
+                    await asyncio.to_thread(history.sync_board_batch_to_history, durable, batch_res)
+                except history.database_errors() as exc:
+                    logger.warning("History sync unavailable; serving local observations (%s)", type(exc).__name__)
+                    durable = None
             LIVE_INDEX_STATE["by_ats"] = policy.metrics()
             total_ok += ok_b
             total_err += err_b
@@ -467,6 +497,11 @@ async def refresh_live_index(
         from .seo import rebuild_seo_snapshot
 
         await asyncio.to_thread(_finish_crawl, started, t0, len(boards), total_ok, total_err, total_new)
+        if durable:
+            try:
+                await asyncio.to_thread(history.compute_and_store_daily_metrics, durable)
+            except history.database_errors() as exc:
+                logger.warning("Daily observation rollup unavailable (%s)", type(exc).__name__)
         await asyncio.to_thread(rebuild_seo_snapshot)
     except Exception as exc:
         LIVE_INDEX_STATE["last_error"] = "refresh_failed"
@@ -522,22 +557,30 @@ def _finish_crawl(started, t0, count, total_ok, total_err, total_new):
     finally:
         conn.close()
 
-async def live_index_background_loop(interval_hours: float = DEFAULT_REFRESH_INTERVAL_HOURS) -> None:
+def initial_crawl_delay(interval_hours: float, snapshot_age: float | None) -> float:
+    if snapshot_age is not None and 0 <= snapshot_age < 4 * 3600:
+        return max(60.0, interval_hours * 3600 - snapshot_age)
+    return 5.0
+
+
+async def live_index_background_loop(interval_hours: float = DEFAULT_REFRESH_INTERVAL_HOURS, *, snapshot_age=None) -> None:
     """Non-blocking background ATS refresh loop (starts on boot, refreshes every 6h)."""
     sleep_sec = max(300.0, float(interval_hours) * 3600.0)
     try:
-        await asyncio.sleep(1.0)
+        await asyncio.sleep(initial_crawl_delay(interval_hours, snapshot_age))
         while True:
             try:
                 await refresh_live_index(concurrency=DEFAULT_CONCURRENCY)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                LIVE_INDEX_STATE["last_error"] = "refresh_failed"
+                LIVE_INDEX_STATE.update(running=False, last_error="refresh_failed")
                 logger.warning("Background index refresh failed (%s); retrying next cycle", type(exc).__name__)
             await asyncio.sleep(sleep_sec)
     except asyncio.CancelledError:
         return
+    finally:
+        LIVE_INDEX_STATE["running"] = False
 
 
 def flagged_split(total: int, ghost_count: int, stale: int) -> dict[str, int | float]:
