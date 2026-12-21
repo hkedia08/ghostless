@@ -54,7 +54,7 @@ packages = ["jobos", "jobos.saas", "jobos._catalog"]
 package-dir = { "jobos._catalog" = "feeds" }
 
 [tool.setuptools.package-data]
-jobos = ["ui/*.html", "profile.example.json"]
+jobos = ["ui/*.html", "profile.example.json", "skill_lexicon.json"]
 "jobos._catalog" = ["public_index.json"]
 
 [tool.pytest.ini_options]

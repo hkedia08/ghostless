@@ -7,13 +7,23 @@ from urllib.parse import urlsplit
 import pytest
 
 import test_accounts_browser as accounts
-from jobos import checker, seo
+from jobos import checker, scout, seo
 from jobos.db import get_conn
 from jobos.saas import billing, email
 from jobos.saas.routes import RUNTIME
 
 live = accounts.live
 expect = accounts.expect
+
+
+def _assert_whole_pills(page):
+    clipped = page.locator(".quick-scroll .chip").evaluate_all("""chips => chips.filter(chip => {
+      const box = chip.getBoundingClientRect();
+      const visible = x => chip.contains(document.elementFromPoint(x, box.y + box.height/2));
+      return box.width <= 0 || chip.scrollWidth > chip.clientWidth + 1 ||
+        !visible(box.left + 3) || !visible(box.right - 3);
+    }).map(chip => chip.innerText)""")
+    assert not clipped, clipped
 
 
 @pytest.mark.parametrize("width,height", [(390, 844), (430, 932), (1366, 900)])
@@ -45,13 +55,7 @@ def test_nonce_pages_complete_pills_and_one_click_receipt(live, monkeypatch, wid
                     box = page.locator("#main .apply-link").first.bounding_box()
                     assert box["y"] + box["height"] <= 760
                 for _ in range(2):
-                    clipped = page.locator(".quick-scroll .chip").evaluate_all("""chips => chips.filter(chip => {
-                      const box = chip.getBoundingClientRect();
-                      const visible = x => chip.contains(document.elementFromPoint(x, box.y + box.height/2));
-                      return box.width <= 0 || chip.scrollWidth > chip.clientWidth + 1 ||
-                        !visible(box.left + 3) || !visible(box.right - 3);
-                    }).map(chip => chip.innerText)""")
-                    assert clipped == [], (width, theme, clipped)
+                    _assert_whole_pills(page)
                     page.locator("#filtersPanel summary").click()
             if path == "/ghost-index":
                 expect(page.locator(".flag-split")).to_be_visible()
@@ -60,6 +64,112 @@ def test_nonce_pages_complete_pills_and_one_click_receipt(live, monkeypatch, wid
                 expect(page).to_have_url(origin + "/check/greenhouse/stripe/991")
                 expect(page.locator("h2")).to_contain_text("FRESH")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (path, width, theme)
+    assert not errors, errors
+
+
+@pytest.mark.parametrize("width,height", [(390, 844), (430, 932), (1366, 900)])
+@pytest.mark.parametrize("theme", ["dark", "light"])
+def test_student_checker_resume_and_guest_alert_journeys(live, monkeypatch, width, height, theme):
+    browser, origin = live
+    checker._cache.clear()
+    posted = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+    monkeypatch.setattr(checker, "_fetch", lambda url: {
+        "id": 991, "title": "Software Engineer", "first_published": posted, "absolute_url": "https://other.example.test/",
+    })
+    sent = []
+    monkeypatch.setattr(RUNTIME.db, "email", email.Config("resend", "from@example.test", key="re_test"))
+    monkeypatch.setattr(email, "send", lambda cfg, to, subject, text, **kw: sent.append(text))
+    for i, title in enumerate(("Software Engineer Intern", "software ENGINEER intern", "Intern Program Manager",
+                               "Talent Acquisition Intern", "Sales Development Representative Internship")):
+        accounts.add_listing(f"student-{i}", title)
+    with closing(get_conn()) as conn, conn:
+        conn.execute("UPDATE jobs SET location='Bengaluru',region='India',first_published_at=? WHERE job_hash LIKE 'student-%'",
+                     (posted,))
+        conn.execute("UPDATE jobs SET location='BENGALURU' WHERE job_hash='student-1'")
+    seo.rebuild_seo_snapshot()
+    page, errors = accounts.new_page(browser, origin, width=width, height=height)
+    page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+    page.on("response", lambda res: errors.append((res.url, res.status)) if res.status >= 400 else None)
+    page.on("request", lambda req: errors.append(req.url) if urlsplit(req.url).hostname != "localhost" else None)
+    page.emulate_media(reduced_motion="reduce")
+    if theme == "light":
+        page.locator("#themeBtn").click()
+
+    def fit():
+        expect(page.locator("html")).to_have_attribute("data-theme", theme)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), page.url
+
+    # India student: aliases, freshness, and a single campus card despite repeated ATS entries.
+    page.goto(origin + "/")
+    _assert_whole_pills(page)
+    page.get_by_role("textbox", name="Search openings").fill("intern Bangalore")
+    quick = page.get_by_role("group", name="Quick filters")
+    quick.get_by_role("button", name="India", exact=True).click()
+    quick.get_by_role("button", name="Fresh ≤3d").click()
+    expect(page.locator(".job-card").filter(has_text="Software Engineer Intern").first).to_be_visible()
+    fit()
+    page.get_by_role("link", name="Intern / New Grad").click()
+    expect(page.locator(".job-listing")).to_have_count(1)
+    expect(page.locator(".job-listing")).to_contain_text("Bengaluru", ignore_case=True)
+    fit()
+
+    # A job aggregator URL never becomes a request; the supported link opens a real receipt.
+    page.goto(origin + "/check")
+    field = page.get_by_label("Job URL")
+    field.fill("https://www.linkedin.com/jobs/view/123")
+    page.get_by_role("button", name="Check real age").click()
+    expect(page.locator(".check-form [role=status]")).to_contain_text("Click Apply")
+    field.fill("https://boards.greenhouse.io/stripe/jobs/991?tracking=omit")
+    page.get_by_role("button", name="Check real age").click()
+    expect(page).to_have_url(origin + "/check/greenhouse/stripe/991")
+    expect(page.get_by_role("link", name="Open Official Listing")).to_have_attribute(
+        "href", "https://job-boards.greenhouse.io/stripe/jobs/991")
+    colors = page.locator(".receipt-stats").evaluate("""grid => {
+      const color = node => getComputedStyle(node).color;
+      const token = name => {
+        const probe = document.createElement('span');
+        probe.style.color = `var(--${name})`;
+        grid.append(probe);
+        const value = color(probe);
+        probe.remove();
+        return value;
+      };
+      return {values: [...grid.querySelectorAll('dd')].map(color), fresh: token('green'),
+              bad: token('red'), muted: token('muted'), neutral: token('text')};
+    }""")
+    expect(page.locator(".receipt-stats dd").nth(1)).to_have_text("Unknown")
+    expect(page.locator(".receipt-stats dd").nth(2)).to_have_text("1")
+    first, updated, age, checked = colors["values"]
+    assert first == checked == colors["neutral"]
+    assert updated == colors["muted"] != colors["fresh"]
+    assert age == colors["fresh"] != colors["bad"]
+    fit()
+
+    # Only the local keyword extractor reads the resume; the shared resource is identical.
+    page.goto(origin + "/")
+    assert page.evaluate("({skills: SKILL_LEXICON, aliases: SKILL_ALIASES})") == scout.skill_rules()
+    uploads = []
+    page.on("request", lambda req: uploads.append(req.post_data or ""))
+    page.get_by_role("button", name="Match Resume").click()
+    page.locator("#resumeTextarea").fill("LOCAL_ONLY_MARKER Python K8s PostgreSQL")
+    page.get_by_role("button", name="Score & Rank Jobs Locally").click()
+    expect(page.locator(".readiness")).to_contain_text("skills detected locally")
+    assert "kubernetes" in page.evaluate("[...S.resumeSkills]")
+    assert not any("LOCAL_ONLY_MARKER" in body for body in uploads)
+    fit()
+
+    # Guest confirmation requires a deliberate POST; previewing the link sends nothing.
+    page.goto(origin + "/internships")
+    page.get_by_label("Alert email").fill("student@example.test")
+    page.get_by_role("button", name="Alert me free").click()
+    expect(page.locator(".alert-form [role=status]")).to_contain_text("Check your email")
+    page.goto(sent[0].splitlines()[1])
+    expect(page.get_by_role("button", name="Confirm alert")).to_be_visible()
+    assert len(sent) == 1
+    page.get_by_role("button", name="Confirm alert").click()
+    expect(page.locator("h1")).to_have_text("Alert confirmed")
+    assert len(sent) == 2 and "intern" in sent[-1].lower() and "Talent Acquisition" not in sent[-1]
+    fit()
     assert not errors, errors
 
 

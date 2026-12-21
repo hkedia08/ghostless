@@ -1,14 +1,19 @@
 import asyncio
 import hashlib
 import json
+import logging
 import re
 import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, UTC
 import httpx
 from .bootstrap import career_host, pinned_request
+from .crawl import CrawlPolicy
 from .db import get_conn, utc_now
 from .ghost_xray import _safe_http_url, compute_ghost_xray
+from .scout_ai import PlannerError
+
+logger = logging.getLogger(__name__)
 
 # Deterministic SDE-2 / Senior SWE Backend / Distributed Systems / AI Infra filters
 EXCLUDE_TITLE_RE = re.compile(
@@ -47,21 +52,66 @@ INDIA_LOC_RE = re.compile(
     re.I,
 )
 
-INTERN_TITLE_RE = re.compile(r"\bintern(ship|s)?\b", re.I)
-STUDENT_ROLE = re.compile(r"\b(intern(?:ship|s)?|co-op|new grad|university grad|campus)\b", re.I)
+_NOT_STUDENT = (r"^(?!.*\b(?:intern(?:ship)?[- ]program(?:me)?s?\s+"
+                r"(?:manager|coordinator|lead|specialist|director|partner|admin\w*)|"
+                r"(?:university|campus|early careers?)\s+(?:recruit\w*|talent|program manager))\b).*")
+INTERN_TITLE_RE = re.compile(_NOT_STUDENT + r"\bintern(ship|s)?\b", re.I)
+STUDENT_ROLE = re.compile(_NOT_STUDENT + r"\b(intern(?:ship|s)?|co-op|new[ -]grad|university[ -]grad|campus)\b", re.I)
 SOFTWARE_ROLE = re.compile(
     r"\b(software|swe|sde|computer science|cs|developer|programmer|ai|ml|machine learning|llm|data|"
-    r"platform|infra(?:structure)?|cloud|backend|back-end|frontend|front-end|full[ -]?stack|distributed systems|"
+    r"platform|infra(?:structure)?|cloud|back[ -]?end|front[ -]?end|full[ -]?stack|distributed systems|security|"
     r"devops|sre|database|cybersecurity|site reliability|android|ios)\b", re.I,
+)
+_NON_TECH = re.compile(
+    r"\b(hr|human resources|talent acquisition|recruit\w*|social media|sales|sdr|account executive|"
+    r"marketing|manufacturing|mechanical|electrical|industrial|heat pump|e-?bike|civil|finance|payroll)\b", re.I,
+)
+_SOFTWARE_TITLE = re.compile(
+    r"\b(?:swe|sde|(?:software|(?:back|front)[ -]?(?:end|stack)|full[ -]?stack)[ -]+(?:engineer(?:ing)?|developer)"
+    r"|(?:ml|ai|data)[ -]+engineer(?:ing)?)\b", re.I,
+)
+_TECH_STUDENT = re.compile(
+    r"\b(engineer(?:ing)?|systems?|security|cybersecurity|technical|product|design(?:er)?|ux|ui|"
+    r"quant(?:itative)?|analytics|devops|research|it|qa|hardware|robotics|firmware|fullstack|programming)\b", re.I,
 )
 
 
+def is_tech_student(title: str) -> bool:
+    return bool(STUDENT_ROLE.search(title) and tech_priority(title))
+
+
 def tech_priority(title: str) -> int:
-    if SOFTWARE_ROLE.search(title or ""):
-        return 2
-    if re.search(r"\b(manufacturing|mechanical|electrical|industrial|heat pump|ebike|civil|hardware)\b", title or "", re.I):
-        return 0
-    return int(bool(re.search(r"\b(systems?|engineering|engineer|security|technical)\b", title or "", re.I)))
+    title = title or ""
+    if _NON_TECH.search(title):
+        # Business team names can qualify an explicit engineering title, not just a keyword.
+        return 2 if _SOFTWARE_TITLE.search(title) else 0
+    return 2 if SOFTWARE_ROLE.search(title) else int(bool(_TECH_STUDENT.search(title)))
+
+
+_ALIASES = {
+    "bangalore": r"bangalore|bengaluru",
+    "gurgaon": r"gurgaon|gurugram",
+    "swe": r"swe|software[ -]engineer(?:ing|s)?",
+    "ml": r"ml|machine[ -]learning",
+    "sre": r"sre|site[ -]reliability",
+}
+_ALIAS_PATTERNS = {key: re.compile(rf"\b(?:{pattern})\b", re.I) for key, pattern in _ALIASES.items()}
+
+
+def search_terms(query: str) -> list[str]:
+    text = " ".join(token.strip(",;:()[]") for token in query.lower().split())
+    for key, pattern in _ALIAS_PATTERNS.items():
+        text = pattern.sub(key, text)
+    return text.split()
+
+
+def search_match(term: str, title: str, *fields: str) -> bool:
+    if term in {"intern", "interns", "internship"}:
+        return bool(INTERN_TITLE_RE.search(title or ""))
+    alias = _ALIAS_PATTERNS.get(term)
+    if alias:
+        return any(alias.search(field or "") for field in (title, *fields))
+    return any(term in (field or "").lower() for field in (title, *fields))
 
 
 REMOTE_LOC_RE = re.compile(
@@ -332,13 +382,16 @@ def score_job(
     return (score, label, lane, wmode, " · ".join(reasons))
 
 
-def parse_jobs_from_response(ats_type: str, cfg: dict, text: str, status_code: int) -> list[dict]:
+def parse_jobs_from_response(ats_type: str, cfg: dict, text: str, status_code: int, *, strict: bool = False) -> list[dict]:
     if status_code != 200 or not text:
+        if strict:
+            raise ValueError("No listing response")
         return []
     jobs = []
     try:
-        if ats_type == "greenhouse":
+        if ats_type != "google_xml":
             data = json.loads(text)
+        if ats_type == "greenhouse":
             for j in data.get("jobs", []):
                 loc = (j.get("location") or {}).get("name", "")
                 # Prefer first_published (true original date) over updated_at (repost date) to catch ghost reposts
@@ -361,7 +414,6 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str, status_code: i
                     }
                 )
         elif ats_type == "ashby":
-            data = json.loads(text)
             for j in data.get("jobs", []):
                 loc = j.get("location", "")
                 if isinstance(loc, dict):
@@ -390,7 +442,6 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str, status_code: i
                     }
                 )
         elif ats_type == "lever":
-            data = json.loads(text)
             if isinstance(data, list):
                 for j in data:
                     cats = j.get("categories") or {}
@@ -429,7 +480,6 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str, status_code: i
                         }
                     )
         elif ats_type == "smartrecruiters":
-            data = json.loads(text)
             for j in data.get("content", []):
                 loc_d = j.get("location") or {}
                 loc = ", ".join(filter(None, [loc_d.get("city"), loc_d.get("country")]))
@@ -453,7 +503,6 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str, status_code: i
                     }
                 )
         elif ats_type == "workable":
-            data = json.loads(text)
             for j in data.get("results", []):
                 loc = j.get("location", {})
                 if isinstance(loc, dict):
@@ -471,7 +520,6 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str, status_code: i
                     }
                 )
         elif ats_type == "workday":
-            data = json.loads(text)
             base_url = cfg.get("url", "").split("/wday/cxs/")[0]
             # Extract site segment from /wday/cxs/{tenant}/{site}/jobs
             m = re.search(r"/wday/cxs/[^/]+/([^/]+)/jobs", cfg.get("url", ""))
@@ -488,7 +536,6 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str, status_code: i
                     }
                 )
         elif ats_type == "oracle_hcm":
-            data = json.loads(text)
             items = data.get("items", [])
             if items and isinstance(items[0], dict) and "requisitionList" in items[0]:
                 reqs = items[0].get("requisitionList", [])
@@ -506,7 +553,6 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str, status_code: i
                     }
                 )
         elif ats_type == "atlassian":
-            data = json.loads(text)
             if isinstance(data, list):
                 for j in data:
                     locs = j.get("locations", [])
@@ -522,7 +568,6 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str, status_code: i
                         }
                     )
         elif ats_type == "goldman":
-            data = json.loads(text)
             roles = ((data.get("data") or {}).get("roleSearch") or {}).get("items") or []
             for j in roles:
                 locs = [
@@ -553,7 +598,32 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str, status_code: i
                         "posted_at": (j.findtext("published") or "")[:10],
                     }
                 )
-    except Exception:
+        if strict:
+            if ats_type == "google_xml":
+                rows = root.findall(".//job")
+                if not rows and root.tag not in {"jobs", "source"}:
+                    raise ValueError("Unrecognized XML feed")
+            elif ats_type in ("lever", "atlassian"):
+                rows = data
+            elif ats_type == "goldman":
+                rows = data["data"]["roleSearch"]["items"]
+            elif ats_type == "oracle_hcm":
+                rows = reqs if "items" in data else None
+            else:
+                key = {"greenhouse": "jobs", "ashby": "jobs", "smartrecruiters": "content",
+                       "workable": "results", "workday": "jobPostings"}[ats_type]
+                rows = data[key]
+            if (not isinstance(rows, list) or len(rows) != len(jobs)
+                    or any(not isinstance(j["title"], str) or not j["title"].strip() or not _safe_http_url(j["url"]) for j in jobs)):
+                raise ValueError("Incomplete ATS listing collection")
+            # JSON may contain unpaired surrogates that would abort a whole SQLite batch.
+            for job in jobs:
+                for value in job.values():
+                    if isinstance(value, str):
+                        value.encode("utf-8")
+    except (ValueError, KeyError, AttributeError, TypeError, OverflowError, OSError, ET.ParseError) as exc:
+        if strict:
+            raise ValueError("Invalid ATS payload") from exc
         return []
     return [job for job in jobs if _safe_http_url(job.get("url"))]
 
@@ -564,6 +634,7 @@ async def fetch_feed(
     global_sem: asyncio.Semaphore,
     company: dict,
     cfg: dict,
+    policy: CrawlPolicy | None = None,
 ) -> tuple[str, dict, list[dict], bool]:
     url = cfg.get("url", "")
     ats_type = cfg.get("type", company.get("ats_type", "workday"))
@@ -580,56 +651,48 @@ async def fetch_feed(
     if ats_type == "ashby" and "includeCompensation=" not in url:
         url = url + ("&" if "?" in url else "?") + "includeCompensation=true"
 
-    async with global_sem:
-        async with hsem:
-            # Workday CXS pagination: fetch up to 5 pages (100 jobs, 20 per page)
-            if ats_type == "workday" and method == "POST":
-                all_jobs = []
-                any_ok = False
-                base_body = dict(cfg.get("body") or {"appliedFacets": {}, "searchText": ""})
-                base_body["limit"] = 20
-                for page_i in range(5):
-                    base_body["offset"] = page_i * 20
-                    page_ok = False
-                    for attempt in range(2):
-                        try:
-                            r = await pinned_request(client, "POST", url, json=base_body, timeout=14.0)
-                            if r.status_code == 429 and attempt == 0:
-                                await asyncio.sleep(1.5)
-                                continue
-                            if r.status_code == 200:
-                                page_ok = True
-                                any_ok = True
-                                page_jobs = parse_jobs_from_response(ats_type, cfg, r.text, r.status_code)
-                                all_jobs.extend(page_jobs)
-                                if len(page_jobs) < 20:
-                                    return (company["name"], cfg, all_jobs, True)
-                            break
-                        except Exception:
-                            if attempt == 0:
-                                await asyncio.sleep(0.5)
-                    if not page_ok:
-                        break
-                return (company["name"], cfg, all_jobs, any_ok)
+    complete = True
 
-            for attempt in range(2):
-                try:
-                    if method == "POST":
-                        body = cfg.get("body")
-                        if body is None and ats_type == "workable":
-                            body = {"query": "", "location": [], "department": [], "worktype": [], "remote": []}
-                        r = await pinned_request(client, "POST", url, json=body, timeout=14.0)
-                    else:
-                        r = await pinned_request(client, "GET", url, timeout=14.0)
-                    if r.status_code == 429 and attempt == 0:
-                        await asyncio.sleep(1.5)
-                        continue
-                    jobs = parse_jobs_from_response(ats_type, cfg, r.text, r.status_code)
-                    return (company["name"], cfg, jobs, r.status_code == 200)
-                except Exception:
-                    if attempt == 0:
-                        await asyncio.sleep(0.5)
-            return (company["name"], cfg, [], False)
+    async def attempt(_index: int) -> list:
+        nonlocal complete
+        paged = ats_type == "workday" and method == "POST"
+        body = cfg.get("body")
+        if body is None and ats_type == "workable":
+            body = {"query": "", "location": [], "department": [], "worktype": [], "remote": []}
+        jobs = []
+        total = None
+        for page in range(5 if paged else 1):
+            if paged:
+                body = {**(body or {"appliedFacets": {}, "searchText": ""}), "limit": 20, "offset": page * 20}
+            try:
+                if method == "POST":
+                    r = await pinned_request(client, "POST", url, json=body, timeout=14.0)
+                else:
+                    r = await pinned_request(client, "GET", url, timeout=14.0)
+            except PlannerError as exc:
+                raise httpx.ConnectError("Feed address unavailable") from exc
+            if r.status_code != 200:
+                raise httpx.HTTPStatusError("Feed unavailable", request=r.request, response=r)
+            page_jobs = parse_jobs_from_response(ats_type, cfg, r.text, r.status_code, strict=True)
+            jobs.extend(page_jobs)
+            if not paged:
+                return jobs
+            if not page:
+                total = r.json().get("total")
+            if total == len(jobs):
+                return jobs
+            if len(page_jobs) < 20:
+                if total is not None:
+                    raise ValueError("Incomplete Workday feed")
+                return jobs
+        # Keep the original five-page sample, but don't expire roles outside the window.
+        complete = False
+        logger.warning("Workday scan window reached for %s; retaining unseen roles", company["name"])
+        return jobs
+
+    async with hsem, global_sem:
+        jobs = await (policy or CrawlPolicy()).fetch(host, company["name"], attempt)
+        return company["name"], cfg, jobs or [], complete and jobs is not None
 
 
 async def run_full_scan(days_filter: int = 30, max_concurrency: int = 50) -> dict:
@@ -671,8 +734,9 @@ async def run_full_scan(days_filter: int = 30, max_concurrency: int = 50) -> dic
         follow_redirects=False, trust_env=False,
         limits=httpx.Limits(max_connections=100, max_keepalive_connections=0),
     ) as client:
-        coros = [fetch_feed(client, host_sems, global_sem, c, cfg) for c, cfg in tasks_spec]
-        results = await asyncio.gather(*coros)
+        policy = CrawlPolicy()
+        coros = [fetch_feed(client, host_sems, global_sem, c, cfg, policy) for c, cfg in tasks_spec]
+        results = await asyncio.gather(*coros, return_exceptions=True)
 
     now = utc_now()
     feeds_ok = 0
@@ -684,13 +748,19 @@ async def run_full_scan(days_filter: int = 30, max_concurrency: int = 50) -> dic
     comp_counts: dict[str, int] = {}
     comp_ok: dict[str, bool] = {}
 
-    for cname, cfg, raw_jobs, ok in results:
+    for (company, config), result in zip(tasks_spec, results, strict=True):
+        if isinstance(result, asyncio.CancelledError):
+            raise result
+        if isinstance(result, Exception):
+            logger.warning("Scan failed for %s (%s)", company["name"], type(result).__name__)
+            result = (company["name"], config, [], False)
+        cname, cfg, raw_jobs, ok = result
+        # A company can have multiple feeds. No partial scan may expire its jobs.
+        comp_ok[cname] = comp_ok.get(cname, True) and ok
         if ok:
             feeds_ok += 1
-            comp_ok[cname] = True
         else:
             feeds_err += 1
-            comp_ok.setdefault(cname, False)
 
         total_raw += len(raw_jobs)
         c = comp_map[cname]

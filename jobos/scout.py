@@ -13,7 +13,7 @@ import sqlite3
 import unicodedata
 from datetime import UTC, datetime
 from functools import lru_cache
-from pathlib import Path
+from importlib.resources import files
 from typing import Any
 
 from .db import visible_jobs_sql
@@ -269,20 +269,13 @@ def validate_plan(text: str, goal: str) -> dict[str, list[str]]:
 
 
 @lru_cache(maxsize=1)
-def _skill_rules() -> tuple[tuple[str, ...], dict[str, str]]:
-    # The browser lexicon is the single source of truth for recognized skill keywords.
-    html = (Path(__file__).parent / "ui" / "index.html").read_text(encoding="utf-8")
-    lexicon = re.search(r"const SKILL_LEXICON = \[(.*?)\];", html, re.S)
-    aliases = re.search(r"const SKILL_ALIASES = \{(.*?)\};", html, re.S)
-    if not lexicon or not aliases:
-        raise RuntimeError("Skill lexicon not found in UI")
-    words = tuple(re.findall(r"'([^']+)'", lexicon.group(1)))
-    pairs = {a or b: c for a, b, c in re.findall(r"(?:'([^']+)'|([\w-]+)):\s*'([^']+)'", aliases.group(1))}
-    return words, pairs
+def skill_rules() -> dict:
+    return json.loads(files("jobos").joinpath("skill_lexicon.json").read_text(encoding="utf-8"))
 
 
 def mentioned_skills(text: str) -> list[str]:
-    words, aliases = _skill_rules()
+    rules = skill_rules()
+    words, aliases = rules["skills"], rules["aliases"]
     low = f" {text.lower()} "
     found = {
         aliases.get(skill, skill)

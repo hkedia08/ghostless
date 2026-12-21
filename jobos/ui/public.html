@@ -92,7 +92,6 @@
     .split-note { max-width:none; font-size:14px; line-height:1.6; margin:-4px 0 18px; padding:10px 14px; border-left:3px solid var(--orange); background:var(--card) }
     .study-lead { font-size:clamp(16px,1.6vw,20px); margin:0; max-width:none; color:var(--text) }
     .study-stamp { margin:0 0 12px; font-size:13px }
-    .study-kpis .stat:nth-child(4) dd { color:var(--orange) }
     .study-kpis dd { font-size:clamp(20px,2.2vw,28px) }
     .study-kpis small, .rank-name small { display:block; font-size:12px; line-height:1.5; font-weight:500; color:var(--muted); letter-spacing:0; margin-top:5px }
     .study-distribution .stack { height:16px }
@@ -117,8 +116,6 @@
     .platforms { font-size:14px; text-align:right; font-variant-numeric:tabular-nums }
     .platforms caption { text-align:left; color:var(--muted); margin-bottom:10px }
     .platforms th:first-child { text-align:left }
-    .platforms td:nth-child(4) { color:var(--green) }
-    .platforms td:nth-child(5) { color:color-mix(in srgb,var(--red) 78%,var(--text)) }
     #methodology { scroll-margin-top:20px }
     #methodology p { font-size:15px; max-width:86ch }
     .directory { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr)); gap:14px; margin:16px 0 32px }
@@ -135,8 +132,13 @@
     .stat { display:flex; flex-direction:column; gap:6px; padding:18px; background:var(--card); border:1px solid var(--line); border-radius:14px; min-width:0 }
     .stat dt { font-size:12px; color:var(--muted); font-weight:600 }
     .stat dd { font-size:clamp(21px,2.3vw,30px); font-weight:660; line-height:1.25; margin:0; letter-spacing:-.035em }
-    .stat:nth-child(2) dd { color:var(--green) }
-    .stat:nth-child(3) dd { color:color-mix(in srgb,var(--red) 78%,var(--text)) }
+    .stat-neutral dd { color:var(--text) }
+    .stat-fresh dd, .platforms .stat-fresh { color:var(--green) }
+    .stat-active dd { color:var(--sky) }
+    .stat-warn dd { color:var(--amber) }
+    .stat-bad dd, .platforms .stat-bad { color:color-mix(in srgb,var(--red) 78%,var(--text)) }
+    .stat.is-unknown dd { color:var(--muted); font-weight:500 }
+    .receipt-stats dd { font-size:clamp(18px,2vw,26px) }
     .source-meta, .listing-tags, .legend { display:flex; flex-wrap:wrap; align-items:center; gap:7px 10px; color:var(--muted); font-size:13px }
     .stack { display:flex; overflow:hidden; background:var(--surface-3); height:8px; border-radius:999px }
     .stack span { background:var(--signal) }

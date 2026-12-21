@@ -30,7 +30,7 @@ jobs:
           pip install -e ".[${{ matrix.extras }}]"
 
       - name: Run ruff lint check
-        run: ruff check jobos tests
+        run: ruff check jobos api tests
 
       - name: Install Chromium for guest and account browser tests
         if: matrix.os == 'ubuntu-latest' && matrix.extras == 'dev,saas'
@@ -81,5 +81,5 @@ jobs:
 
       - name: Run accounts tests against SQLite and Postgres
         run: |
-          pytest -v tests/test_accounts.py tests/test_commerce.py --junitxml=contracts.xml
+          pytest -v tests/test_accounts.py tests/test_commerce.py tests/test_security_hardening.py --junitxml=contracts.xml
           python -c "import xml.etree.ElementTree as ET; root=ET.parse('contracts.xml'); assert not root.findall('.//skipped'); assert any('postgres' in case.get('name','') for case in root.iter('testcase'))"

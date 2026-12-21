@@ -12,7 +12,7 @@ from jobos import server
 from jobos.db import active_db_path, get_conn
 from jobos.demo_seed import seed_demo_db
 from jobos.doctor import run_doctor
-from jobos.scanner import score_job
+from jobos.scanner import STUDENT_ROLE, is_tech_student, score_job, search_match, search_terms, tech_priority
 from jobos.server import app
 
 
@@ -234,6 +234,62 @@ def test_doctor_runs_cleanly_against_isolated_db(tmp_path: Path, monkeypatch: py
     assert by_name["database"] == "OK"
 
 
+@pytest.mark.parametrize("query,alternative", [
+    ("Software Engineer, Backend", "SWE Backend"),
+    ("Bengaluru, India", "Bangalore India"),
+    ("Gurugram, India", "Gurgaon India"),
+    ("Software Engineer: Payments", "SWE Payments"),
+    ("Machine Learning, Research", "ML Research"),
+    ("Site Reliability, Platform", "SRE Platform"),
+    ("[Intern]; (SWE)", "Software Engineer Internship"),
+])
+def test_punctuated_search_matches_original_and_alias(query, alternative):
+    terms = search_terms(query)
+    assert terms and all(search_match(term, query) and search_match(term, alternative) for term in terms)
+
+
+def test_punctuated_search_preserves_technical_tokens_and_intern_boundary():
+    assert search_terms("(C++), [C#]; .NET: Node.js") == ["c++", "c#", ".net", "node.js"]
+    [term] = search_terms("(intern)")
+    assert not search_match(term, "Internal Systems Engineer")
+
+
+@pytest.mark.parametrize("title,student", [
+    ("Software Engineering Internship Program (Summer 2026)", True),
+    ("Summer 2026 Software Engineer Intern Program", True),
+    ("Software Developer Internship Programme", True),
+    ("Intern Program Manager", False),
+    ("Internship Program Coordinator", False),
+    ("Software Engineering Internship Program Director", False),
+])
+def test_student_programs_exclude_administrators_not_participants(title, student):
+    assert bool(STUDENT_ROLE.search(title)) is student
+    assert search_match("intern", title) is student
+    assert is_tech_student(title) is student
+
+
+@pytest.mark.parametrize("title", [
+    "Software Engineer Intern - Finance Systems",
+    "Software Engineer Intern - Payroll Engineering",
+    "Backend Software Engineer Intern (Sales Tools)",
+    "Software Engineer Intern - Recruiting Infrastructure",
+    "Software Engineer - New Grad (Finance Engineering)",
+    "Full-stack Developer Intern - HR Tools",
+    "Data Engineer Intern - Sales Analytics",
+])
+def test_software_student_roles_on_business_teams(title):
+    assert is_tech_student(title)
+    assert tech_priority(title) == tech_priority("Software Engineer")
+
+
+@pytest.mark.parametrize("title", [
+    "Software Sales Intern", "HR Systems Engineer", "Finance and Sales Engineer", "Talent Acquisition Intern",
+])
+def test_business_roles_are_not_software_jobs(title):
+    assert not is_tech_student(title)
+    assert tech_priority(title) < tech_priority("Software Engineer")
+
+
 def test_role_and_city_search_matches_across_fields_and_rss(demo_client: TestClient) -> None:
     import xml.etree.ElementTree as ET
 
@@ -344,8 +400,8 @@ def test_lever_board_retries_transient_failures_without_fabrication(failure, cap
             return await _fetch_single_board(client, asyncio.Semaphore(1), board)
 
     _, jobs, ok = asyncio.run(run())
-    assert len(calls) == 2
-    assert [call.extensions["timeout"]["read"] for call in calls] == [10, 30]
+    expected = [10, 30, 30] if failure == "exhausted" else [10, 30]
+    assert [call.extensions["timeout"]["read"] for call in calls] == expected
     if failure in ("exhausted", "bad_json"):
         assert not ok and jobs == []
         assert "Paytm failed" in caplog.text

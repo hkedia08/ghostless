@@ -27,11 +27,11 @@ from .db import active_db_path, get_conn, utc_now
 from .ghost_xray import _safe_http_url, compute_company_grade, parse_iso_datetime
 from .http_policy import script_nonce, trusted_scripts
 from .live_index import LIVE_INDEX_STATE, company_summaries, flagged_split
-from .scanner import EUROPE_LOC_RE, INDIA_LOC_RE, REMOTE_LOC_RE, SOFTWARE_ROLE, STUDENT_ROLE, US_ONLY_RE
+from .scanner import EUROPE_LOC_RE, INDIA_LOC_RE, REMOTE_LOC_RE, SOFTWARE_ROLE, US_ONLY_RE, is_tech_student
 
 router = APIRouter()
 SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
-GRAD_ROLE = re.compile(r"\b(new grad|university grad)\b", re.I)
+GRAD_ROLE = re.compile(r"\b(new[ -]grad|university[ -]grad)\b", re.I)
 REGIONS = {"india": "India", "us": "US", "europe": "Europe", "remote": "Remote"}
 _RULES = {"india": INDIA_LOC_RE, "us": US_ONLY_RE, "europe": EUROPE_LOC_RE, "remote": REMOTE_LOC_RE}
 _PUBLIC = Path(__file__).with_name("ui") / "public.html"
@@ -290,7 +290,7 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
     tiers = defaultdict(Counter)
     ages = defaultdict(list)
     platform_ages = defaultdict(list)
-    student_jobs = []
+    student_jobs = {}
     greenhouse_links = {}
     examples = {}
     with closing(get_conn()) as conn, conn:
@@ -343,8 +343,10 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
                         examples[label] = "/check/" + "/".join(parts)
             if len(by_company[slug]) < 50:
                 by_company[slug].append(card)
-            if STUDENT_ROLE.search(card.title):
-                student_jobs.append((slug, card))
+            if is_tech_student(card.title):
+                # Input is ordered by tier, age and relevance. Keep the best representative.
+                identity = tuple(" ".join(v.lower().split()) for v in (card.company_name, card.title, card.location))
+                student_jobs.setdefault(identity, (slug, card))
             for region in REGIONS:
                 if not in_region(job, region):
                     continue
@@ -402,7 +404,7 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
     longest = sorted(eligible, key=lambda c: (-c.median_days_open, -c.stale_over45_pct, c.name))
     snap = SeoSnapshot(active_db_path(), utc_now(), report.total_roles,
                        MappingProxyType(companies), MappingProxyType(aliases), MappingProxyType(regions),
-                       report, tuple(freshest[:10]), tuple(longest[:10]), _student_stats(student_jobs),
+                       report, tuple(freshest[:10]), tuple(longest[:10]), _student_stats(list(student_jobs.values())),
                        MappingProxyType(greenhouse_links), MappingProxyType(examples))
     _SNAPSHOT = snap
     return snap
@@ -688,13 +690,21 @@ def _ranking(rows: tuple[CompanySeoRecord, ...], *, fresh: bool) -> str:
     return html + "</ol></section>"
 
 
+def stat(label: str, value: str, tone: str = "neutral", note: str = "") -> str:
+    unknown = not value or value in {"N/A", "Unknown", "—"}
+    classes = "stat-neutral is-unknown" if unknown else f"stat-{tone}"
+    detail = f"<small>{escape(note)}</small>" if note else ""
+    return f'<div class="stat {classes}"><dt>{escape(label)}</dt><dd>{escape(value or "Unknown")}{detail}</dd></div>'
+
+
 def _platform_table(report: Report) -> str:
     rows = []
     for p in report.platforms:
         fresh = f"{p.fresh_pct:.1f}%" if p.total_roles else "—"
         old = f"{p.stale_over45_pct:.1f}%" if p.total_roles else "—"
         rows.append(f'<tr><th scope="row">{_source(p.ats_type)}</th><td>{p.board_count:,}</td>'
-                    f'<td>{p.total_roles:,}</td><td>{fresh}</td><td>{old}</td><td>{_days(p.median_days_open)}</td></tr>')
+                    f'<td>{p.total_roles:,}</td><td class="stat-fresh">{fresh}</td><td class="stat-bad">{old}</td>'
+                    f'<td>{_days(p.median_days_open)}</td></tr>')
     return ('<h2>ATS platform comparison</h2><table class="platforms"><caption>Active feeds by platform. '
             'Medians use individual dated roles, not company averages.</caption><thead><tr>'
             '<th>Platform</th><th>Boards</th><th>Roles</th><th>Fresh ≤7d</th><th>Open &gt;45d</th>'
@@ -713,13 +723,13 @@ def _study(snap: SeoSnapshot) -> str:
     ]
     if r.unknown_count:
         buckets.append(("unknown", "Undated", r.unknown_count))
-    metrics = [
-        ("Total indexed roles", f"{r.total_roles:,}", f"{r.active_companies:,} active feeds"),
-        ("Fresh ≤3d / ≤7d", f"{r.fresh_72h_count:,} / {r.fresh_count:,}", f"{r.fresh_72h_pct:.1f}% / {r.fresh_pct:.1f}% · unflagged"),
-        ("Open &gt;45d", f"{r.stale_over45_count:,}", f"{r.stale_over45_pct:.1f}% of all listings"),
-        ("Refreshed ≤45d", f"{r.refreshed_under45_count:,}", f"{r.refreshed_under45_pct:.1f}% · ≥21d update gap"),
-    ]
-    kpis = "".join(f'<div class="stat"><dt>{k}</dt><dd>{v}<small>{note}</small></dd></div>' for k, v, note in metrics)
+    kpis = "".join([
+        stat("Total indexed roles", f"{r.total_roles:,}", note=f"{r.active_companies:,} active feeds"),
+        stat("Fresh ≤3d / ≤7d", f"{r.fresh_72h_count:,} / {r.fresh_count:,}", "fresh",
+             f"{r.fresh_72h_pct:.1f}% / {r.fresh_pct:.1f}% · unflagged"),
+        stat("Open >45d", f"{r.stale_over45_count:,}", "bad", f"{r.stale_over45_pct:.1f}% of all listings"),
+        stat("Refreshed ≤45d", f"{r.refreshed_under45_count:,}", "warn", f"{r.refreshed_under45_pct:.1f}% · ≥21d update gap"),
+    ])
     stamp = parse_iso_datetime(snap.generated_at)
     return f"""
         <p class="study-lead">{audited}</p>
@@ -793,9 +803,8 @@ def internships(request: Request):
     if not snap:
         return _cached(request, HTMLResponse(public_page(path, title, description, "<p>Public index unavailable.</p>", noindex=True)))
     s = snap.internships
-    metrics = [("Student roles", f"{s.total_open:,}"), ("Fresh ≤7d", f"{s.fresh_count:,}"),
-               ("Older or refreshed", s.percent(s.ghost_count)), ("New grads flagged", s.graduate_rate)]
-    stats = "".join(f'<div class="stat"><dt>{k}</dt><dd>{v}</dd></div>' for k, v in metrics)
+    stats = "".join([stat("Student roles", f"{s.total_open:,}"), stat("Fresh ≤7d", f"{s.fresh_count:,}", "fresh"),
+                     stat("Older or refreshed", s.percent(s.ghost_count), "bad"), stat("New grads flagged", s.graduate_rate, "warn")])
     summary = f"{s.fresh_count:,} of {s.total_open:,} internship and new-grad roles dated within 7 days. ATS date signals only."
     table = ("| Student roles | Fresh ≤7d | Flagged |\n|---|---|---|\n"
              f"| {s.total_open} | {s.fresh_count} | {s.ghost_count} |\n\nATS date signals only.")
@@ -807,7 +816,8 @@ def internships(request: Request):
         {_share_links(path, "Download PNG", table, "Copy Reddit Table")}</div>
       {alert_form("segment", "internships", "Get fresh internship and new-grad listings (≤72h) by email")}
       {_embed(path, "Tech internships")}
-      <p class="signal-summary">Title matches: intern, internship, co-op, new grad, university grad or campus.
+      <p class="signal-summary">Tech roles with intern, internship, co-op, new grad, university grad or campus in the title.
+      Identical company, title and location combinations appear once. Search Openings for other disciplines.
       New-grad percentages use only new grad and university grad titles. {DISCLAIMER}</p>
       <h2>Fresh ≤7d internships &amp; new-grad roles</h2>{roles}
       <div class="rankings">{_campus_rank(snap, fresh=True)}{_campus_rank(snap, fresh=False)}</div>"""
@@ -823,13 +833,12 @@ def _stats(record: CompanySeoRecord | RegionSeoRecord, source: str, updated: str
     color = {"A+": "g-a", "A": "g-a", "B": "g-b", "C": "g-c", "N/A": "fx-unknown"}.get(grade, "g-f")
     checked = parse_iso_datetime(updated)
     stamp = f"Updated {checked:%b} {checked.day}, {checked.year}" if checked else "Update pending"
-    metrics = [
-        ("Active Open Roles", f"{total:,}"),
-        ("Fresh ≤3d / Active", f"{fresh:,} / {record.active_count:,}"),
-        ("Older / Flagged (%)", flagged),
-        ("Median Listing Age", median),
-    ]
-    cards = "".join(f'<div class="stat"><dt>{label}</dt><dd>{value}</dd></div>' for label, value in metrics)
+    cards = "".join([
+        stat("Active Open Roles", f"{total:,}"),
+        stat("Fresh ≤3d / Active", f"{fresh:,} / {record.active_count:,}", "fresh"),
+        stat("Older / Flagged (%)", flagged, "bad"),
+        stat("Median Listing Age", median),
+    ])
     split = (f'<p class="split-note"><strong>Flagged listings:</strong> {escape(_split_text(record))}</p>'
              if isinstance(record, CompanySeoRecord) and total else "")
     return (f'<div class="source-meta">{_monogram(record.name)}<span class="badge">{escape(source)}</span>'

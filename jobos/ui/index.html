@@ -839,32 +839,7 @@ const LS_KEYS = {
   searches: 'ghostless_saved_searches_v1',
 };
 
-const SKILL_LEXICON = [
-  'python','go','golang','rust','java','c++','c#','typescript','javascript','kotlin','scala','ruby','swift','php','elixir','clojure','ocaml','zig','sql','nosql','bash','shell','solidity','verilog','systemverilog','vhdl','matlab',
-  'react','next.js','nextjs','vue','angular','svelte','node.js','nodejs','express','nestjs','fastapi','django','flask','spring','rails','laravel','.net','asp.net','graphql','grpc','protobuf','rest','websockets','tailwind','html','css','redux','webpack','vite',
-  'playwright','cypress','jest','pytest','selenium',
-  'postgresql','postgres','mysql','mariadb','mongodb','redis','memcached','cassandra','scylladb','clickhouse','snowflake','bigquery','redshift','dynamodb','spanner','cockroachdb','elasticsearch','opensearch','sqlite','duckdb','neo4j','pinecone','weaviate','qdrant','milvus','pgvector',
-  'kafka','pulsar','nats','rabbitmq','celery','temporal','spark','pyspark','flink','airflow','dagster','prefect','dbt','ray','trino','presto','hadoop','iceberg','delta lake','databricks','looker','tableau',
-  'kubernetes','k8s','helm','docker','terraform','pulumi','ansible','aws','ec2','s3','eks','ecs','gcp','gke','azure','aks','cloudflare','vercel','linux','unix','kernel','ebpf','tcp/ip','dns','bgp','envoy','istio','nginx','haproxy','prometheus','grafana','datadog','splunk','opentelemetry','jaeger','sentry',
-  'distributed systems','microservices','consensus','raft','paxos','storage','networking','virtualization','compilers','llvm','wasm','webassembly',
-  'security','appsec','devsecops','cryptography','zero trust','oauth','oidc','saml','iam','soc2','pci','penetration testing','threat modeling',
-  'machine learning','deep learning','reinforcement learning','llm','llms','rag','fine-tuning','rlhf','agents','mcp','pytorch','tensorflow','jax','scikit-learn','xgboost','lightgbm','transformers','cuda','triton','tensorrt','onnx','vllm','sglang','gpu','inference','mlops','nlp','computer vision','embeddings','vector search','robotics','ros','slam',
-  'ci/cd','github actions','jenkins','gitlab ci','argocd','devops','sre','site reliability','reliability','observability','chaos engineering',
-  'payments','fintech','ledger','risk','fraud','quant','quantitative','low latency','hft','market making','blockchain','web3','smart contracts',
-  'android','ios','swiftui','jetpack compose','react native','flutter','mobile','frontend','backend','fullstack','full-stack','embedded','firmware','rtos','fpga','asic',
-  'product management','design systems','figma','ux research','product analytics','a/b testing','experimentation','analytics','data engineering','data science','data platform','search','ranking','recommendations'
-];
-
-const SKILL_ALIASES = {
-  golang: 'go',
-  k8s: 'kubernetes',
-  postgres: 'postgresql',
-  nextjs: 'next.js',
-  nodejs: 'node.js',
-  llms: 'llm',
-  'full-stack': 'fullstack',
-  'site reliability': 'sre',
-};
+const {skills: SKILL_LEXICON, aliases: SKILL_ALIASES} = /* SKILL_RULES */;
 
 const STOPWORDS = new Set([
   'the','and','for','with','that','this','from','your','you','are','our','will','have','has','not','but','all','any',

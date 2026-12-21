@@ -35,6 +35,12 @@ _APIS = {
 }
 _HOSTS = {"boards.greenhouse.io": "greenhouse", "job-boards.greenhouse.io": "greenhouse",
           "jobs.lever.co": "lever", "jobs.ashbyhq.com": "ashby", "jobs.smartrecruiters.com": "smartrecruiters"}
+_LISTINGS = {
+    "greenhouse": "https://job-boards.greenhouse.io/{slug}/jobs/{job_id}",
+    "ashby": "https://jobs.ashbyhq.com/{slug}/{job_id}",
+    "lever": "https://jobs.lever.co/{slug}/{job_id}",
+    "smartrecruiters": "https://jobs.smartrecruiters.com/{slug}/{job_id}",
+}
 _UUID = re.compile(r"[a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12}")
 _NUMERIC = re.compile(r"[0-9]{1,30}")
 _SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
@@ -294,14 +300,20 @@ def receipt(request: Request, ats: str, slug: str, job_id: str):
     query = " ".join(job.title.split()[:4])[:100]
     alert = seo.alert_form("company", job.company, f"Get fresh ≤72h roles at {job.company}") if known else (
         seo.alert_form("query", query, f"This board isn’t indexed. Watch indexed boards for: {query}"))
-    dates = [("First published", job.published[:10]), ("Last updated", job.updated[:10]),
-             ("Days open", str(job.days_open) if job.days_open is not None else ""), ("Checked", job.checked_at[:10])]
-    stats = "".join(f'<div class="stat"><dt>{name}</dt><dd>{value or "Unknown"}</dd></div>' for name, value in dates)
+    tone = {"FRESH": "fresh", "ACTIVE": "active", "AGING": "warn", "GHOST": "bad"}.get(job.tier, "neutral")
+    stats = "".join([
+        seo.stat("First published", job.published[:10]), seo.stat("Last updated", job.updated[:10]),
+        seo.stat("Days open", str(job.days_open) if job.days_open is not None else "", tone),
+        seo.stat("Checked", job.checked_at[:10]),
+    ])
+    # Reconstruct from the validated identity, never a user-supplied redirect or arbitrary ATS field.
+    official = _LISTINGS[job.ats].format(slug=job.slug, job_id=job.job_id)
     body = f"""<span class="badge">{seo.PLATFORMS[job.ats]}</span>
         <h2 class="badge signal fx-{job.tier.lower()}">{escape(job.verdict)}</h2>
-        <dl class="stats">{stats}</dl><p>ATS date signals, not proof of fake jobs. A refresh can be an edit.
+        <dl class="stats receipt-stats">{stats}</dl><p>ATS date signals, not proof of fake jobs. A refresh can be an edit.
         Confirm availability with the employer.</p>
-        <div class="cta">{seo.share_x(job.path, summary)}
+        <div class="cta"><a class="action primary" href="{escape(official)}" target="_blank" rel="noopener noreferrer nofollow"
+        data-event="apply">Open Official Listing ↗</a>{seo.share_x(job.path, summary)}
         {seo._share_links(job.path, "Download PNG", markdown, "Copy Markdown")}
         <a href="/check">Check another link</a></div>{alert}"""
     response = seo._cached(request, HTMLResponse(seo.public_page(job.path, label, summary, body, noindex=not known)), 1800)

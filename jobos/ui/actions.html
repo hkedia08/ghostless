@@ -40,6 +40,20 @@
       email: form.elements.email.value.trim(), scope_type: form.dataset.scope, scope_value: form.dataset.value,
       company: form.dataset.company || '', loc: form.dataset.loc || '', freshness: 'fresh_72h'
     };
+    function directoryTip(message) {
+      const link = document.createElement('a');
+      link.href = '/companies';
+      link.textContent = ' Browse the company directory';
+      status.replaceChildren(message, link);
+    }
+    if (check) {
+      let url;
+      try { url = new URL(body.url); } catch { url = null; }
+      if (url?.protocol !== 'https:' || /(^|\.)(linkedin\.com|indeed\.com|myworkdayjobs\.com)$/i.test(url.hostname)) {
+        directoryTip('Click Apply on the job site, then paste the official Greenhouse, Ashby, Lever or SmartRecruiters link.');
+        return;
+      }
+    }
     button.disabled = true;
     status.textContent = check ? 'Checking the official feed…' : 'Requesting confirmation…';
     try {
@@ -53,10 +67,7 @@
       }
       status.textContent = typeof result.detail === 'string' ? result.detail : 'Check the values and try again.';
       if (check && response.status === 422) {
-        const link = document.createElement('a');
-        link.href = '/companies';
-        link.textContent = ' Browse the company directory';
-        status.append(link);
+        directoryTip(status.textContent);
       }
       if (response.ok) form.reset();
     } catch {

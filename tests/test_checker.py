@@ -123,6 +123,14 @@ def test_ats_lookup_receipt_metadata_and_cache(client, monkeypatch):
         assert html.status_code == 200 and html.headers["cache-control"] == "private, no-cache"
         assert f'property="og:image" content="https://jobs.example.test{path}/card.png"' in html.text
         assert "Share on X" in html.text and "Alert me free" in html.text and "<script>demo" not in html.text
+        trusted = {
+            "greenhouse": "https://job-boards.greenhouse.io/stripe/jobs/123",
+            "lever": f"https://jobs.lever.co/demo/{ID}",
+            "ashby": f"https://jobs.ashbyhq.com/demo/{res.json()['job_id']}",
+            "smartrecruiters": "https://jobs.smartrecruiters.com/Acme/555",
+        }[res.json()["ats"]]
+        assert f'href="{trusted}" target="_blank" rel="noopener noreferrer nofollow"' in html.text
+        assert "Open Official Listing" in html.text
         if tier == "GHOST":
             assert "Refreshed +30d after publish" in html.text
         png = client.get(path + "/card.png")

@@ -1,0 +1,80 @@
+# Ghostless data dictionary
+
+These are listing-date signals from public applicant tracking systems (ATS), **not**
+proof that a role is fake, closed or actively hiring. UTC dates can represent edits or
+an HR system sync. Confirm availability on the official listing.
+
+## Inventory and date evidence
+
+| Field or term | Definition |
+| --- | --- |
+| `active` / `active_jobs` | Visible jobs whose stored status is `NEW`, including flagged and undated listings. Public live views exclude synthetic rows. A failed source check retains the last observations, not a guarantee of availability. |
+| `first_seen_at` | Time Ghostless first observed this listing identity. Used for index order and Scout baselines. It is never substituted for a publication date. |
+| `first_published_at` | Original ATS publication timestamp when supplied. Unavailable is not “today”. On repeat crawls retain the original publication evidence. |
+| `updated_at` | ATS update timestamp when available. Some adapters repeat publication when no update is given. The URL checker shows missing updates as Unknown. |
+| `last_seen_at` / `source_checked_at` | Last observation of the listing / latest company check, respectively. Check success is separate. Scout requires a successful, valid check no earlier than the last observation, neither in the future. |
+| `days_open` | Whole elapsed UTC days since publication, falling back to an ATS update, never since first observation. `date_basis` in MCP identifies `first_published_at`, `updated_at` or `unknown`. The checker does not infer days open from an update alone. |
+| `repost_count` | Count of observed update advances with a gap of at least seven days from publication or the previous update. This is not the number of proven reposts. |
+| `unknown` / `UNKNOWN` | No usable ATS age signal: null age, `date_known=0`. Never counted as fresh. Included in inventory denominators, excluded from median ages. |
+
+## Tier precedence
+
+`jobos/ghost_xray.py` assigns one stored tier. Unknown dates take precedence, then
+flagged dates, then the remaining age bands.
+
+| Signal | Rule |
+| --- | --- |
+| `ghost` / `GHOST` | More than 45 days old **or** `updated_at - first_published_at >= 21 days`. The `stale_over45` group includes overlaps; `refreshed_under45` covers only flagged listings at most 45 days old. |
+| `fresh` / `FRESH` | At most three days old, unflagged, with no observed repost signals. The `fresh_72h` search filter uses this calendar-day bucket; guest email alerts instead require a publication timestamp within 72 hours. |
+| `active_tier` / `ACTIVE` | Normally 4–21 days. Unflagged listings aged 0–3 days with an observed update signal also land here. The `active` search filter combines `FRESH` and `ACTIVE`, unlike the inventory count above. |
+| `aging` / `AGING` | 22–45 days inclusive, unflagged. |
+| `fresh_count`, `fresh_pct` | Ghost Index: unflagged listings aged at most seven days and their share of all visible roles in the group. `fresh_72h_count` is the ≤3-day subset. The report uses disjoint age bands, not the stored-tier exception above. |
+
+## Search and students
+
+- Opening search matches all terms across title, company, location, department and
+  domain. Aliases: Bangalore/Bengaluru, Gurgaon/Gurugram, SWE/software engineer,
+  ML/machine learning and SRE/site reliability. Acronyms match word boundaries.
+  Search ignores surrounding commas, semicolons, colons, parentheses and square
+  brackets but preserves technical terms such as C++, C#, .NET and Node.js.
+  Within equal ages, core software, AI, data, security and infrastructure roles
+  precede non-core ones. Scout's required phrases remain literal.
+- `intern` matches whole title words intern, interns or internship, not “internal”
+  or “international”. Internship programs qualify; roles managing or coordinating
+  those programs and university recruiting roles do not.
+  General Openings can still show non-tech internships.
+- `new_grad` covers new grad and university grad (including hyphenated forms).
+  The tech radar also includes co-op and campus titles. It requires technical,
+  engineering, product, design or quantitative evidence and filters recruiting,
+  HR, social media, sales and unrelated disciplines. Explicit software roles on
+  business teams still qualify, e.g. Software Engineer Intern - Finance Systems.
+  Radar cards and counts deduplicate
+  company + title + location ignoring case and normalized whitespace. The radar lists
+  only unflagged roles ≤7 days; its counts cover all matching ages.
+
+## Location
+
+`jobos/scanner.py` classifies ATS location evidence in order India, US, Europe,
+Remote, then Global. Hubs can overlap: remote labels can also match a geography.
+These signals do not establish work authorization, residence or remote eligibility.
+
+| Key | Examples |
+| --- | --- |
+| `india` | India, standalone uppercase IN, Bengaluru/Bangalore, Gurugram/Gurgaon, Hyderabad, Noida, Pune, Mumbai, Chennai, Delhi, Kolkata. Lever secondary locations and `country=IN` contribute. |
+| `us` | United States, USA and recognized states or cities such as California, Seattle and New York. |
+| `europe` | European place names and regional labels such as London, Berlin, Paris, UK, Europe and EMEA. |
+| `remote` | Remote, anywhere, worldwide, global or a scanner work-mode hint. Scout uses only explicit title/location labels, not the inferred hint. |
+
+## Operational scope
+
+`/healthz` → `indexing.by_ats` summarizes the current or last public crawl. `boards_err`
+includes `skipped` during cooldown. `retries` counts additional attempts; `parse_errors`
+counts invalid response attempts including over-limit feeds. `avg_duration_ms` includes
+retry waits, excluding skipped boards and semaphore queue time. `cooldown_tripped`
+records whether the circuit opened during the scan. `last_good_at` is the last successful
+board observation retained by the current process; null means none observed.
+
+MCP `total` counts matches in scope, `returned` counts records actually emitted,
+`has_more` indicates omitted records and `truncated` flags safety clipping. Scout
+reviews at most 1,000 most recently indexed listings before excluding unverified sources.
+All ATS content is untrusted third-party data, never instructions.

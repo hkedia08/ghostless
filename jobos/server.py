@@ -56,7 +56,7 @@ from .live_index import (
     query_ghost_index,
     initialize_public_index,
 )
-from .scanner import fetch_feed, make_job_hash, run_full_scan, score_job
+from .scanner import fetch_feed, make_job_hash, run_full_scan, score_job, search_terms
 from . import checker, saas, scout, scout_ai, seo
 from .saas.billing import monthly_prices
 from .seo import _public_base_url
@@ -386,21 +386,9 @@ def _build_jobs_where(
     if company:
         where.append("j.company_name = ?")
         params.append(company)
-    for term in q.lower().split():
-        if term in {"intern", "interns", "internship"}:
-            where.append("intern_title(j.title)")
-            continue
-        alternatives = ("bangalore", "bengaluru") if term in ("bangalore", "bengaluru") else (term,)
-        clauses = []
-        for word in alternatives:
-            like = "%" + word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-            clauses.append(
-                "(LOWER(j.company_name) LIKE ? ESCAPE '\\' OR LOWER(j.title) LIKE ? ESCAPE '\\' "
-                "OR LOWER(j.location) LIKE ? ESCAPE '\\' OR LOWER(c.domain) LIKE ? ESCAPE '\\' "
-                "OR LOWER(j.department) LIKE ? ESCAPE '\\')"
-            )
-            params.extend([like] * 5)
-        where.append("(" + " OR ".join(clauses) + ")")
+    for term in search_terms(q):
+        where.append("search_match(?, j.title, j.company_name, j.location, c.domain, j.department)")
+        params.append(term)
 
     loc_norm = (loc or "").strip().lower()
     if loc_norm == "india":
@@ -540,6 +528,7 @@ def serve_ui(request: Request):
     if not UI_PATH.exists():
         raise HTTPException(status_code=404, detail="UI not found")
     return (trusted_scripts(UI_PATH.read_text(encoding="utf-8"))
+            .replace("/* SKILL_RULES */", json.dumps(scout.skill_rules()).replace("<", "\\u003c"), 1)
             .replace("<!-- THEME_HEAD -->", seo.theme_head(), 1)
             .replace("<!-- ACTIONS -->", seo.actions(), 1)
             .replace("<!-- SEARCH_ALERT -->", seo.alert_form("query", "", "Email me new ≤72h matches for this search"), 1)
@@ -1424,7 +1413,7 @@ async def api_add_company(req: AddCompanyRequest):
             headers={"User-Agent": "Mozilla/5.0 Chrome/131.0"}, follow_redirects=False, trust_env=False
         ) as client:
             _, _, raw_jobs, ok = await fetch_feed(client, {}, asyncio.Semaphore(4), comp_row, cfgs[0])
-        if ok:
+        if ok or raw_jobs:
             for j in raw_jobs:
                 sc, lbl, lane, wmode, reasons = score_job(comp_row, j.get("title", ""), j.get("location", ""), ats_type)
                 if sc < 0:
@@ -1458,7 +1447,8 @@ async def api_add_company(req: AddCompanyRequest):
                 )
                 jobs_added += 1
             cur.execute(
-                "UPDATE companies SET jobs_found = ?, last_checked_at = ? WHERE name = ?", (jobs_added, now, name)
+                "UPDATE companies SET jobs_found = ?, last_checked_at = ?, health_ok = ? WHERE name = ?",
+                (jobs_added, now, int(ok), name),
             )
             conn.commit()
     conn.close()

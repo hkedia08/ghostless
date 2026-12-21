@@ -22,7 +22,7 @@ from .. import scout, seo
 from ..db import get_conn
 from ..ghost_xray import _safe_http_url, parse_iso_datetime
 from ..http_policy import client_ip, require_origin
-from ..scanner import INTERN_TITLE_RE
+from ..scanner import is_tech_student, search_match, search_terms
 from . import email
 from .data import token_hash
 from .routes import NO_STORE, RUNTIME, _json
@@ -174,7 +174,7 @@ def _fresh_jobs() -> list[dict]:
 def _matches(alert: dict, job: dict) -> bool:
     kind, value = alert["scope_type"], alert["scope_value"]
     if kind == "segment":
-        return bool(seo.STUDENT_ROLE.search(job["title"]))
+        return is_tech_student(job["title"])
     if kind == "company":
         return job["company_name"] == value
     query, company, loc = ("", "", value) if kind == "region" else (
@@ -187,16 +187,8 @@ def _matches(alert: dict, job: dict) -> bool:
         # The local skills handoff uses an explicit comma-separated list of alternatives.
         text = job["text"] + " " + (job["description_snippet"] or "").lower()
         return any(term.strip() in text for term in query.split(",") if term.strip())
-    for term in query.split():
-        if term in {"intern", "interns", "internship"}:
-            if not INTERN_TITLE_RE.search(job["title"]):
-                return False
-        elif term in {"bangalore", "bengaluru"}:
-            if not any(city in job["text"] for city in ("bangalore", "bengaluru")):
-                return False
-        elif term not in job["text"]:
-            return False
-    return True
+    return all(search_match(term, job["title"], job["company_name"], job["location"], job["domain"], job["department"])
+               for term in search_terms(query))
 
 
 def _deliver(db: Database, key: str, jobs: list[dict], *, initial: str = "") -> bool:

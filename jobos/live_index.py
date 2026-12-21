@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sqlite3
 import statistics
 import time
 from datetime import datetime, UTC, timedelta
@@ -14,6 +15,7 @@ from typing import Any
 import httpx
 
 from .bootstrap import norm_name
+from .crawl import CrawlPolicy, Oversized, Provider
 from .db import ROOT_DIR, get_conn, init_db, utc_now, visible_jobs_sql
 from .ghost_xray import (
     ALLOWED_ATS_HOSTS,
@@ -51,6 +53,7 @@ LIVE_INDEX_STATE: dict[str, Any] = {
     "last_finished_at": None,
     "last_duration_sec": None,
     "last_error": None,
+    "by_ats": {name: Provider().report() for name in ("greenhouse", "ashby", "lever", "smartrecruiters")},
 }
 
 def load_public_catalog(catalog_path: Path | None = None) -> list[dict[str, Any]]:
@@ -142,49 +145,29 @@ async def _fetch_single_board(
     client: httpx.AsyncClient,
     sem: asyncio.Semaphore,
     board: dict[str, Any],
+    policy: CrawlPolicy | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], bool]:
     url = validate_ats_url(board["url"])
     ats_type = str(board["ats_type"]).lower()
     cfg = {"type": ats_type, "slug": board.get("slug", ""), "url": url}
+
+    async def attempt(index: int) -> list:
+        async with client.stream("GET", url, timeout=10.0 if not index else 30.0,
+                                 follow_redirects=False, headers={"Accept-Encoding": "identity"}) as resp:
+            if resp.status_code != 200:
+                raise httpx.HTTPStatusError("Board unavailable", request=resp.request, response=resp)
+            if int(resp.headers.get("content-length", "0")) > MAX_BOARD_BYTES:
+                raise Oversized
+            body = bytearray()
+            async for chunk in resp.aiter_bytes(chunk_size=64 * 1024):
+                if len(body) + len(chunk) > MAX_BOARD_BYTES or resp.num_bytes_downloaded > MAX_BOARD_BYTES:
+                    raise Oversized
+                body.extend(chunk)
+        return parse_jobs_from_response(ats_type, cfg, body.decode("utf-8-sig"), 200, strict=True)
+
     async with sem:
-        for attempt in range(2):
-            try:
-                async with client.stream("GET", url, timeout=10.0 if attempt == 0 else 30.0,
-                                         follow_redirects=False, headers={"Accept-Encoding": "identity"}) as resp:
-                    if resp.status_code != 200:
-                        if (resp.status_code == 429 or resp.status_code >= 500) and attempt == 0:
-                            await asyncio.sleep(1.0)
-                            continue
-                        logger.warning("ATS board %s failed: HTTP %s", board["name"], resp.status_code)
-                        return (board, [], False)
-                    if int(resp.headers.get("content-length", "0")) > MAX_BOARD_BYTES:
-                        logger.warning("ATS board %s failed: response too large", board["name"])
-                        return (board, [], False)
-                    body = bytearray()
-                    async for chunk in resp.aiter_bytes(chunk_size=64 * 1024):
-                        if len(body) + len(chunk) > MAX_BOARD_BYTES or resp.num_bytes_downloaded > MAX_BOARD_BYTES:
-                            logger.warning("ATS board %s failed: response too large", board["name"])
-                            return (board, [], False)
-                        body.extend(chunk)
-                text = body.decode("utf-8-sig")
-                payload = json.loads(text)
-                key = {"greenhouse": "jobs", "ashby": "jobs", "smartrecruiters": "content"}.get(ats_type)
-                if ats_type == "lever":
-                    rows = payload
-                else:
-                    rows = payload.get(key) if isinstance(payload, dict) else None
-                if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
-                    raise ValueError("ATS response does not contain a valid listing collection")
-                jobs = parse_jobs_from_response(ats_type, cfg, text, resp.status_code)
-                if len(jobs) != len(rows) or any(not job.get("title") or not job.get("url") for job in jobs):
-                    raise ValueError("ATS response contains incomplete or invalid listings")
-                return (board, jobs, True)
-            except (httpx.HTTPError, ValueError, TypeError) as exc:
-                if attempt == 0:
-                    await asyncio.sleep(0.35)
-                else:
-                    logger.warning("ATS board %s failed (%s)", board["name"], type(exc).__name__)
-        return (board, [], False)
+        jobs = await (policy or CrawlPolicy()).fetch(ats_type, board["name"], attempt)
+        return board, jobs or [], jobs is not None
 
 
 def _persist_batch_results(
@@ -214,8 +197,9 @@ def _persist_batch_results(
             ok_boards += 1
             comp_matched = 0
             previous = {r["job_hash"]: r for r in cur.execute(
-                "SELECT job_hash, first_seen_at, first_published_at, updated_at, repost_count"
+                "SELECT job_hash, status, first_seen_at, first_published_at, updated_at, repost_count"
                 " FROM jobs WHERE company_name = ?", (cname,))}
+            unseen = {key for key, row in previous.items() if row["status"] == "NEW"}
             processed = set()
             cur.execute("UPDATE jobs SET is_new_this_run=0 WHERE company_name=? AND is_new_this_run=1", (cname,))
             for j in raw_jobs:
@@ -264,6 +248,7 @@ def _persist_batch_results(
                 if score < 0:
                     continue
 
+                unseen.discard(jhash)
                 region = classify_region(loc)
                 comp_matched += 1
                 jobs_upserted += 1
@@ -351,12 +336,16 @@ def _persist_batch_results(
                 "UPDATE companies SET health_ok=1, fail_streak=0, last_checked_at=?, jobs_found=? WHERE name=?",
                 (now, comp_matched, cname),
             )
-            cur.execute(
-                "UPDATE jobs SET status='CLOSED' WHERE company_name=? AND status='NEW' AND last_seen_at < ?",
-                (cname, now),
+            # Consecutive refreshes can share a second. Membership, not a timestamp tie, decides closure.
+            cur.executemany(
+                "UPDATE jobs SET status='CLOSED' WHERE job_hash=? AND status='NEW'",
+                ((key,) for key in unseen),
             )
 
         conn.commit()
+    except sqlite3.Error:
+        conn.rollback()
+        raise
     finally:
         conn.close()
     return (ok_boards, err_boards, jobs_upserted, new_jobs)
@@ -368,6 +357,7 @@ async def refresh_live_index(
     catalog_path: Path | None = None,
     max_boards: int | None = None,
     client: httpx.AsyncClient | None = None,
+    policy: CrawlPolicy | None = None,
 ) -> dict[str, Any]:
     """Crawl curated public ATS boards with bounded concurrency and SSRF allowlisting."""
     boards = load_public_catalog(catalog_path)
@@ -379,6 +369,10 @@ async def refresh_live_index(
     t0 = time.time()
     started = utc_now()
     bounded = max(1, min(12, int(concurrency)))
+    policy = policy or CrawlPolicy()
+    previous = LIVE_INDEX_STATE["by_ats"]
+    for name in ("greenhouse", "ashby", "lever", "smartrecruiters"):
+        policy.providers[name] = Provider(last_good_at=previous.get(name, {}).get("last_good_at"))
 
     LIVE_INDEX_STATE.update(
         {
@@ -387,8 +381,10 @@ async def refresh_live_index(
             "boards_done": 0,
             "boards_ok": 0,
             "boards_err": 0,
+            "live_jobs_indexed": 0,
             "last_started_at": started,
             "last_error": None,
+            "by_ats": policy.metrics(),
         }
     )
 
@@ -416,8 +412,31 @@ async def refresh_live_index(
         batch_size = 12
         for idx in range(0, len(boards), batch_size):
             batch = boards[idx : idx + batch_size]
-            batch_res = await asyncio.gather(*(_fetch_single_board(client, sem, b) for b in batch))
-            ok_b, err_b, upserted, new_j = await asyncio.to_thread(_persist_batch_results, batch_res)
+            results = await asyncio.gather(*(_fetch_single_board(client, sem, b, policy) for b in batch),
+                                           return_exceptions=True)
+            batch_res = []
+            for board, result in zip(batch, results, strict=True):
+                if isinstance(result, asyncio.CancelledError):
+                    raise result
+                if isinstance(result, Exception):
+                    logger.warning("Board fetch failed (%s)", type(result).__name__)
+                    policy.providers.setdefault(board["ats_type"].lower(), Provider()).boards_err += 1
+                    result = (board, [], False)
+                batch_res.append(result)
+            try:
+                ok_b, err_b, upserted, new_j = await asyncio.to_thread(_persist_batch_results, batch_res)
+            except sqlite3.Error:
+                # The batch transaction rolled back. Do not publish uncommitted successes.
+                for board, _, ok in batch_res:
+                    if ok:
+                        provider = board["ats_type"].lower()
+                        state = policy.providers[provider]
+                        state.boards_ok -= 1
+                        state.boards_err += 1
+                        state.last_good_at = LIVE_INDEX_STATE["by_ats"].get(provider, {}).get("last_good_at")
+                LIVE_INDEX_STATE.update(boards_err=total_err + len(batch), boards_done=idx + len(batch))
+                raise
+            LIVE_INDEX_STATE["by_ats"] = policy.metrics()
             total_ok += ok_b
             total_err += err_b
             total_jobs += upserted
@@ -435,6 +454,7 @@ async def refresh_live_index(
         logger.error("Live index refresh failed (%s)", type(exc).__name__)
         raise
     finally:
+        LIVE_INDEX_STATE["by_ats"] = policy.metrics()
         if own_client and client is not None:
             await client.aclose()
         duration = round(time.time() - t0, 2)
@@ -445,6 +465,7 @@ async def refresh_live_index(
 
     return {
         "boards_total": len(boards),
+        "by_ats": policy.metrics(),
         "boards_ok": total_ok,
         "boards_err": total_err,
         "jobs_indexed": total_jobs,

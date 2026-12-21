@@ -545,7 +545,8 @@ def test_india_student_ingestion_search_and_ranking(live_index):
     _persist_batch_results([*sources, (catalog["Agoda"], tech, True), (catalog["Zenoti"], swe, True)])
     snap = seo.rebuild_seo_snapshot()
     result = live_index.get("/api/jobs?q=intern&loc=india&page_size=100&sort=freshest").json()
-    assert result["total"] == snap.internships.total_open == len(cities) * 3 + 2
+    assert result["total"] == len(cities) * 3 + 2  # General search keeps genuine non-tech internships.
+    assert snap.internships.total_open == 1
     assert not any("Internal" in row["title"] or "International" in row["title"] for row in result["items"])
     assert snap.internships.jobs[0].title == result["items"][0]["title"] == "Software Engineer Intern"
     for grouped in ("true", "false"):
