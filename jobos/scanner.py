@@ -595,7 +595,7 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str | dict, status_
                         "title": j.get("title", ""),
                         "location": j.get("locationsText", ""),
                         "url": ep.career_url + ext_path,
-                        "external_job_id": ext_path.rstrip("/").split("/")[-1].rsplit("_", 1)[-1],
+                        "external_job_id": ext_path.removesuffix("/apply").rsplit("/", 1)[-1].rsplit("_", 1)[-1],
                         "posted_at": parsed.raw,
                         "first_published_at": parsed.exact_iso_date,
                         "updated_at": "",

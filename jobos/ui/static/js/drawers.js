@@ -1,8 +1,8 @@
-import { ICON, S, esc, safeUrl, toast } from './core.js';
+import { ICON, S, esc, toast } from './core.js';
 import { computeMatchesForJobs, extractSkills, parseResumeFileClientSide, setResumeText } from './resume-matcher.js';
 import {
-  displayLocation, freshnessBadge, freshnessExplanation, hasAtsDate, isExampleJob, listingAge,
-  observationHistory, recruiterUrl, referrerUrl, salaryLabel, sourceCheckExplanation
+  displayLocation, earlierListing, freshnessBadge, freshnessExplanation, hasAtsDate, isExampleJob, listingAge, listingLinks,
+  observationHistory, recruiterUrl, referrerUrl, salaryLabel, sourceCheckExplanation, sourceCheckNote
 } from './feeds-metrics.js';
 import { scoutTerms } from './career-scout.js';
 import { getLocalNotes, lockHelp, updateLocalTracker } from './storage.js';
@@ -97,6 +97,9 @@ export function openJobDetail(jobHash, trigger) {
   if (!j) return;
   const match = S.resumeText ? computeMatchesForJobs([j]).get(j.job_hash) : null;
   const notes = getLocalNotes(j.job_hash);
+  const {href, reference, fallback, review, label} = listingLinks(j);
+  const prior = earlierListing(j);
+  const original = href ? `<a class="pill-btn" href="${href}" target="_blank" rel="noopener noreferrer" data-event="apply">${label} ${ICON.ext}</a>` : '';
   const dm = `Hi! I saw the ${j.title} opening at ${j.company_name}${j.location ? ` (${j.location})` : ''}. Would you be open to a referral? ${j.url}`;
 
   const html = `
@@ -108,17 +111,25 @@ export function openJobDetail(jobHash, trigger) {
       ${salaryLabel(j)}
     </div>
 
+    ${review || fallback ? `<div class="panel">
+      <div class="panel-title">Find this role</div>
+      ${reference ? `<p class="listing-evidence">Posting reference: <strong>${esc(reference)}</strong></p>` : ''}
+      <p class="listing-evidence">${review ? esc(sourceCheckNote(j)) : ''} ${!href ? 'Job-specific link unavailable.' : ''}
+        If the link fails or shows another job, search by title and location. Match the employer’s job ID before applying.</p>
+      <div class="card-actions">${fallback}${review ? original : ''}</div>
+    </div>` : ''}
+
     <div class="panel">
       <div class="panel-title">Listing date evidence</div>
-      <p class="listing-evidence">${esc(freshnessExplanation(j))} ${esc(sourceCheckExplanation(j))}</p>
+      <p class="listing-evidence">${esc(freshnessExplanation(j))} ${esc(sourceCheckExplanation(j, !review))}</p>
       ${isExampleJob(j) ? '' : listingTimeline(j.first_published_at, j.updated_at)}
       ${observationHistory(j)}
       <div class="xray-grid">
-        <div class="xray-cell"><div class="k">ATS Age Signal</div><div class="v">${hasAtsDate(j) && listingAge(j) !== null ? listingAge(j) + (j.age_clamped ? '+ days' : ' days') : 'Unknown'}</div></div>
+        <div class="xray-cell"><div class="k">${prior ? 'Earlier age signal' : 'ATS Age Signal'}</div><div class="v">${hasAtsDate(j) && listingAge(j) !== null ? listingAge(j) + (j.age_clamped ? '+ days' : ' days') : 'Unknown'}</div></div>
         <div class="xray-cell"><div class="k">Update Signals</div><div class="v">${j.repost_count || 0}x</div></div>
       </div>
       <p class="listing-evidence">ATS date signals, not proof of fake jobs. An update can provide an age signal when publication is unknown. Update signals can also be edits, not reposts.</p>
-      ${!isExampleJob(j) && safeUrl(j.url) ? `<form class="check-form" method="post"><input type="hidden" name="url" value="${esc(j.url)}">
+      ${href && j.ats_type !== 'workday' ? `<form class="check-form" method="post"><input type="hidden" name="url" value="${esc(j.url)}">
         <button class="pill-btn" type="submit">Receipt Card</button><span role="status"></span></form>` : ''}
     </div>
 
@@ -143,9 +154,9 @@ export function openJobDetail(jobHash, trigger) {
       </div>` : ''}
 
     <div class="panel">
-      <div class="panel-title">Direct Apply &amp; Warm Referral</div>
+      <div class="panel-title">${review ? 'Warm Referral' : 'Direct Apply &amp; Warm Referral'}</div>
       <div class="card-actions">
-        ${isExampleJob(j) ? '<p class="saved-search-note">Example only, not an available application.</p>' : safeUrl(j.url) ? `<a class="pill-btn primary" href="${safeUrl(j.url)}" target="_blank" rel="noopener noreferrer" data-event="apply">Direct ATS Apply ${ICON.ext}</a>` : '<span>Link unavailable</span>'}
+        ${isExampleJob(j) ? '<p class="saved-search-note">Example only, not an available application.</p>' : !review ? `<a class="pill-btn primary" href="${href}" target="_blank" rel="noopener noreferrer" data-event="apply">Direct ATS Apply ${ICON.ext}</a>` : ''}
         <a class="pill-btn" href="${esc(referrerUrl(j.company_name, j.location))}" target="_blank" rel="noopener noreferrer" data-event="referral_click">${ICON.users} Find Engineers ${ICON.ext}</a>
         <a class="pill-btn" href="${esc(recruiterUrl(j.company_name))}" target="_blank" rel="noopener noreferrer" data-event="referral_click">Recruiters &amp; EMs ${ICON.ext}</a>
         <button class="pill-btn" data-dm="${esc(dm)}">${ICON.copy} Copy DM</button>

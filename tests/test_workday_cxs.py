@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
+import xml.etree.ElementTree as ET
 from contextlib import asynccontextmanager, closing
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -112,6 +113,65 @@ def test_validate_workday_listing_path() -> None:
     ):
         with pytest.raises(ValueError):
             wd.listing_path(bad_path)
+
+
+def test_workday_apply_paths_keep_distinct_posting_references():
+    paths = ["/job/City/Role_R-700002-1/apply", "/job/City/Role_R-700002/apply"]
+    postings = [{"title": "Engineer", "externalPath": path} for path in paths]
+    jobs = scanner.parse_jobs_from_response("workday", BOARD, {"jobPostings": postings}, 200, strict=True)
+    assert [j["external_job_id"] for j in jobs] == ["R-700002-1", "R-700002"]
+    assert [j["url"] for j in jobs] == [BOARD["career_url"] + path for path in paths]
+
+
+def test_retained_requisitions_never_displace_observed_roles_or_become_closed_by_inference(live_env, monkeypatch):
+    def refresh(ago, postings, *, complete=False, ok=True):
+        jobs = scanner.parse_jobs_from_response("workday", BOARD, {"jobPostings": postings}, 200, strict=True)
+        stamp = history._stamp(REF_NOW - timedelta(hours=ago))
+        with monkeypatch.context() as clock:
+            clock.setattr(live, "utc_now", lambda: stamp)
+            live._persist_batch_results([({**BOARD, "truncated": not complete}, jobs, ok)])
+        return seo.rebuild_seo_snapshot().companies["nvidia"]
+
+    first = dict(_posting(1, "Pune", "Posted Today"), title="Software Engineer")
+    old = dict(_posting(2, "Pune", "Posted Today"), title="Data Engineer")
+    current = dict(_posting(3, "Pune", "Posted 2 Days Ago"), title=first["title"])
+    first_url, old_url, current_url = [BOARD["career_url"] + j["externalPath"] for j in (first, old, current)]
+    with TestClient(app) as client:
+        refresh(30, [first, old])
+        snap = refresh(6, [current])
+        assert snap.total_open == 3 and [j.url for j in snap.jobs] == [current_url, old_url]
+        for grouped in ("true", "false"):
+            data = client.get("/api/jobs", params={"one_per_company": grouped, "sort": "freshest",
+                                                   "freshness": "fresh_72h"}).json()
+            assert data["total"] == (1 if grouped == "true" else 3)
+            assert data["items"][0]["url"] == current_url
+        for path in ("/companies/nvidia", "/jobs/india"):
+            html = client.get(path).text
+            assert current_url in html and old_url in html and first_url not in html
+            assert "Not seen in the latest partial check" in html and "Try original link" in html
+            before_cards, *cards = html.split('<article class="job-listing">')
+            search = f'href="{BOARD["career_url"]}"'
+            assert search in cards[1] and "Try original link" in cards[1]
+            if path.startswith("/companies"):
+                assert search in before_cards and search not in cards[0]
+            else:
+                assert search in cards[0]
+        response = client.get("/api/feed.xml?company=NVIDIA&freshness=fresh_72h")
+        items = ET.fromstring(response.content).findall("./channel/item")
+        assert [item.findtext("link") for item in items] == [current_url, old_url]
+        assert items[0].findtext("category") == "FRESH"
+        assert items[1].findtext("category") == "UNCONFIRMED"
+        assert "0d" not in items[1].findtext("title") and "last seen" in items[1].findtext("title")
+        assert items[1].find("pubDate") is None
+        failed = refresh(3, [], ok=False)
+        assert failed.total_open == 3 and failed.truncated
+        assert "Direct Apply" not in client.get("/companies/nvidia").text
+        feed = client.get("/api/feed.xml?company=NVIDIA&freshness=fresh_72h")
+        assert feed.headers["etag"] != response.headers["etag"]
+        assert all(item.findtext("category") == "UNCONFIRMED" for item in ET.fromstring(feed.content).findall("./channel/item"))
+        recovered = refresh(0, [first], complete=True)
+        assert recovered.total_open == 1 and recovered.jobs[0].url == first_url
+        assert "Direct Apply" in client.get("/companies/nvidia").text
 
 
 @pytest.mark.parametrize(

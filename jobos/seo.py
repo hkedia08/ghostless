@@ -26,8 +26,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from . import cards
 from .db import active_db_path, get_conn, utc_now
 from .ghost_xray import _safe_http_url, compute_company_grade, parse_iso_datetime
-from .http_policy import script_nonce, trusted_scripts
-from .live_index import LIVE_INDEX_STATE, company_summaries, flagged_split
+from .http_policy import career_host, script_nonce, trusted_scripts
+from .live_index import LIVE_INDEX_STATE, RETAINED_SQL, company_summaries, flagged_split
 from .scanner import (
     EUROPE_LOC_RE, INDIA_LOC_RE, REMOTE_LOC_RE, SOFTWARE_ROLE, US_ONLY_RE, is_tech_student,
     listing_identity, normalize_location,
@@ -148,6 +148,8 @@ class JobCard:
     _updated: str = ""
     _workday_label: str = ""
     _observed: str = ""
+    _retained: str = ""
+    _career_url: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -398,6 +400,7 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
         aliases = {r[0].lower(): r[1] for r in conn.execute("SELECT alias, company_slug FROM company_slug_aliases")}
         ext_index = ExtLookupIndex(rows, aliases)
         boards = {r["name"]: r["ats_slug"] for r in rows}
+        careers = {r["name"]: r["career_url"] for r in rows if career_host(r["career_url"] or "")}
         slugs = {r["name"]: r["slug"] or canonical_slug(r["name"]) for r in rows}
         platforms = {r["name"]: (r["ats_type"] or "").lower() for r in rows}
         greenhouse = {r["name"]: r["ats_slug"] for r in rows if r["ats_type"] == "greenhouse" and r["ats_slug"]}
@@ -406,11 +409,13 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
         close_stats = dict(conn.execute("SELECT ats_type,median_days FROM history_close_stats"))
         summaries = {r["company_name"]: r for r in company_summaries(conn, public=True)}
         now = datetime.now(UTC)
-        for job in conn.execute("""
-            SELECT company_name, title, location, region, work_mode, salary_text, ats_type, url, freshness_tier, days_open, date_known,
-                   first_published_at, updated_at, posted_at, last_seen_at, external_job_id, repost_count, age_floor_since
-            FROM jobs WHERE status='NEW' AND is_synthetic=0
-            ORDER BY date_known DESC, CASE freshness_tier WHEN 'FRESH' THEN 0 WHEN 'ACTIVE' THEN 1 WHEN 'AGING' THEN 2
+        for job in conn.execute(f"""
+            SELECT j.company_name, j.title, j.location, j.region, j.work_mode, j.salary_text, j.ats_type, j.url,
+                   j.freshness_tier, j.days_open, j.date_known, j.first_published_at, j.updated_at, j.posted_at,
+                   j.last_seen_at, j.external_job_id, j.repost_count, j.age_floor_since, c.truncated, c.fail_streak,
+                   {RETAINED_SQL} AS retained
+            FROM jobs j JOIN companies c ON c.name=j.company_name WHERE j.status='NEW' AND j.is_synthetic=0
+            ORDER BY retained, date_known DESC, CASE freshness_tier WHEN 'FRESH' THEN 0 WHEN 'ACTIVE' THEN 1 WHEN 'AGING' THEN 2
                      WHEN 'GHOST' THEN 3 ELSE 4 END, days_open ASC NULLS LAST, tech_priority(title) DESC,
                      (NULLIF(first_published_at, '') IS NOT NULL) DESC, fit_score DESC, job_hash"""):
             slug = slugs.get(job["company_name"])
@@ -435,14 +440,19 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
             tier = job["freshness_tier"] if job["date_known"] else "UNKNOWN"
             loc = normalize_location(job["location"])
             workday = job["ats_type"] == "workday" and not (pub or upd)
-            seen = parse_timestamp(job["last_seen_at"], now) if workday else None
+            seen = parse_timestamp(job["last_seen_at"], now) if workday or job["retained"] else None
+            retained = ""
+            if job["retained"]:
+                retained = ("Not seen in the latest partial check" if job["truncated"] and not job["fail_streak"]
+                            else "Latest source check failed")
             card = JobCard(job["title"], job["company_name"], loc, url, tier,
                            job["days_open"] if job["date_known"] else None, gap, job["work_mode"] or "",
                            job["salary_text"] or "", job["ats_type"] or "", bool(job["age_floor_since"]),
                            _published=pub.date().isoformat() if pub else "",
                            _updated=upd.date().isoformat() if upd and upd != pub else "",
                            _workday_label=job["posted_at"] if workday else "",
-                           _observed=seen.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC") if seen else "")
+                           _observed=seen.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC") if seen else "",
+                           _retained=retained, _career_url=careers.get(job["company_name"], ""))
             ext_index.add(card, job, slug, boards[job["company_name"]])
             if len(examples) < 3 and card.days_open is not None and card.company_name in healthy:
                 label = ""
@@ -1074,8 +1084,33 @@ def _listing_signal(job: JobCard) -> tuple[str, str, str]:
     return "unknown", label, f"Workday reported {signal} {when}. Publication date unconfirmed."
 
 
-def _job_listing(job: JobCard) -> str:
+def _career_search(name: str, url: str) -> str:
+    return (f'<a href="{escape(url)}" target="_blank" rel="noopener noreferrer nofollow">'
+            f'Search {escape(name)} careers ↗</a>')
+
+
+# The frozen card includes its evidence, status and both URLs. Never cache the nonce-bearing page.
+@lru_cache(maxsize=512)
+def _job_listing(job: JobCard, shared_career: str = "") -> str:
     tone, age, evidence = _listing_signal(job)
+    if job._retained:
+        if tone != "unknown":
+            tone, age = "unknown", "EARLIER LISTING"
+        evidence = f"{job._retained}. Availability unconfirmed. {evidence}"
+        if job._observed and job._observed not in evidence:
+            evidence += f" Last seen {job._observed}."
+    career = job._career_url
+    workday = job.ats_type == "workday"
+    listing = not career or (job.url.startswith(career + "/job/") if workday else job.url.rstrip("/") != career.rstrip("/"))
+    if workday and listing and (ref := re.search(r"_([A-Za-z0-9][A-Za-z0-9.-]{0,79})(?:/apply)?$", job.url)):
+        evidence += f" Posting reference: {ref[1]}."
+    label = "Try original link" if job._retained else "Direct Apply"
+    action = (f'<a class="action{"" if job._retained else " primary"} apply-link" data-event="apply" '
+              f'href="{escape(job.url)}" rel="noopener noreferrer nofollow" target="_blank" '
+              f'aria-label="{label} for {escape(job.title)} at {escape(job.company_name)} (opens in a new tab)">'
+              f'{label} ↗</a>') if listing else '<span>Job-specific link unavailable</span>'
+    if career and (job._retained or not listing or (workday and career != shared_career)):
+        action = f'<div class="listing-links">{action}{_career_search(job.company_name, career)}</div>'
     suffix = f" ({job.work_mode})"
     place = job.location[:-len(suffix)] if job.work_mode and job.location.lower().endswith(suffix.lower()) else job.location
     place = ",".join(part for part in place.split(",") if part.strip().lower() not in {"", "blank"}).strip()
@@ -1088,9 +1123,7 @@ def _job_listing(job: JobCard) -> str:
         f'<div class="listing-tags"><span class="badge signal fx-{tone}">{escape(age)}</span>{mode}'
         f'<span class="badge">{escape(_source(job.ats_type))}</span>{salary}</div>'
         f'<p class="date-evidence">{escape(evidence)}</p></div>'
-        f'<a class="action primary apply-link" data-event="apply" href="{escape(job.url)}" rel="noopener noreferrer nofollow" target="_blank" '
-        f'aria-label="Direct Apply for {escape(job.title)} at {escape(job.company_name)} (opens in a new tab)">'
-        'Direct Apply ↗</a></article>'
+        f'{action}</article>'
     )
 
 
@@ -1238,6 +1271,7 @@ def listing_page(request: Request, slug: str):
     extra = ""
     share = ""
     sample = ""
+    shared_career = ""
     if isinstance(record, CompanySeoRecord):
         from .saas import RUNTIME
 
@@ -1291,6 +1325,9 @@ def listing_page(request: Request, slug: str):
         if len(record.jobs) < record.total_open:
             sample = (f'<p class="signal-summary">Showing {len(record.jobs):,} of {record.total_open:,} indexed listings. '
                       'This preview groups matching titles and locations and shows up to 50.</p>')
+        if record.ats_type == "workday" and career_host(record.career_url) and any(not j._retained for j in record.jobs):
+            shared_career = record.career_url
+            sample += f'<p class="signal-summary">Listing moved? {_career_search(record.name, shared_career)}</p>'
         peers = [c for c in snap.companies.values() if c.slug != key and c.total_open
                  and (c.tier == record.tier or (c.domain and c.domain == record.domain))][:6]
     else:
@@ -1316,7 +1353,7 @@ def listing_page(request: Request, slug: str):
     items = []
     for job in record.jobs:
         items.append((job.title, job.url))
-        body += _job_listing(job)
+        body += _job_listing(job, shared_career)
     if not items:
         body += "<p>No current listings to show. Check the employer’s site for availability.</p>"
     if peers:

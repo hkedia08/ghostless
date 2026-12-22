@@ -645,7 +645,7 @@ def test_company_dates_and_free_alert_jump_are_not_delivery_counts(live, outbox,
     expect(page.locator(".alert-form")).to_have_count(0)
     accounts.no_horizontal_overflow(page)
     page.get_by_role("link", name="Search & filter").click()
-    expect(page.locator(".job-card").first).to_contain_text(f"Same-day label · {seen:%Y-%m-%d}")
+    expect(page.locator(".job-card").first).to_contain_text(f"Last seen · {seen:%Y-%m-%d}")
     expect(page.locator(".job-card").first).not_to_contain_text("FRESH · 0d")
     expect(page.locator("#inspector .alert-form")).to_have_count(0)
 

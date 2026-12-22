@@ -45,6 +45,12 @@ if not PUBLIC_INDEX_PATH.exists():
 DEFAULT_REFRESH_INTERVAL_HOURS = 6.0
 DEFAULT_CONCURRENCY = 10
 PUBLIC_PROVIDERS = ("greenhouse", "ashby", "lever", "smartrecruiters", "workday")
+# A bounded check marks the board unhealthy but still confirms the rows it actually saw.
+# Failure preserves the preceding truncation flag. Neither case authorizes closing unseen jobs.
+RETAINED_SQL = """CASE WHEN c.fail_streak > 0 THEN 1
+    WHEN c.truncated = 1 THEN CASE WHEN j.last_seen_at = c.last_checked_at
+        AND julianday(j.last_seen_at) <= julianday('now') THEN 0 ELSE 1 END
+    ELSE c.health_ok IS NOT 1 END"""
 MAX_BOARD_BYTES = 15 * 1024 * 1024
 logger = logging.getLogger(__name__)
 

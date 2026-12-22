@@ -47,7 +47,8 @@ _SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
 _INVALID = ("This isn’t a supported job link. On LinkedIn, Indeed, Workday or the company site, click Apply. "
             "If it opens Greenhouse, Lever, Ashby or SmartRecruiters, copy that HTTPS job link here.")
 MAX_DISCOVERED_BOARDS = 5000
-_NOT_FOUND = "The ATS did not return this listing. Check the job link; this does not prove the role closed."
+_NOT_FOUND = ("The ATS did not return this listing. Search the employer’s careers site for the job ID. "
+              "This does not prove the role closed.")
 
 
 @lru_cache(maxsize=1)
@@ -145,7 +146,7 @@ def _verdict(ats: str, slug: str, job_id: str, item: dict) -> Verdict:
         "smartrecruiters": ("name", "releasedDate", "updatedDate"),
     }[ats]
     title = item.get(title_key)
-    if not isinstance(title, str) or not title.strip() or str(item.get("id", job_id)).lower() != job_id:
+    if not isinstance(title, str) or not title.strip() or str(item.get("id")).lower() != job_id:
         raise ValueError("Invalid ATS listing")
     published, updated = _date(item.get(first)), _date(item.get(last))
     signal = compute_ghost_xray(published, updated, None)
@@ -337,8 +338,14 @@ def receipt(request: Request, ats: str, slug: str, job_id: str):
     except HTTPException as exc:
         if image:
             raise
-        return HTMLResponse(seo.public_page("/check", "Listing unavailable", "Job date check unavailable",
-                            f'<p>{escape(exc.detail)}</p><a href="/check">Check another link</a>', noindex=True),
+        recovery = ""
+        board = _catalog().get((ats, slug.lower()))
+        if board and exc.detail != _INVALID and career_host(board.get("career_url", "")):
+            recovery = (f'<p>Job ID: {escape(job_id)} · <a href="{escape(board["career_url"])}" '
+                        f'target="_blank" rel="noopener noreferrer nofollow">Search {escape(board["name"])} careers ↗</a></p>')
+        title = "Listing not returned" if exc.detail == _NOT_FOUND else "Could not verify this link"
+        return HTMLResponse(seo.public_page("/check", title, "Job date check unavailable",
+                            f'<p>{escape(exc.detail)}</p>{recovery}<a href="/check">Check another link</a>', noindex=True),
                             status_code=exc.status_code, headers={"Cache-Control": "no-store", **(exc.headers or {})})
     known = (job.ats, job.slug.lower()) in _catalog()
     if image:

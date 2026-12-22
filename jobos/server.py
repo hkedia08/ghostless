@@ -53,6 +53,7 @@ from .ghost_xray import _safe_http_url, parse_iso_datetime
 from .http_policy import STATIC_DIR, asset_version, client_ip, require_origin, script_nonce, trusted_scripts
 from .live_index import (
     LIVE_INDEX_STATE,
+    RETAINED_SQL,
     live_index_background_loop,
     query_ghost_index,
     initialize_public_index,
@@ -549,6 +550,10 @@ def _seo_metadata(path: str) -> str:
         limits = {c.slug: c.grade_limit for c in snap.companies.values() if c.total_open and c.grade_limit}
         metadata.append(f'<meta name="ghostless-grade-limits" data-snapshot="{html_escape(snap.generated_at)}" '
                         f'content="{html_escape(json.dumps(limits, separators=(",", ":")))}">')
+        # These feeds can need a recovery link even before the company picker loads.
+        careers = {c.name: c.career_url for c in snap.companies.values()
+                   if (c.ats_type == "workday" or c.truncated or not c.health_ok) and career_host(c.career_url)}
+        metadata.append(f'<meta name="ghostless-careers" content="{html_escape(json.dumps(careers, separators=(",", ":")))}">')
     metadata.append(seo.site_verification())
     return "\n".join(metadata)
 
@@ -803,13 +808,13 @@ def api_rss_feed(
         cursor = conn.execute(
             f"""
             SELECT j.job_hash, j.company_name, j.title, j.location, j.region, j.ats_type, j.url,
-                   j.first_published_at, j.age_floor_since,
+                   j.first_published_at, j.age_floor_since, j.last_seen_at, {RETAINED_SQL} AS retained,
                    j.days_open, j.freshness_tier, j.repost_count, j.ghost_reason,
                    j.fit_score, j.work_mode, j.salary_text, j.department
             FROM jobs j
             JOIN companies c ON c.name = j.company_name
             WHERE {where_sql}
-            ORDER BY j.date_known DESC, j.days_open ASC NULLS LAST, tech_priority(j.title) DESC,
+            ORDER BY retained, j.date_known DESC, j.days_open ASC NULLS LAST, tech_priority(j.title) DESC,
                      (NULLIF(j.first_published_at, '') IS NOT NULL) DESC, j.fit_score DESC, j.job_hash
             """,
             params,
@@ -859,6 +864,10 @@ def api_rss_feed(
         pub_date = f"      <pubDate>{format_datetime(pub_dt)}</pubDate>\n" if pub_dt else ""
         tier_label = r["freshness_tier"] or "ACTIVE"
         days = f"{r['days_open']}{'+' if r['age_floor_since'] else ''}d" if r["days_open"] is not None else "age unknown"
+        if r["retained"]:
+            seen = scout.parse_timestamp(r["last_seen_at"], datetime.now(UTC))
+            tier_label = "UNCONFIRMED"
+            days = f"last seen {seen.astimezone(UTC):%Y-%m-%d} UTC" if seen else "last seen unknown"
         desc_bits = [
             f"{r['company_name']} — {r['title']}",
             f"Location: {normalize_location(r['location'], r['work_mode']) or 'Unspecified'}",
@@ -867,6 +876,8 @@ def api_rss_feed(
         ]
         if r["salary_text"]:
             desc_bits.append(f"Comp: {r['salary_text']}")
+        if r["retained"]:
+            desc_bits.append("Earlier observation only. Check the original listing with the employer; not known closed.")
         if r["ghost_reason"]:
             desc_bits.append(f"Signal: {r['ghost_reason']}")
         item_title = f"[{tier_label} · {days}] {r['company_name']}: {r['title']}"
@@ -1083,7 +1094,7 @@ def _query_job_rows(
         cte = f"""
             WITH ranked AS (
                 SELECT {cols},
-                       ROW_NUMBER() OVER (PARTITION BY j.company_name ORDER BY {rank_order}) AS rn
+                       ROW_NUMBER() OVER (PARTITION BY j.company_name ORDER BY {RETAINED_SQL}, {rank_order}) AS rn
                 FROM jobs j
                 JOIN companies c ON c.name = j.company_name
                 WHERE {where_sql}
@@ -1102,8 +1113,10 @@ def _query_job_rows(
             "freshest": "j.days_open ASC NULLS LAST, tech_priority(j.title) DESC, j.repost_count ASC, j.fit_score DESC, j.company_name ASC, j.job_hash",
             "newest": "j.days_open ASC NULLS LAST, tech_priority(j.title) DESC, j.first_seen_at DESC, j.fit_score DESC, j.job_hash",
             "score": "j.is_new_this_run DESC, j.fit_score DESC, j.days_open ASC, j.company_name ASC",
-            "company": "j.company_name ASC, j.days_open ASC, j.fit_score DESC",
+            "company": f"j.company_name ASC, {RETAINED_SQL}, j.days_open ASC, j.fit_score DESC",
         }.get(sort, "j.fit_score DESC, j.days_open ASC")
+        if sort != "company":
+            order_sql = f"{RETAINED_SQL}, {order_sql}"
         total = conn.execute(
             f"SELECT COUNT(*) FROM jobs j JOIN companies c ON c.name = j.company_name WHERE {where_sql}",
             params,

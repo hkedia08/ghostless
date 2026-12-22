@@ -476,6 +476,51 @@ def test_company_workday_evidence_follows_each_observation_not_a_failed_check(li
     assert "No publication dates" in live_index.get("/companies/nvidia").text
 
 
+def test_public_card_reuse_keeps_request_nonces_and_tracks_each_changed_field(live_index, monkeypatch):
+    board = next(b for b in load_public_catalog() if b["name"] == "NVIDIA")
+    path = "/companies/nvidia"
+    url = board["career_url"] + "/job/Pune/Systems_R-123-1"
+    role = dict(title="Systems & Tools", location="Pune", url=url, external_job_id="R-123-1",
+                posted_at="Posted Today", first_published_at="", age_days_fallback=0)
+    with monkeypatch.context() as clock:
+        clock.setattr("jobos.live_index.utc_now", lambda: "2025-01-02T09:00:00Z")
+        _persist_batch_results([(board, [role], True)])
+    seo.rebuild_seo_snapshot()
+    original = live_index.get(path)
+    with monkeypatch.context() as warm:
+        warm.setattr(seo, "_listing_signal", lambda *_: pytest.fail("Repeated public card was rebuilt"))
+        warm.setenv("PUBLIC_BASE_URL", "https://second.example.test")
+        repeated = live_index.get(path)
+    assert "https://second.example.test/companies/nvidia" in repeated.text
+    nonces = []
+    for response in (original, repeated):
+        assert response.headers["cache-control"] == "private, no-cache"
+        [nonce] = {attrs["nonce"] for tag, attrs in PageMetadata(response.text).tags if tag == "script"}
+        assert f"'nonce-{nonce}'" in response.headers["content-security-policy"]
+        nonces.append(nonce)
+    assert nonces[0] != nonces[1]
+    assert "Systems &amp; Tools" in original.text and "2025-01-02 09:00 UTC" in original.text
+
+    def change(sql, value):
+        with closing(get_conn()) as conn, conn:
+            conn.execute(sql, (value, board["name"]))
+        seo.rebuild_seo_snapshot()
+        return live_index.get(path).text.split('<article class="job-listing">')[1].split("</article>")[0]
+
+    failed = change("UPDATE companies SET health_ok=? WHERE name=?", 0)
+    assert "Try original link" in failed and "Direct Apply" not in failed
+    seen = change("UPDATE jobs SET last_seen_at=? WHERE company_name=?", "2025-01-03T09:00:00Z")
+    assert "2025-01-03 09:00 UTC" in seen and "2025-01-02" not in seen
+    renamed = change("UPDATE jobs SET title=? WHERE company_name=?", "New <Engineer>")
+    assert "New &lt;Engineer&gt;" in renamed and "Systems &amp; Tools" not in renamed
+    moved = url.replace("Systems", "New")
+    updated = change("UPDATE jobs SET url=? WHERE company_name=?", moved)
+    assert moved in updated and url not in updated
+    other = "https://careers.example.test/new"
+    root = change("UPDATE companies SET career_url=? WHERE name=?", other)
+    assert f'href="{other}"' in root and board["career_url"] not in root and "Job-specific link unavailable" in root
+
+
 def test_partial_feed_retains_publication_evidence_and_grade_returns_on_recovery(live_index):
     from jobos.saas import alerts
 

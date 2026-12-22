@@ -1,5 +1,7 @@
 import { LS_KEYS, S, SKILL_LEXICON, esc, pingEvent, toast } from './core.js';
+import { listingLinks, workdayReference } from './feeds-metrics.js';
 import { cancelPendingSearch, switchView } from './search-ui.js';
+import { atsTime } from './timeline.js';
 
 /* ---- 100% Browser-Local Visitor Tracker ---- */
 function readLocalTracker() {
@@ -27,7 +29,7 @@ export function loadLocalTracker() {
   }
   updateTrackerBadge();
 }
-export async function updateLocalTracker(jobHash, mutate) {
+async function writeTracker(mutate) {
   try {
     return await withBrowserLock(LS_KEYS.tracker, () => {
       let tracker;
@@ -36,11 +38,8 @@ export async function updateLocalTracker(jobHash, mutate) {
         toast('Tracker could not be read. Existing browser data was not changed.');
         return null;
       }
-      const next = mutate(tracker[jobHash]);
-      if (next) {
-        tracker[jobHash] = next;
-        localStorage.setItem(LS_KEYS.tracker, JSON.stringify(tracker));
-      }
+      const next = mutate(tracker);
+      if (next) localStorage.setItem(LS_KEYS.tracker, JSON.stringify(tracker));
       S.tracker = tracker;
       updateTrackerBadge();
       return next || null;
@@ -50,6 +49,42 @@ export async function updateLocalTracker(jobHash, mutate) {
     return null;
   }
 }
+export function updateLocalTracker(jobHash, mutate) {
+  return writeTracker(tracker => {
+    const next = mutate(tracker[jobHash]);
+    if (next) tracker[jobHash] = next;
+    return next;
+  });
+}
+
+function newerObservation(entry, job) {
+  const saved = entry?.job;
+  if (!saved || !['SAVED', 'APPLIED'].includes(entry.status) || saved.job_hash !== job.job_hash ||
+      saved.company_name !== job.company_name || saved.ats_type !== job.ats_type) return false;
+  const previous = atsTime(saved.last_seen_at);
+  const seen = atsTime(job.last_seen_at);
+  if (previous === null || seen === null || seen <= previous || seen !== atsTime(job.source_last_checked_at) ||
+      job.source_fail_streak > 0 || !(job.source_health_ok === 1 || job.source_truncated === 1)) return false;
+  const {href, reference} = listingLinks(job);
+  return !!href && (job.ats_type !== 'workday' || (!!reference && reference === workdayReference(saved)));
+}
+
+// Reuse public rows already returned to Openings. Recheck inside one lock; don't reorder or resave the user's entries.
+export function refreshTrackedListings(items) {
+  const updates = items.filter(job => newerObservation(S.tracker[job.job_hash], job));
+  if (!updates.length) return;
+  return writeTracker(tracker => {
+    let changed = false;
+    for (const job of updates) {
+      const entry = tracker[job.job_hash];
+      if (!newerObservation(entry, job)) continue;
+      entry.job = job;
+      changed = true;
+    }
+    return changed;
+  });
+}
+
 export function getLocalStatus(jobHash) {
   return (S.tracker[jobHash] && S.tracker[jobHash].status) || 'NEW';
 }

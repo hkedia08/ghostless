@@ -1,8 +1,8 @@
 import { ICON, S, esc, safeUrl } from './core.js';
-import { getLocalStatus, rememberOpeningsEntry, searchFilters } from './storage.js';
+import { getLocalStatus, refreshTrackedListings, rememberOpeningsEntry, searchFilters } from './storage.js';
 import { companyPath, freshRolesButton, medianLabel, spotlightStrip, statusVersion } from './job-actions.js';
 import {
-  atsLabel, freshnessBadge, gradeClass, hasAtsDate, indexGrade, isExampleJob, locationLabel, monogram,
+  atsLabel, freshnessBadge, gradeClass, hasAtsDate, indexGrade, isExampleJob, listingLinks, locationLabel, monogram,
   observationHistory, referrerUrl, salaryLabel, sourceCheckNote
 } from './feeds-metrics.js';
 import { W, renderWorkspace } from './workspace.js';
@@ -32,6 +32,7 @@ function loadOpenings(params) {
 
 export function renderJobCard(j, matchInfo, proof = '') {
   const localSt = S.mode === 'live_index' ? getLocalStatus(j.job_hash) : (j.status || 'NEW');
+  const {href, reference, review, fallback} = listingLinks(j);
   const availability = isExampleJob(j) ? 'Illustrative example, not a confirmed opening'
     : sourceCheckNote(j, true) || (!hasAtsDate(j) ? 'Original listing age is unknown' : '');
   const displayScore = matchInfo ? matchInfo.score : 0;
@@ -59,6 +60,7 @@ export function renderJobCard(j, matchInfo, proof = '') {
           <div class="comp-row">${locationLabel(j)}</div>
           <div class="job-signals">
             ${freshnessBadge(j, true)}
+            ${reference ? `<span class="badge">Posting ref: ${esc(reference)}</span>` : ''}
             ${observationHistory(j, true)}
             ${salaryLabel(j)}
           </div>
@@ -67,7 +69,10 @@ export function renderJobCard(j, matchInfo, proof = '') {
         </div>
     </div>
       <div class="card-actions">
-        ${isExampleJob(j) ? '<span class="saved-search-note">Example only · no application link</span>' : safeUrl(j.url) ? `<a class="pill-btn primary apply-link" href="${safeUrl(j.url)}" target="_blank" rel="noopener noreferrer" data-event="apply">Direct Apply ${ICON.ext}<span class="sr-only"> at ${esc(j.company_name)} (opens in a new tab)</span></a>` : '<span>Link unavailable</span>'}
+        ${isExampleJob(j) ? '<span class="saved-search-note">Example only · no application link</span>'
+          : !href && !fallback ? '<span>Link unavailable</span>'
+          : review ? '<button type="button" class="pill-btn apply-link" data-detail data-review-link>Review link</button>'
+          : `<a class="pill-btn primary apply-link" href="${href}" target="_blank" rel="noopener noreferrer" data-event="apply">Direct Apply ${ICON.ext}<span class="sr-only"> at ${esc(j.company_name)} (opens in a new tab)</span></a>`}
         <button class="pill-btn ${localSt==='SAVED'?'matched':''}" data-action="save" data-set-status="${localSt==='SAVED'?'NEW':'SAVED'}" title="${localSt==='SAVED'?'Remove from Saved':'Save role'}" aria-pressed="${localSt==='SAVED'}">
           ${ICON.bookmark} ${localSt==='SAVED'?'Saved':'Save'}
         </button>
@@ -147,6 +152,10 @@ export async function renderMain(preferredHash) {
     if (res.mode && res.mode !== S.mode) {
       S.mode = res.mode;
       renderDock();
+    }
+    if (res.mode === 'live_index') {
+      await refreshTrackedListings(res.items);
+      if (request !== renderRequest) return;
     }
     if (res.mode === 'demo' && !(S.liveMetrics?.example_jobs > 0)) {
       S.liveMetrics = { ...S.liveMetrics, example_jobs: res.total };

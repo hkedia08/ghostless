@@ -1,4 +1,4 @@
-import { S, esc, pingEvent, publicBase, toast } from './core.js';
+import { S, esc, pingEvent, publicBase, safeUrl, toast } from './core.js';
 import { renderHero } from './search-ui.js';
 import { renderMain } from './results.js';
 import { atsTime, dateLabel, updateGap } from './timeline.js';
@@ -96,11 +96,46 @@ export function atsLabel(type) {
   return {greenhouse:'Greenhouse', ashby:'Ashby', lever:'Lever', smartrecruiters:'SmartRecruiters', workday:'Workday'}[type] || type || 'Company ATS';
 }
 
+const careers = new Map(Object.entries(JSON.parse(document.querySelector('meta[name="ghostless-careers"]')?.content || '{}')));
+
+export function workdayReference(job) {
+  if (job.ats_type !== 'workday' || typeof job.url !== 'string') return '';
+  return job.url.match(/_([A-Za-z0-9][A-Za-z0-9.-]{0,79})(?:\/apply)?$/)?.[1] || '';
+}
+
+// Mirror RETAINED_SQL. A saved copy has no current board check, even if it was fresh when saved.
+export function earlierListing(job) {
+  if (S.view === 'tracker' && S.mode === 'live_index') return 'saved';
+  if (job.source_fail_streak > 0 || (!job.source_truncated && job.source_health_ok === 0)) return 'failed';
+  if (job.source_truncated && (job.last_seen_at !== job.source_last_checked_at || atsTime(job.last_seen_at) === null)) return 'missed';
+  return '';
+}
+
+export function listingLinks(job) {
+  if (isExampleJob(job)) return {};
+  const board = careers.get(job.company_name);
+  const workday = job.ats_type === 'workday';
+  const prior = earlierListing(job);
+  const link = safeUrl(job.url);
+  const specific = link && (!board || (workday ? job.url.startsWith(board + '/job/')
+    : job.url.replace(/\/+$/, '') !== board.replace(/\/+$/, '')));
+  const href = specific ? link : '';
+  const reference = href ? workdayReference(job) : '';
+  const search = board && safeUrl(board);
+  const fallback = search && (workday || prior || !href)
+    ? `<a class="career-link" href="${search}" target="_blank" rel="noopener noreferrer nofollow">Search ${esc(job.company_name)} careers ↗</a>` : '';
+  return {href, reference, fallback, review: !!prior || !href, label: prior === 'saved' ? 'Try saved link' : 'Try original link'};
+}
+
 export function sourceCheckNote(job, compact = false) {
   if (isExampleJob(job)) return '';
-  // A failed refresh keeps the previous window's truncation flag.
-  if (job.source_fail_streak > 0 || (!job.source_truncated && job.source_health_ok === 0)) {
+  const previous = earlierListing(job);
+  if (previous === 'saved') return compact ? 'Saved copy · check availability' : 'Saved copy. The employer’s page may have changed.';
+  if (previous === 'failed') {
     return compact ? 'Source check failed · not known closed' : 'Latest source check failed; availability is unconfirmed, not known closed.';
+  }
+  if (previous === 'missed') {
+    return compact ? 'Not seen in latest partial check' : 'Not seen in the latest partial check. Availability is unconfirmed, not known closed.';
   }
   if (job.source_truncated) {
     return compact ? 'Partial feed coverage' : 'Partial feed coverage. Confirm availability with the employer.';
@@ -108,13 +143,13 @@ export function sourceCheckNote(job, compact = false) {
   return '';
 }
 
-export function sourceCheckExplanation(job) {
+export function sourceCheckExplanation(job, includeStatus = true) {
   if (isExampleJob(job)) return '';
   const seen = Date.parse(job.last_seen_at || '');
   const checked = Number.isFinite(seen)
     ? 'Last seen in employer feed: ' + new Date(seen).toISOString().replace('T', ' ').replace('.000Z', ' UTC') + '.'
     : 'Last successful source check unavailable.';
-  return checked + ' ' + (sourceCheckNote(job) || 'A feed observation is not a hiring guarantee.');
+  return includeStatus ? checked + ' ' + (sourceCheckNote(job) || 'A feed observation is not a hiring guarantee.') : checked;
 }
 
 function freshnessPercent(tier, days) {
@@ -149,6 +184,10 @@ export function freshnessBadge(job, meter = false) {
   const tier = job.freshness_tier;
   if (days === null || !hasAtsDate(job) || !['FRESH','ACTIVE','AGING','GHOST'].includes(tier)) {
     return '<span class="badge signal fx-unknown">AGE UNKNOWN</span>';
+  }
+  if (earlierListing(job)) {
+    const seen = atsTime(job.last_seen_at);
+    return `<span class="badge signal fx-unknown">${seen === null ? 'EARLIER LISTING' : `Last seen · ${dateLabel(seen)}`}</span>`;
   }
   if (published === null && (updated !== null || job.ats_type === 'workday')) {
     const seen = atsTime(job.last_seen_at);
@@ -254,6 +293,11 @@ export async function loadCompanyOptions() {
     if (!response.ok) throw new Error('Company filters request failed');
     const res = await response.json();
     S.companyOptions = (res.items || []).map(c => ({ name: c.name, jobs: c.jobs_found }));
+    for (const item of res.items || []) {
+      if (!careers.has(item.name) && safeUrl(item.career_url) && item.career_url.startsWith('https://')) {
+        careers.set(item.name, item.career_url);
+      }
+    }
     const sel = document.getElementById('companySelect');
     if (sel) {
       sel.innerHTML = `<option value="">All Companies (${S.companyOptions.length})</option>` +

@@ -1,6 +1,6 @@
-import { S, esc, pingEvent, safeUrl } from './core.js';
+import { S, esc, pingEvent } from './core.js';
 import {
-  atsLabel, freshnessBadge, hasAtsDate, isExampleJob, listingAge, locationLabel, monogram,
+  atsLabel, earlierListing, freshnessBadge, hasAtsDate, isExampleJob, listingAge, listingLinks, locationLabel, monogram,
   observationHistory, salaryLabel, sourceCheckNote
 } from './feeds-metrics.js';
 import { getLocalStatus } from './storage.js';
@@ -12,21 +12,22 @@ import { W } from './workspace.js';
 const desktop = matchMedia('(min-width: 1024px)');
 
 function copyReceipt(job) {
-  const days = hasAtsDate(job) ? listingAge(job) : null;
-  const link = safeUrl(job.url) ? new URL(job.url).href : '';
+  const days = !earlierListing(job) && hasAtsDate(job) ? listingAge(job) : null;
+  const {href, reference} = listingLinks(job);
+  const link = href ? new URL(job.url).href : '';
   const text = [
     `Ghostless X-Ray · ${job.title} at ${job.company_name}`,
     `Published: ${dateLabel(atsTime(job.first_published_at))} · Updated: ${dateLabel(atsTime(job.updated_at))}`,
     `ATS age: ${days === null ? 'Unknown' : days + (job.age_clamped ? '+d' : 'd')} · ${atsLabel(job.ats_type)}`,
     'ATS date signals, not proof of fake jobs.',
-    sourceCheckNote(job), link,
+    sourceCheckNote(job), reference ? `Posting reference: ${reference}` : '', link,
   ].filter(Boolean).join('\n');
   pingEvent('copy_summary');
   return copyText(text, 'X-Ray receipt copied');
 }
 
 function showInspector(panel, job) {
-  const link = safeUrl(job.url);
+  const {href, reference, fallback, review, label} = listingLinks(job);
   const saved = (S.mode === 'live_index' ? getLocalStatus(job.job_hash) : job.status) === 'SAVED';
   panel.innerHTML = `
     <div class="inspector-header">
@@ -41,9 +42,10 @@ function showInspector(panel, job) {
       <div class="comp-row">${locationLabel(job)}</div>
       <div class="job-signals">${freshnessBadge(job)}${salaryLabel(job)}</div>
       ${listingTimeline(job.first_published_at, job.updated_at)}
-      <p class="inspector-note">ATS date signals, not proof of fake jobs. ${esc(sourceCheckNote(job))}</p>
+      <p class="inspector-note">ATS date signals, not proof of fake jobs. ${esc(sourceCheckNote(job))}
+        ${reference ? `Posting reference: ${esc(reference)}.` : ''} ${fallback}</p>
       <div class="inspector-actions">
-        ${link ? `<a class="pill-btn primary" href="${link}" target="_blank" rel="noopener noreferrer" data-event="apply">Direct Apply ↗</a>`
+        ${href ? `<a class="pill-btn${review ? '' : ' primary'}" href="${href}" target="_blank" rel="noopener noreferrer" data-event="apply">${review ? label : 'Direct Apply'} ↗</a>`
           : '<span>Link unavailable</span>'}
         ${W.authed ? `<button class="pill-btn" data-ws="track" data-job="${esc(job.job_hash)}" title="Save to Workspace">Save / Track</button>`
           : `<button class="pill-btn" data-inspector-save aria-pressed="${saved}" title="Save on this browser">${saved ? 'Saved locally' : 'Save / Track'}</button>`}
@@ -108,7 +110,7 @@ export function activateRow(target) {
   const row = target.closest('.opening-list .job-card');
   if (!row || (target.closest('button, a, details') && !target.closest('[data-detail]'))) return false;
   selectRow(row);
-  if (!desktop.matches || target.closest('.evidence-button')) {
+  if (!desktop.matches || target.closest('.evidence-button, [data-review-link]')) {
     openJobDetail(row.dataset.job, target.closest('[data-detail]') || row.querySelector('.role-btn'));
   }
   return true;

@@ -63,7 +63,7 @@ def test_live_examples_and_check_link_handoff(client, monkeypatch):
     assert links["Refreshed ≤45d"] == "/check/greenhouse/stripe/55"
     assert links["Long-open >90d"] == "/check/greenhouse/stripe/56"
     assert int(links["Fresh ≤3d"].split("/")[-1]) < 55
-    monkeypatch.setattr(checker, "_fetch", lambda url: {"title": "Software Engineer", "first_published": stamp})
+    monkeypatch.setattr(checker, "_fetch", lambda url: {"id": 56, "title": "Software Engineer", "first_published": stamp})
     res = client.get("/check", params={"url": roles[-1]["url"] + "?ref=private"}, follow_redirects=False)
     assert res.status_code == 302 and res.headers["location"] == links["Long-open >90d"]
     assert "Open 103 days" in client.get(res.headers["location"]).text
@@ -178,3 +178,31 @@ def test_oversized_missing_and_rate_limited_checks(client, monkeypatch):
     for _ in range(17):
         assert client.post("/api/check-url", json={"url": "not a job link"}).status_code == 422
     assert client.post("/api/check-url", json=link).status_code == 429
+
+
+def test_receipt_distinguishes_missing_and_unverified_before_a_matching_listing(client, monkeypatch):
+    from test_seo import PageMetadata
+
+    replies = iter([httpx.Response(410), httpx.Response(429), httpx.Response(403),
+                    httpx.Response(200, json={"title": "Careers"}),
+                    httpx.Response(200, json={"id": 124, "title": "Other role"}),
+                    httpx.Response(200, json={"id": 123, "title": "Right role"})])
+
+    def reply(request):
+        assert str(request.url) == "https://boards-api.greenhouse.io/v1/boards/stripe/jobs/123"
+        return next(replies)
+
+    original = httpx.Client
+    monkeypatch.setattr(checker.httpx, "Client", lambda **kw: original(transport=httpx.MockTransport(reply), **kw))
+    path = "/check/greenhouse/stripe/123"
+    careers = next(b["career_url"] for b in load_public_catalog() if b["name"] == "Stripe")
+    for status in (404, 502, 502, 502, 502):
+        response = client.get(path)
+        assert response.status_code == status and response.headers["cache-control"] == "no-store"
+        headline = "Listing not returned" if status == 404 else "Could not verify this link"
+        assert headline in PageMetadata(response.text).title
+        assert f'href="{careers}"' in response.text and "Job ID: 123" in response.text
+        assert "Open Official Listing" not in response.text and "Other role" not in response.text
+    found = client.get(path)
+    assert found.status_code == 200 and "Right role" in found.text
+    assert 'href="https://job-boards.greenhouse.io/stripe/jobs/123"' in found.text

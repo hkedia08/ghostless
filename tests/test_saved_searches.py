@@ -225,6 +225,87 @@ def test_workday_links_explain_indexed_date_evidence_without_lookups(browser_app
     assert not any("myworkdayjobs" in request for request in requests if "/api/" in request)
 
 
+@pytest.mark.parametrize("browser_app,width", [("touch", 390), ("live", 1366)], indirect=["browser_app"])
+def test_retained_link_recovery_and_exact_saved_posting_refresh(browser_app, width, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from jobos import live_index, scanner, seo
+
+    page, requests = browser_app
+    page.set_viewport_size({"width": width, "height": 844})
+    page.emulate_media(reduced_motion="reduce")
+    expect = playwright.expect
+    board = next(b for b in live_index.load_public_catalog() if b["name"] == "NVIDIA")
+    career = board["career_url"]
+    now = datetime.now(UTC)
+    url = "https://ghostless.test/?company=NVIDIA&freshness=fresh_72h"
+
+    def observe(hours, *tails):
+        posts = [dict(title="Software Engineer", locationsText="Pune", postedOn="Posted Today",
+                      externalPath=f"/job/Pune/{tail}") for tail in tails]
+        jobs = scanner.parse_jobs_from_response("workday", board, {"jobPostings": posts}, 200, strict=True)
+        with monkeypatch.context() as clock:
+            clock.setattr(live_index, "utc_now", lambda: (now - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+            live_index._persist_batch_results([({**board, "truncated": True}, jobs, True)])
+        seo.rebuild_seo_snapshot()
+        return jobs[0]["url"]
+
+    original = observe(30, "Old_R-700002-1")
+    page.goto(url)
+    card = page.locator(".job-card").first
+    expect(card.get_by_role("link", name="Direct Apply")).to_have_attribute("href", original)
+    key = card.get_attribute("data-job")
+    saved = page.locator(f'.job-card[data-job="{key}"]')
+    saved.get_by_role("button", name="Save", exact=True).click()
+    expect(saved.locator("[data-action=save]")).to_have_attribute("aria-pressed", "true")
+    saved.get_by_role("button", name="Date evidence").click()
+    page.locator("#jobNotes").fill("Private synthetic note")
+    expect(page.locator("#jobNotesStatus")).to_have_text("Note saved.")
+    page.keyboard.press("Escape")
+
+    def entry():
+        return page.evaluate("([store, key]) => JSON.parse(localStorage.getItem(store))[key]", [TRACKER_KEY, key])
+
+    before = entry()
+    other = observe(10, "Other_R-700002")
+    page.reload()
+    expect(card.get_by_role("link", name="Direct Apply")).to_have_attribute("href", other)
+    expect(saved).to_contain_text("Not seen in latest partial check")
+    expect(saved).not_to_contain_text("FRESH")
+    expect(saved.get_by_role("link", name="Direct Apply")).to_have_count(0)
+    assert entry() == before
+    review = saved.get_by_role("button", name="Review link")
+    if width == 390:
+        review.tap()
+    else:
+        review.press("Enter")
+        expect(page.locator("#inspector")).to_contain_text("Posting reference: R-700002-1")
+    sheet = page.locator("#sheet")
+    expect(sheet).to_contain_text("Posting reference: R-700002-1")
+    expect(sheet.get_by_role("link", name="Search NVIDIA careers")).to_have_attribute("href", career)
+    expect(sheet.get_by_role("button", name="Receipt Card")).to_have_count(0)
+    expect(sheet.get_by_role("link", name="Try original link")).to_have_attribute("href", original)
+    page.keyboard.press("Escape")
+    expect(review).to_be_focused()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+    moved = observe(2, "New_R-700002-1/apply", "Other_R-700002")
+    page.reload()
+    expect(saved.get_by_role("link", name="Direct Apply")).to_have_attribute("href", moved)
+    refreshed = entry()
+    assert refreshed["job"]["url"] == moved and refreshed["job"]["job_hash"] == key
+    assert {**refreshed, "job": before["job"]} == before
+    page.locator("#navTracker").click()
+    for _ in range(2):
+        expect(saved).to_contain_text("Saved copy")
+        saved.get_by_role("button", name="Review link").click()
+        expect(sheet.get_by_role("link", name="Try saved link")).to_have_attribute("href", moved)
+        expect(page.locator("#jobNotes")).to_have_value("Private synthetic note")
+        page.keyboard.press("Escape")
+        page.reload()
+    assert not any(key in req or "/api/check-url" in req or "myworkdayjobs.com" in req for req in requests)
+
+
 def test_quick_filters_keep_full_company_results_and_follow_the_query(browser_app):
     page, _ = browser_app
     page.set_viewport_size({"width": 390, "height": 844})
@@ -1649,7 +1730,12 @@ def test_partial_source_then_failure_and_recovery_in_openings(browser_app, width
         live_index._persist_batch_results([(source, jobs, ok)])
         seo.rebuild_seo_snapshot()
         page.goto("https://ghostless.test/?company=NVIDIA&loc=india&q=software%20engineer")
-        expect(card).to_contain_text("FRESH · 1d")
+        if ok:
+            expect(card).to_contain_text("FRESH · 1d")
+        else:
+            expect(card).to_contain_text("Last seen")
+            expect(card).not_to_contain_text("FRESH")
+            expect(card.get_by_role("button", name="Review link")).to_be_visible()
         expect(unknown).to_contain_text("AGE UNKNOWN")
         expect(unknown).not_to_contain_text("FRESH")
         if not label:

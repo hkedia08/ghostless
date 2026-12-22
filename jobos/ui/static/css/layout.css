@@ -143,6 +143,7 @@ button, summary { touch-action: manipulation; }
 .job-card .card-foot { grid-column: 2; grid-row: 1; align-self: end; align-items: flex-end; flex-direction: column; margin: 0; padding: 0; border: 0; gap: 0; }
 .card-foot .evidence-button { font-size:12px; padding:8px 0; color:var(--blue); }
 .availability-note { font-size: 11px; color: var(--text-2); }
+.career-link { display:inline-flex; align-items:center; min-height:44px; color:var(--blue); font-size:13px; font-weight:600; overflow-wrap:anywhere; }
 .job-more { position: relative; }
 .job-more > summary { min-height: 44px; min-width: 44px; display: flex; align-items: center; justify-content: center; cursor: pointer; border: 1px solid var(--hairline); border-radius: 10px; list-style: none; font-size: 20px; }
 .job-more > summary::-webkit-details-marker { display: none; }

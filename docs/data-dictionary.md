@@ -111,9 +111,17 @@ path count toward pagination but are skipped and mark the board partial.
 Partial Workday checks persist positive
 observations only, never inferred disappearances or new lineage links.
 
+After a failed check, or when a partial check did not observe a particular
+requisition, its earlier observation stays in inventory. Its stored date tier
+and age filters do not establish availability. Openings prefers observed roles
+when selecting one per company. A retained result shows an earlier observation
+instead of an unqualified apply action; its RSS label is `UNCONFIRMED`, not
+the cached tier. A matching Workday path keeps its full posting suffix, including
+`-1` when present; a terminal `/apply` is not the requisition identifier.
+
 Company and regional cards and public RSS show one representative per normalized
-company, title and location (case and whitespace insensitive), preferring dated,
-fresher listings. This display rule does not merge underlying requisitions or
+company, title and location (case and whitespace insensitive), preferring current
+observations before dated, fresher listings. This display rule does not merge underlying requisitions or
 change raw inventory counts. A literal `N/A` location displays as `Unspecified`.
 Company and Openings cards omit standalone comma-separated `BLANK` location
 segments only when displaying them, not during indexing, matching or deduplication.
