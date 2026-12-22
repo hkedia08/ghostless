@@ -129,9 +129,20 @@ export function computeMatchesForJobs(jobs) {
   return results;
 }
 
+export function closeSearchAlert({keepSkills = false} = {}) {
+  const box = document.getElementById('searchAlert');
+  if (box.hidden || (keepSkills && box.dataset.skills === 'true')) return;
+  box.hidden = true;
+  document.querySelector('.alert-toggle')?.setAttribute('aria-expanded', 'false');
+}
+
 export function showSearchAlert(skills = false) {
   const box = document.getElementById('searchAlert');
   const form = box.querySelector('form');
+  if (!skills && (document.querySelector('.search-form.check-form') || /:\/\/|\bwww\.|\b[\w-]+\.[a-z]{2,}\//i.test(S.q))) {
+    toast('Use job keywords rather than a listing URL for email alerts.');
+    return;
+  }
   const query = skills ? [...S.resumeSkills].sort((a,b) =>
     (S.resumeTokens.get(b) || 0) - (S.resumeTokens.get(a) || 0)).slice(0, 3).join(', ') : S.q.trim();
   const company = skills ? '' : S.company;
@@ -148,6 +159,7 @@ export function showSearchAlert(skills = false) {
   form.querySelector('strong').textContent = (skills ? 'Email matches for any of these skills: ' : 'Email new ≤72h matches: ') +
     [query, company, loc].filter(Boolean).join(' · ');
   form.querySelector('[role=status]').textContent = '';
+  box.dataset.skills = String(skills);
   box.hidden = false;
   document.querySelector('.alert-toggle').setAttribute('aria-expanded','true');
   form.elements.email.focus();

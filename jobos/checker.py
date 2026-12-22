@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 from . import analytics, cards, history, saas, seo
 from .db import utc_now
 from .ghost_xray import GHOST_AGE_THRESHOLD_DAYS, compute_ghost_xray, parse_iso_datetime, validate_ats_url
-from .http_policy import client_ip, require_origin
+from .http_policy import career_host, client_ip, require_origin
 from .live_index import MAX_BOARD_BYTES, load_public_catalog
 
 router = APIRouter()
@@ -299,7 +299,11 @@ def landing(url: str | None = None):
         try:
             parts = parse_job_url(url.strip())
         except ValueError:
-            tip = """<div class="check-guide"><strong>Find the official job link</strong>
+            host = career_host(url.strip())
+            if host == "myworkdayjobs.com" or host.endswith(".myworkdayjobs.com"):
+                tip = seo.WORKDAY_CHECK_GUIDE
+            else:
+                tip = """<div class="check-guide"><strong>Find the official job link</strong>
                 <ol><li>On the listing, click Apply / View job.</li>
                 <li>If it opens Greenhouse, Lever, Ashby, or SmartRecruiters, paste that URL here.</li></ol> <a href="/companies">Browse the company directory ↗</a></div>"""
         else:
@@ -316,7 +320,7 @@ def landing(url: str | None = None):
         <div role="status">{tip}</div></form><p>{intro}</p><div class="cta">{buttons}</div>
         {seo.company_request_form()}
         <p>{seo.DISCLAIMER}</p>"""
-    return HTMLResponse(seo.public_page("/check", "Ghost-check any job URL", "Check public ATS posting dates and updates.", content))
+    return HTMLResponse(seo.public_page("/check", "Check a job URL", "Check public ATS posting dates and updates.", content))
 
 
 @lru_cache(maxsize=128)

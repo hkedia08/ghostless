@@ -6,6 +6,8 @@ import { renderSavedSearches } from './storage.js';
 import { updateResumeButton } from './resume-matcher.js';
 
 export let debounceTimer = null;
+export let pendingEdit = null;
+let finishEdit;
 
 export function renderHero() {
   const el = document.getElementById('heroStrip');
@@ -71,12 +73,15 @@ export function switchView(v) {
 export function cancelPendingSearch() {
   clearTimeout(debounceTimer);
   debounceTimer = null;
+  finishEdit?.();
+  pendingEdit = finishEdit = null;
 }
 
 export function debouncedRender() {
-  cancelPendingSearch();
+  clearTimeout(debounceTimer);
+  pendingEdit ??= new Promise(resolve => { finishEdit = resolve; });
   debounceTimer = setTimeout(() => {
-    debounceTimer = null;
+    cancelPendingSearch();
     S.page = 1;
     renderMain();
   }, 180);

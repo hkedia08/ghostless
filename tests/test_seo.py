@@ -676,6 +676,41 @@ def test_india_student_ingestion_search_and_ranking(live_index):
     assert live_index.get("/api/jobs?q=international").json()["total"] == 1
 
 
+def test_india_student_feed_and_radar_include_technical_interns_only(live_index):
+    from jobos.saas import alerts
+    from jobos.scanner import parse_jobs_from_response
+
+    catalog = {b["name"]: b for b in load_public_catalog()}
+    sources = []
+    for name, titles in (
+        ("Analog Devices", ["Embedded Intern", "Embedded Intern", "Embedded Marketing Intern", "Embedded Apprentice",
+                            "Junior Embedded", "Embedded Finance Intern", "Embedded Intern Program Manager"]),
+        ("Micron Technology", ["Intern - DRAM PE", "Intern - PE", "Intern - DRAM PE Sales", "DRAM PE Apprentice",
+                               "Intern - DRAM People", "Intern - Private Equity"]),
+    ):
+        board = catalog[name]
+        postings = [{"title": title, "externalPath": f"/job/India/Role_R{i}", "locationsText": "Bengaluru, India",
+                     "postedOn": "Posted 7 Days Ago"} for i, title in enumerate(titles)]
+        for i, label in enumerate(("", "Posted 8 Days Ago", "Posted 30+ Days Ago"), 10):
+            postings.append({"title": f"{titles[0]} {i}", "externalPath": f"/job/India/Role_R{i}",
+                             "locationsText": "Bengaluru, India", "postedOn": label})
+        if name == "Micron Technology":
+            postings[0]["postedOn"] = "Posted Today"
+        jobs = parse_jobs_from_response("workday", board, {"jobPostings": postings}, 200, strict=True)
+        sources.append((board, jobs, True))
+    _persist_batch_results(sources)
+    seo.rebuild_seo_snapshot()
+    expected = ["Embedded Intern", "Intern - DRAM PE"]
+    rss = ET.fromstring(live_index.get("/api/feed.xml?loc=india&segment=internships&freshness=7d").content)
+    items = rss.findall("./channel/item")
+    assert sorted(item.findtext("title").split(": ", 1)[1] for item in items) == expected
+    assert all(item.find("pubDate") is None for item in items)
+    assert alerts._fresh_jobs() == []  # Workday relative ages are not email publication evidence.
+    html = live_index.get("/internships").text
+    assert html.count('class="job-listing"') == 2
+    assert all(html.count(f"<h3>{title}</h3>") == 1 for title in expected)
+
+
 def test_real_social_card_and_gated_posting_schema(client):
     png = client.get("/og-image.png")
     assert png.headers["content-type"] == "image/png" and png.content[:8] == b"\x89PNG\r\n\x1a\n"

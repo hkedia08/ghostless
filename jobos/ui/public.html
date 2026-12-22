@@ -30,6 +30,9 @@
       const link = e.target.closest('[data-event], a[href^="/auth/login"]');
       if (link) countEvent(link.dataset.event || 'signin_click');
     });
+    document.addEventListener('auxclick', e => {
+      if (e.button === 1 && !e.defaultPrevented && e.target.closest('a[href][data-event=apply]')) countEvent('apply');
+    });
   </script>
   <style>
     :root { --card:var(--surface); --muted:var(--text-2); --line:var(--hairline); --soft:var(--blue-soft) }

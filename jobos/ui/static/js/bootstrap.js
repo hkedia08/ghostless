@@ -16,10 +16,10 @@ import {
 } from './job-actions.js';
 import {
   loadLocalTracker, loadSavedSearches, removeSavedSearch, renderSavedSearches,
-  restoreSavedSearch, saveCurrentSearch
+  restoreOpeningsEntry, restoreSavedSearch, saveCurrentSearch
 } from './storage.js';
 import { copyScoutFeed, openScoutFromSearch, scoutRun } from './career-scout.js';
-import { setResumeText, showSearchAlert } from './resume-matcher.js';
+import { closeSearchAlert, setResumeText, showSearchAlert } from './resume-matcher.js';
 import { activateRow, navigateRows } from './inspector.js';
 
 document.addEventListener('keydown', e => {
@@ -66,6 +66,7 @@ document.addEventListener('toggle', event => {
 document.addEventListener('input', event => {
   if (event.target.id !== 'searchInput') return;
   if (S.view === 'jobs') {
+    closeSearchAlert({keepSkills: true});
     const field = event.target;
     const check = /^https?:\/\//i.test(field.value.trim());
     const button = field.form.querySelector('button[type=submit]');
@@ -88,7 +89,7 @@ document.addEventListener('change', event => {
   const field = event.target;
   switch (field.id) {
     case 'resumeFileInput': return handleResumeFile(field.files[0]);
-    case 'companySelect': S.company = field.value; break;
+    case 'companySelect': closeSearchAlert({keepSkills: true}); S.company = field.value; break;
     case 'sortSelect': S.sort = field.value; break;
     case 'ghostSortSelect': S.ghostSort = field.value; break;
     case 'ghostMinJobsSelect': S.ghostMinJobs = Number(field.value); break;
@@ -97,6 +98,9 @@ document.addEventListener('change', event => {
   cancelPendingSearch();
   S.page = 1;
   renderMain();
+});
+document.addEventListener('auxclick', event => {
+  if (event.button === 1 && !event.defaultPrevented && event.target.closest('a[href][data-event=apply]')) pingEvent('apply');
 });
 document.addEventListener('click', event => {
   if (activateRow(event.target)) return;
@@ -124,7 +128,7 @@ document.addEventListener('click', event => {
       case 'close': return closeSheet();
       case 'rss': return copyRssFeed();
       case 'report': return copyShareableGhostReport();
-      case 'resume': return openResumeDrawer();
+      case 'resume': return openResumeDrawer(button);
       case 'choose-file': return document.getElementById('resumeFileInput').click();
       case 'clear-resume': return clearResume();
       case 'apply-resume': return applyResumeFromDrawer();
@@ -145,11 +149,7 @@ document.addEventListener('click', event => {
       case 'open-only': S.compHasJobs = !S.compHasJobs; S.page = 1; renderDock(); return renderMain();
     }
     if (button.matches('.alert-toggle')) {
-      const box = document.getElementById('searchAlert');
-      if (box.hidden) return showSearchAlert();
-      box.hidden = true;
-      button.setAttribute('aria-expanded','false');
-      return;
+      return document.getElementById('searchAlert').hidden ? showSearchAlert() : closeSearchAlert();
     }
     if (d.skillsAlert !== undefined || d.searchAlert !== undefined) return showSearchAlert(d.skillsAlert !== undefined);
     if (d.gap) {
@@ -157,7 +157,7 @@ document.addEventListener('click', event => {
       return copyText(`${d.gap} · Keyword overlap only. ${publicBase}`, 'Skill-gap snapshot copied');
     }
     const job = button.closest('article[data-job]')?.dataset.job;
-    if (d.detail !== undefined && job) return openJobDetail(job);
+    if (d.detail !== undefined && job) return openJobDetail(job, button);
     if (d.setStatus && job) return markJobStatus(job, d.setStatus);
     if (d.dm) return copyText(d.dm, 'Referral DM copied');
     if (d.company) {
@@ -198,6 +198,8 @@ document.addEventListener('submit', event => {
   S.q = /^https?:\/\//i.test(initialQuery.trim()) ? '' : initialQuery.slice(0, 160);
   if (['india','us','europe','remote'].includes(params.get('loc'))) S.loc = params.get('loc');
   if (['no_ghost','fresh_72h','7d','ghost',''].includes(params.get('freshness'))) S.freshness = params.get('freshness');
+  if (S.loc && params.get('one_per_company') === 'false') S.groupingOverride = false;
+  restoreOpeningsEntry(params);
   loadLocalTracker();
   loadSavedSearches();
   document.querySelectorAll('[data-view]').forEach(b => {

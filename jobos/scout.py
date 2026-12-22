@@ -39,7 +39,8 @@ SNAPSHOT_COLUMNS = """
     END AS observed_days,
     (SELECT median_time_to_close_days FROM company_history_cache WHERE company_slug=c.slug) AS company_median_close_days,
     c.domain, c.comp_band, c.conns, c.recs, c.tracker_status,
-    c.health_ok AS source_health_ok, c.last_checked_at AS source_last_checked_at, c.truncated AS source_truncated
+    c.health_ok AS source_health_ok, c.last_checked_at AS source_last_checked_at,
+    c.truncated AS source_truncated, c.fail_streak AS source_fail_streak
 """
 
 _TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)")

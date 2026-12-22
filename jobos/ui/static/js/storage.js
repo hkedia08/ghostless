@@ -1,4 +1,4 @@
-import { LS_KEYS, S, esc, pingEvent, toast } from './core.js';
+import { LS_KEYS, S, SKILL_LEXICON, esc, pingEvent, toast } from './core.js';
 import { cancelPendingSearch, switchView } from './search-ui.js';
 
 /* ---- 100% Browser-Local Visitor Tracker ---- */
@@ -71,11 +71,52 @@ export function searchFilters(source = S) {
   };
 }
 
-function validSearchFilters(f) {
+function validSearchCriteria(f) {
   return f && typeof f.q === 'string' && typeof f.company === 'string' &&
     ['', 'india', 'us', 'europe', 'remote'].includes(f.loc) &&
     ['', 'no_ghost', 'fresh_72h', '7d', 'ghost'].includes(f.freshness) &&
-    typeof f.one_per_company === 'boolean' && ['freshest', 'match', 'score'].includes(f.sort);
+    ['freshest', 'match', 'score'].includes(f.sort);
+}
+
+function isOpeningsEntry(params) {
+  return location.pathname === '/' && !location.hash.startsWith('#verify=') &&
+    !['scout', 'resume', 'workspace', 'signin'].some(key => params.has(key));
+}
+
+function validEntry(f) {
+  return validSearchCriteria(f) && [null, true, false].includes(f.groupingOverride) &&
+    Array.from(f.q).length <= 160 && f.q.split(/\s+/).length <= 10 && f.company.length <= 160 &&
+    !/[@:/\\?=&\x00-\x1f\x7f]|\d{6}|\bwww\./i.test(`${f.q} ${f.company}`);
+}
+
+export function restoreOpeningsEntry(params) {
+  if (!isOpeningsEntry(params)) return;
+  const entry = history.state?.openings;
+  if (!validEntry(entry)) return;
+  const {q, company, loc, freshness, sort, groupingOverride} = entry;
+  Object.assign(S, {q, company, loc, freshness, sort, groupingOverride});
+}
+
+// Keep only public listing words or known search terms, never arbitrary form text.
+const searchWords = new Set([...SKILL_LEXICON,
+  'software engineer engineering developer intern internship new grad swe sde ai ml india us europe remote',
+  'bangalore bengaluru gurgaon gurugram hyderabad pune chennai mumbai noida delhi kolkata',
+].join(' ').split(' '));
+
+export function rememberOpeningsEntry(filters, sample) {
+  if (!isOpeningsEntry(new URLSearchParams(location.search))) return;
+  const {q, company, loc, freshness, sort, groupingOverride} = filters;
+  const publicWords = new Set([sample?.title, sample?.location, sample?.company_name, sample?.department, sample?.domain]
+    .join(' ').toLowerCase().split(/[^\p{L}\p{N}+#-]+/u));
+  const knownQuery = !q || q.toLowerCase().split(/\s+/).every(word => searchWords.has(word) || publicWords.has(word));
+  const knownCompany = !company || sample?.company_name === company || S.companyOptions.some(c => c.name === company);
+  const openings = validEntry(filters) && knownQuery && knownCompany ? {q, company, loc, freshness, sort, groupingOverride} : null;
+  try {
+    history.replaceState({...history.state, openings}, '');
+  } catch (error) {
+    if (!['SecurityError', 'DataCloneError'].includes(error.name)) throw error;
+    toast('This browser could not keep the filters for reload.');
+  }
 }
 
 export function loadSavedSearches() {
@@ -83,7 +124,8 @@ export function loadSavedSearches() {
     const raw = localStorage.getItem(LS_KEYS.searches);
     const data = raw === null ? { version: 1, items: [] } : JSON.parse(raw);
     if (!data || data.version !== 1 || !Array.isArray(data.items) ||
-        !data.items.every(item => item && typeof item.id === 'string' && validSearchFilters(item.filters)) ||
+        !data.items.every(item => item && typeof item.id === 'string' && validSearchCriteria(item.filters) &&
+          typeof item.filters.one_per_company === 'boolean') ||
         new Set(data.items.map(item => item.id)).size !== data.items.length) {
       throw new Error('Invalid saved searches');
     }

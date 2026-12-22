@@ -15,6 +15,7 @@ import httpx
 import pytest
 
 import test_accounts as fixtures
+from jobos import analytics
 from jobos.saas import alerts, billing, data, email
 from jobos.saas.inbox import can_check
 from jobos.saas.routes import RUNTIME
@@ -476,6 +477,9 @@ def test_guest_alert_confirmation_cap_dedup_and_one_click_unsubscribe(commerce, 
     assert len(messages) == 1
     assert "Confirm alert" in commerce.get(confirm).text
     assert len(messages) == 1
+    analytics.buffer.flush()
+    summary = analytics.query_admin_metrics(database)["summary"]
+    assert (summary["alert_requested"], summary["alert_confirmed"]) == (1, 0)
     response = commerce.post(confirm)
     assert response.status_code == 200 and "no-store" in response.headers["cache-control"]
     assert "Alert confirmed" in response.text and confirm not in response.text
@@ -502,6 +506,9 @@ def test_guest_alert_confirmation_cap_dedup_and_one_click_unsubscribe(commerce, 
         assert not tx.all("SELECT * FROM email_alert_sent")
         assert len(tx.all("SELECT id FROM email_alerts")) == 1
     assert commerce.get("/api/stats/live").json()["events"]["alert_subscribes"] == 3
+    analytics.buffer.flush()
+    summary = analytics.query_admin_metrics(database)["summary"]
+    assert (summary["alert_requested"], summary["alert_confirmed"]) == (3, 1)
 
 
 def test_alert_digest_coalesces_and_retries_failed_delivery(commerce, monkeypatch):

@@ -87,6 +87,14 @@ Ghostless serves `/pricing`, `/privacy` and `/terms` without sign-in. Billing (S
 3. Use **Direct Apply** to open the employer's listing in a new tab; Ghostless does not submit an application. Only job-level ATS salary text is shown as **Posted salary**; unsupported company-wide compensation bands are omitted. No personal fit score is shown without a resume; optional resume scores describe keyword similarity only.
 4. Select **Save this search** to reopen the same criteria after a reload and fetch current matches. If there are no matches in an available index, shorten the query, keep the query and clear filters, or clear the query and retain filters. If the live index itself is empty, the UI instead shows **Indexing company listings** or **Live listings unavailable**, with **Check again** to refetch without losing your criteria or saved data. No examples substitute for unavailable listings. Empty index results do not mean there are no jobs in that city.
 
+Regional **Search & filter** links show all eligible roles, not one per company.
+Refreshing a live Openings page restores its last applied filters from that browser
+history entry when the query uses recognized keywords or words from the public
+result. It fetches current results from page one. This does not change the link
+or create a saved search. Editing the query or company closes an open search
+alert; reopen **Alerts** to review the new criteria. Explicit skill alerts remain
+scoped to the selected skills.
+
 Openings load independently of index counts and company-filter options, so slow auxiliary
 requests do not delay the first results. At 1024px and wider, select a role or use
 `J` / `K` or the arrow keys to move the Live X-Ray inspector through visible openings.
@@ -217,6 +225,20 @@ daily network/browser buckets, not people. The daily key rotates in UTC, hashes
 expire after today and yesterday, and fixed-vocabulary query categories after 30
 days. Reports never store free-text searches or raw network addresses. Event ratios
 are aggregate counts, not user journeys. Cached reads and bots affect coverage.
+
+`direct_apply_clicks` counts employer listing link activations, **not** completed
+applications or confirmed visits. Openings, company pages, regional job hubs,
+internships and receipts use the same counter. Regional hubs use the existing
+`unknown` surface. Middle-clicks now count alongside primary clicks and Enter;
+earlier totals omit them. Context-menu opens, disabled JavaScript, blocked or
+failed requests and bot filtering can leave navigations uncounted.
+
+`alert_requested` counts successful sends of guest confirmation emails, not
+every form submission or `202` response. `alert_confirmed` counts the first
+successful confirmation POST, never a link preview. These events can fall on
+different UTC days and neither measures currently active subscriptions. Compare
+like windows: the older `applies` and `alert_subscribes` counters can cover
+different dates from the daily reports.
 
 ## Chrome and Edge extension
 

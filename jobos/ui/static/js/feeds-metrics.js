@@ -91,16 +91,25 @@ export function atsLabel(type) {
   return {greenhouse:'Greenhouse', ashby:'Ashby', lever:'Lever', smartrecruiters:'SmartRecruiters', workday:'Workday'}[type] || type || 'Company ATS';
 }
 
+export function sourceCheckNote(job, compact = false) {
+  if (isExampleJob(job)) return '';
+  // A failed refresh keeps the previous window's truncation flag.
+  if (job.source_fail_streak > 0 || (!job.source_truncated && job.source_health_ok === 0)) {
+    return compact ? 'Source check failed · not known closed' : 'Latest source check failed; availability is unconfirmed, not known closed.';
+  }
+  if (job.source_truncated) {
+    return compact ? 'Partial feed coverage' : 'Partial feed coverage. Confirm availability with the employer.';
+  }
+  return '';
+}
+
 export function sourceCheckExplanation(job) {
   if (isExampleJob(job)) return '';
   const seen = Date.parse(job.last_seen_at || '');
   const checked = Number.isFinite(seen)
     ? 'Last seen in employer feed: ' + new Date(seen).toISOString().replace('T', ' ').replace('.000Z', ' UTC') + '.'
     : 'Last successful source check unavailable.';
-  if (job.source_truncated) return checked + ' Partial feed coverage. Confirm availability with the employer.';
-  return checked + (job.source_health_ok === 0
-    ? ' Latest source check failed; availability is unconfirmed, not known closed.'
-    : ' A feed observation is not a hiring guarantee.');
+  return checked + ' ' + (sourceCheckNote(job) || 'A feed observation is not a hiring guarantee.');
 }
 
 function freshnessPercent(tier, days) {

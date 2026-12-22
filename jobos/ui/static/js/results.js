@@ -1,13 +1,13 @@
 import { ICON, S, esc, safeUrl } from './core.js';
-import { getLocalStatus, searchFilters } from './storage.js';
+import { getLocalStatus, rememberOpeningsEntry, searchFilters } from './storage.js';
 import { companyPath, freshRolesButton, medianLabel, spotlightStrip, statusVersion } from './job-actions.js';
 import {
   atsLabel, freshnessBadge, gradeClass, hasAtsDate, isExampleJob, locationLabel, monogram,
-  observationHistory, referrerUrl, salaryLabel
+  observationHistory, referrerUrl, salaryLabel, sourceCheckNote
 } from './feeds-metrics.js';
 import { W, renderWorkspace } from './workspace.js';
 import { renderScoutResults } from './career-scout.js';
-import { presets, renderDock, renderHero, updateFilterSummary } from './search-ui.js';
+import { pendingEdit, presets, renderDock, renderHero, updateFilterSummary } from './search-ui.js';
 import { computeMatchesForJobs, readiness } from './resume-matcher.js';
 import { initInspector } from './inspector.js';
 
@@ -21,7 +21,9 @@ function loadOpenings(params) {
   const promise = fetch(url).then(response => {
     if (!response.ok) throw new Error('Jobs request failed');
     return response.json();
-  }).finally(() => {
+  }).finally(async () => {
+    // A queued edit will supersede this render, unless a URL check cancels the edit.
+    if (pendingEdit) await pendingEdit;
     if (pendingSearch?.promise === promise) pendingSearch = null;
   });
   pendingSearch = {url, promise};
@@ -30,6 +32,8 @@ function loadOpenings(params) {
 
 export function renderJobCard(j, matchInfo, proof = '') {
   const localSt = S.mode === 'live_index' ? getLocalStatus(j.job_hash) : (j.status || 'NEW');
+  const availability = isExampleJob(j) ? 'Illustrative example, not a confirmed opening'
+    : sourceCheckNote(j, true) || (!hasAtsDate(j) ? 'Original listing age is unknown' : '');
   const displayScore = matchInfo ? matchInfo.score : 0;
   const sbCls = displayScore >= 75 ? 'sb-hot' : (displayScore >= 55 ? 'sb-good' : (displayScore >= 35 ? 'sb-mid' : 'sb-check'));
 
@@ -83,7 +87,7 @@ export function renderJobCard(j, matchInfo, proof = '') {
       </div>
     <div class="card-foot">
       <button class="pill-btn subtle evidence-button" data-detail>Date evidence <span aria-hidden="true">↗</span></button>
-      ${isExampleJob(j) || j.source_health_ok === 0 || !hasAtsDate(j) ? `<span class="availability-note">${isExampleJob(j) ? 'Illustrative example, not a confirmed opening' : j.source_health_ok === 0 ? 'Source check failed · not known closed' : 'Original listing age is unknown'}</span>` : ''}
+      ${availability ? `<span class="availability-note">${esc(availability)}</span>` : ''}
     </div>
   </article>`;
 }
@@ -99,8 +103,9 @@ export async function renderMain(preferredHash) {
     renderScoutResults(m);
     return;
   }
+  const filters = searchFilters();
   const exportParams = new URLSearchParams({
-    ...searchFilters(), sort: S.sort === 'match' ? 'freshest' : S.sort, min_score: 0, limit: 500,
+    ...filters, sort: S.sort === 'match' ? 'freshest' : S.sort, min_score: 0, limit: 500,
   });
   document.getElementById('exportCsv').href = '/api/export/csv?' + exportParams;
   updateFilterSummary();
@@ -116,6 +121,7 @@ export async function renderMain(preferredHash) {
     m.innerHTML = '<div class="empty" role="status">Loading current matching jobs...</div>';
     if (loadingMeta) loadingMeta.textContent = 'Loading openings...';
     const apiSort = S.sort === 'match' ? 'freshest' : S.sort;
+    const groupingOverride = S.groupingOverride;
     const qs = new URLSearchParams({
       q: S.q, loc: S.loc, freshness: S.freshness, company: S.company,
       one_per_company: S.one_per_company, sort: apiSort, page: S.page,
@@ -137,6 +143,7 @@ export async function renderMain(preferredHash) {
       return;
     }
     if (request !== renderRequest) return;
+    if (res.mode === 'live_index') rememberOpeningsEntry({...filters, groupingOverride}, res.items[0]);
     if (res.mode && res.mode !== S.mode) {
       S.mode = res.mode;
       renderDock();

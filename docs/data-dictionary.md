@@ -18,6 +18,7 @@ an HR system sync. Confirm availability on the official listing.
 | `repost_count` | Count of observed update advances with a gap of at least seven days from publication or the previous update. This is not the number of proven reposts. |
 | `unknown` / `UNKNOWN` | No usable ATS age signal: null age, `date_known=0`. Never counted as fresh. Included in inventory denominators, excluded from median ages. |
 | `companies.truncated` | Incomplete SmartRecruiters or Workday coverage: a bounded sample or unverified page. A subsequent confirmed complete fetch clears the flag. Unseen jobs cannot be closed by a partial response. |
+| `source_health_ok` / `source_truncated` / `source_fail_streak` | Both failed and partial checks can have `source_health_ok=0`. A successful bounded check sets `source_truncated=1` and resets the failure streak to zero. A later failure increments the streak but retains the prior coverage flag, so Openings shows the failure first. Neither state proves a role closed or changes its age evidence. |
 
 ## Tier precedence
 
@@ -50,6 +51,8 @@ flagged dates, then the remaining age bands.
   engineering, product, design or quantitative evidence and filters recruiting,
   HR, social media, sales and unrelated disciplines. Explicit software roles on
   business teams still qualify, e.g. Software Engineer Intern - Finance Systems.
+  Embedded Intern and Intern - DRAM PE are technical titles; PE alone, junior
+  and apprentice are not student or technical signals on their own.
   Radar cards and counts deduplicate
   company + title + location ignoring case and normalized whitespace. The radar lists
   only unflagged roles ≤7 days; its counts cover all matching ages.

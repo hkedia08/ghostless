@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 import pytest
 
 import test_accounts_browser as accounts
-from jobos import checker, company_requests, scout, seo
+from jobos import analytics, checker, company_requests, scout, seo
 from jobos.db import get_conn
 from jobos.saas import billing, email
 from jobos.saas.routes import RUNTIME
@@ -732,6 +732,70 @@ def test_ghost_index_spotlights_and_fresh_actions(live, width):
     expect(page.locator("#activeCriteria")).to_contain_text("Fresh ≤7d")
     expect(page.locator(".job-card").nth(9)).to_be_visible()
     assert not errors, errors
+
+
+def test_guest_employer_links_count_each_activation_once(live, monkeypatch):
+    browser, origin = live
+    accounts.add_listing("321", "Software Engineer Intern")
+    with closing(get_conn()) as conn, conn:
+        conn.execute("UPDATE jobs SET region='India',location='Bengaluru' WHERE job_hash='321'")
+    seo.rebuild_seo_snapshot()
+    monkeypatch.setattr(checker, "_fetch", lambda url: {"id": 321, "title": "Software Engineer Intern"})
+    # Default Playwright user agents are intentionally excluded by the bot filter.
+    context = browser.new_context(user_agent="Mozilla/5.0 Chrome/130.0.0.0 Safari/537.36")
+    events = []
+
+    def isolate(route):
+        if not route.request.url.startswith(origin + "/"):
+            return route.fulfill(content_type="text/html", body="<h1>Employer fixture</h1>")
+        if route.request.url == origin + "/api/events":
+            events.append(route.request.post_data_json)
+            assert "cookie" not in route.request.all_headers() and "referer" not in route.request.headers
+        route.continue_()
+
+    context.route("**/*", isolate)
+    page = context.new_page()
+    expected = []
+    for path, surface in (("/", "openings"), ("/companies/stripe", "company_page"), ("/jobs/india", "unknown"),
+                          ("/internships", "internships"), ("/check/greenhouse/stripe/321", "check")):
+        page.goto(origin + path)
+        link = page.get_by_role("link", name="Open Official Listing" if surface == "check" else "Direct Apply").first
+        expect(link).to_have_attribute("target", "_blank")
+        href = link.get_attribute("href")
+        link.click(button="right")
+        page.keyboard.press("Escape")
+        for action in ("left", "Enter", "middle"):
+            with page.expect_response(origin + "/api/events", timeout=3000) as event, context.expect_page() as opened:
+                if action == "Enter":
+                    link.press("Enter")
+                else:
+                    link.click(button=action)
+            expect(opened.value).to_have_url(href)
+            expect(opened.value.locator("h1")).to_have_text("Employer fixture")
+            opened.value.close()
+            assert event.value.json()["counted"]
+            expected.append({"event": "apply", "surface": surface})
+            assert events == expected
+    analytics.buffer.flush()
+    assert analytics.query_admin_metrics(RUNTIME.db)["summary"]["direct_apply_clicks"] == len(expected)
+    assert RUNTIME.event_totals()["applies"] == len(expected)
+    context.close()
+
+
+@pytest.mark.parametrize("javascript", [False, True])
+def test_guest_listing_opens_without_telemetry(live, javascript):
+    browser, origin = live
+    context = browser.new_context(java_script_enabled=javascript)
+    context.route("https://**/*", lambda route: route.fulfill(content_type="text/html", body="<h1>Employer fixture</h1>"))
+    context.route("**/api/events", lambda route: route.abort())
+    page = context.new_page()
+    page.goto(origin + "/companies/stripe")
+    link = page.get_by_role("link", name="Direct Apply").first
+    with context.expect_page() as opened:
+        link.press("Enter")
+    expect(opened.value.locator("h1")).to_have_text("Employer fixture")
+    expect(page).to_have_url(origin + "/companies/stripe")
+    context.close()
 
 
 def test_study_works_without_javascript(live):

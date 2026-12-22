@@ -12,11 +12,12 @@ import { listingTimeline } from './timeline.js';
 
 /* ---- Slide-over Drawers ---- */
 let sheetReturnFocus = null;
-export function openSheet(title, sub, html) {
+export function openSheet(title, sub, html, trigger) {
   const sheet = document.getElementById('sheet');
   if (!sheet.classList.contains('open')) {
-    sheetReturnFocus = document.activeElement.closest('#toolbox')
-      ? document.querySelector('#toolbox > summary') : document.activeElement;
+    // A tap in WebKit need not focus the button that opened the drawer.
+    const opener = trigger ?? document.activeElement;
+    sheetReturnFocus = opener?.closest('#toolbox') ? document.querySelector('#toolbox > summary') : opener;
   }
   document.getElementById('s-title').textContent = title;
   document.getElementById('s-sub').textContent = sub;
@@ -91,7 +92,7 @@ export function openPrep(jobHash) {
     copyText(document.getElementById('prepDraft').value, 'Draft copied'));
 }
 
-export function openJobDetail(jobHash) {
+export function openJobDetail(jobHash, trigger) {
   const j = S.loadedJobs.find(x => x.job_hash === jobHash) || (S.tracker[jobHash] && S.tracker[jobHash].job);
   if (!j) return;
   const match = S.resumeText ? computeMatchesForJobs([j]).get(j.job_hash) : null;
@@ -157,7 +158,7 @@ export function openJobDetail(jobHash) {
       <p class="saved-search-note" id="jobNotesStatus" role="status"></p>
     </div>
   `;
-  openSheet(j.title, `${j.company_name} · ${j.location || 'Global'}`, html);
+  openSheet(j.title, `${j.company_name} · ${j.location || 'Global'}`, html, trigger);
   const editor = document.getElementById('jobNotes');
   const noteStatus = document.getElementById('jobNotesStatus');
   const noteVersion = entry => entry?.noteVersion || entry?.notes || '';
@@ -192,7 +193,7 @@ export async function copyText(str, msg) {
   catch { toast('Copy failed — select manually'); }
 }
 
-export function openResumeDrawer() {
+export function openResumeDrawer(trigger) {
   const html = `
     <div class="privacy-banner">
       ${ICON.shield}
@@ -223,7 +224,7 @@ export function openResumeDrawer() {
         </div>
       </div>` : ''}
   `;
-  openSheet('Find your keyword matches', 'Optional resume matching · never uploaded or shared', html);
+  openSheet('Find your keyword matches', 'Optional resume matching · never uploaded or shared', html, trigger);
 
   const dz = document.getElementById('resumeDropzone');
   if (dz) {

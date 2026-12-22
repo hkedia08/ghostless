@@ -522,8 +522,13 @@ def site_verification() -> str:
     return f'<meta name="google-site-verification" content="{escape(token)}" />' if token else ""
 
 
+WORKDAY_CHECK_GUIDE = """<span class="check-guide"><strong>This checker doesn’t support Workday links.</strong>
+    <span>If the role is indexed, find it in Openings and select Date evidence.
+    Workday ages are approximate when available.</span><a href="/">Search Openings →</a></span>"""
+
+
 def actions() -> str:
-    return trusted_scripts(_template("actions.html"))
+    return trusted_scripts(_template("actions.html").replace("{{workday_check_guide}}", WORKDAY_CHECK_GUIDE))
 
 
 def public_page(path: str, title: str, description: str, content: str, *, extra: str = "", noindex: bool = False) -> str:
@@ -1179,8 +1184,11 @@ def listing_page(request: Request, slug: str):
     query = urlencode(params, quote_via=quote)
     rss = f"{_public_base_url()}/api/feed.xml?{query}&freshness=no_ghost"
     extra += f'<link rel="alternate" type="application/rss+xml" href="{escape(rss)}">'
+    openings = f"/?{query}&freshness=no_ghost"
+    if isinstance(record, RegionSeoRecord):
+        openings += "&one_per_company=false"
     body = f"""{stats}
-        <div class="cta"><a class="action primary" data-event="seo_landing_cta" href="/?{escape(query)}&amp;freshness=no_ghost">Search &amp; filter {name} in Openings →</a>
+        <div class="cta"><a class="action primary" data-event="seo_landing_cta" href="{escape(openings)}">Search &amp; filter {name} in Openings →</a>
         <a class="action" data-event="seo_landing_cta" href="/?{escape(query)}&amp;scout=1">Watch {name} in Career Scout</a>
         {_rss_button(rss)}{share}</div><p class="signal-summary">{details}</p>{alert}<h2>Indexed roles</h2>"""
     items = []

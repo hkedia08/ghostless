@@ -40,6 +40,7 @@
     .entry input { padding:8px; font-size:16px }
   }
 </style>
+<template id="workdayCheckGuide">{{workday_check_guide}}</template>
 <script>
   document.addEventListener('DOMContentLoaded', () => {
     document.querySelectorAll('.alert-form button, .request-form button').forEach(button => { button.disabled = false; });
@@ -85,6 +86,16 @@
       button.disabled = false;
     }
   });
+  const pendingChecks = new WeakMap();
+  document.addEventListener('input', event => {
+    const form = event.target.form;
+    if (event.target.name !== 'url' || !form?.matches('.check-form, .search-form')) return;
+    pendingChecks.delete(form);
+    if (!form.matches('.search-form')) {
+      form.querySelector('[role=status]').replaceChildren();
+      form.querySelector('button').disabled = false;
+    }
+  }, true);
   document.addEventListener('submit', async event => {
     const form = event.target;
     if (!form.matches('.check-form, .alert-form')) return;
@@ -93,7 +104,7 @@
     const command = form.matches('.search-form');
     const status = command ? document.getElementById('urlCheckStatus') : form.querySelector('[role=status]');
     const button = form.querySelector('button');
-    if (button.disabled) return;
+    if (button.disabled || form.closest('#searchAlert[hidden]')) return;
     const body = check ? {url: form.elements.url.value.trim()} : {
       email: form.elements.email.value.trim(), scope_type: form.dataset.scope, scope_value: form.dataset.value,
       company: form.dataset.company || '', loc: form.dataset.loc || '', freshness: 'fresh_72h'
@@ -114,11 +125,19 @@
     if (check) {
       let url;
       try { url = new URL(body.url); } catch { url = null; }
-      if (url?.protocol !== 'https:' || /(^|\.)(linkedin\.com|indeed\.com|myworkdayjobs\.com)$/i.test(url.hostname)) {
+      if (url?.protocol === 'https:' && /(^|\.)myworkdayjobs\.com$/i.test(url.hostname)) {
+        status.replaceChildren(document.getElementById('workdayCheckGuide').content.cloneNode(true));
+        return;
+      }
+      if (url?.protocol !== 'https:' || /(^|\.)(linkedin\.com|indeed\.com)$/i.test(url.hostname)) {
         directoryTip();
         return;
       }
+      pendingChecks.set(form, body);
     }
+    // A second paste can submit the same URL before the first check finishes.
+    const current = () => !check || (pendingChecks.get(form) === body && form.isConnected &&
+      !form.closest('#sheet[inert]') && form.elements.url.value.trim() === body.url);
     button.disabled = true;
     status.textContent = check ? 'Checking the official feed…' : 'Requesting confirmation…';
     try {
@@ -126,7 +145,7 @@
         method:'POST', credentials:'omit', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)
       });
       const result = await response.json();
-      if (command && (!form.isConnected || form.elements.url.value.trim() !== body.url)) return;
+      if (!current()) return;
       if (check && response.ok) {
         location.assign(result.path);
         return;
@@ -137,9 +156,12 @@
       }
       if (response.ok) form.reset();
     } catch {
-      if (!command || form.elements.url.value.trim() === body.url) status.textContent = 'Could not reach Ghostless. Please try again.';
+      if (current()) status.textContent = 'Could not reach Ghostless. Please try again.';
     } finally {
-      if (!command || form.elements.url.value.trim() === body.url) button.disabled = false;
+      if (!check || pendingChecks.get(form) === body) {
+        pendingChecks.delete(form);
+        button.disabled = false;
+      }
     }
   });
 </script>

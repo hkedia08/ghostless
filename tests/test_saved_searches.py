@@ -26,7 +26,8 @@ SCOUT_KEY = "ghostless_scout_v1"
 
 @pytest.fixture()
 def browser_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request):
-    demo = getattr(request, "param", "live") == "demo"
+    mode = getattr(request, "param", "live")
+    demo = mode == "demo"
     monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "searches.db"))
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://ghostless.test")
     monkeypatch.setenv("JOBOS_DISABLE_SCHEDULER", "1")
@@ -45,7 +46,7 @@ def browser_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request):
     conn.close()
     with TestClient(app) as client, playwright.sync_playwright() as pw:
         browser = pw.chromium.launch()
-        context = browser.new_context()
+        context = browser.new_context(has_touch=mode == "touch", is_mobile=mode == "touch")
         errors = []
         requests = []
         page = context.new_page()
@@ -121,6 +122,109 @@ def test_search_submit_cancels_timer_and_coalesces_inflight_request(browser_app)
     assert len(pending) == 1
 
 
+def test_clear_during_search_waits_for_edit_or_url_handoff(browser_app):
+    page, _ = browser_app
+    open_app(page)
+    search = page.locator("#searchInput")
+    meta = page.locator("#resultMeta")
+    initial = meta.inner_text()
+    pending = []
+    page.route("**/api/jobs?q=Stripe&**", lambda route: pending.append(route))
+    page.clock.install()
+    page.clock.pause_at(page.evaluate("Date.now() + 1000"))
+    for paste_url in (False, True):
+        with page.expect_request("**/api/jobs?q=Stripe&**"):
+            search.fill("Stripe")
+            search.press("Enter")
+        search.clear()
+        with page.expect_request_finished():
+            pending.pop().fulfill(status=503, json={"detail": "Unavailable"})
+        playwright.expect(meta).to_have_text("Loading openings...")
+        if paste_url:
+            # URL mode cancels the queued text search; the original request must still settle.
+            search.fill("https://www.linkedin.com/jobs/view/123")
+            search.press("Enter")
+            playwright.expect(meta).to_have_text("Openings unavailable")
+            playwright.expect(page.locator("#urlCheckStatus")).to_contain_text("Find the official job link")
+        else:
+            page.clock.fast_forward(500)
+            playwright.expect(meta).to_have_text(initial)
+
+
+def test_check_url_edits_invalidate_delayed_receipts_and_clear_errors(browser_app):
+    page, _ = browser_app
+    page.goto("https://ghostless.test/check")
+    field = page.get_by_label("Job URL", exact=True)
+    status = page.locator(".check-form [role=status]")
+    button = page.get_by_role("button", name="Check real age")
+    pending = []
+    page.route("**/api/check-url", lambda route: pending.append(route))
+    field.fill("https://boards.greenhouse.io/demo/jobs/123")
+    with page.expect_request("**/api/check-url"):
+        button.click()
+    field.clear()
+    playwright.expect(status).to_be_empty()
+    playwright.expect(button).to_be_enabled()
+    field.fill("https://boards.greenhouse.io/demo/jobs/456")
+    with page.expect_request("**/api/check-url"):
+        field.press("Enter")
+    pending[1].fulfill(status=404, json={"detail": "Listing unavailable"})
+    playwright.expect(status).to_have_text("Listing unavailable")
+    with page.expect_request_finished():
+        pending[0].fulfill(json={"path": "/"})
+    field.clear()
+    playwright.expect(status).to_be_empty()
+    playwright.expect(page).to_have_url("https://ghostless.test/check")
+
+
+def test_repeated_url_check_ignores_previous_failure_and_closed_drawer(browser_app):
+    page, _ = browser_app
+    page.set_viewport_size({"width": 375, "height": 812})
+    open_app(page)
+    pending = []
+    page.route("**/api/check-url", lambda route: pending.append(route))
+    search = page.locator("#searchInput")
+    for _ in range(2):
+        search.clear()
+        search.fill("https://boards.greenhouse.io/demo/jobs/123")
+        with page.expect_request("**/api/check-url"):
+            search.press("Enter")
+    with page.expect_request_finished():
+        pending[0].fulfill(status=502, json={"detail": "Old failure"})
+    playwright.expect(page.locator("#urlCheckStatus")).to_contain_text("Checking")
+    playwright.expect(page.get_by_role("button", name="Check age")).to_be_disabled()
+    pending[1].fulfill(status=404, json={"detail": "Current result"})
+    playwright.expect(page.locator("#urlCheckStatus")).to_have_text("Current result")
+    page.get_by_role("button", name="Date evidence").first.click()
+    with page.expect_request("**/api/check-url"):
+        page.get_by_role("button", name="Receipt Card").click()
+    page.keyboard.press("Escape")
+    with page.expect_request_finished():
+        pending[2].fulfill(json={"path": "/check"})
+    playwright.expect(page.get_by_role("button", name="Date evidence").first).to_be_focused()
+    playwright.expect(page).to_have_url("https://ghostless.test/")
+
+
+def test_workday_links_explain_indexed_date_evidence_without_lookups(browser_app):
+    page, requests = browser_app
+    page.set_viewport_size({"width": 390, "height": 844})
+    url = "https://synthetic.wd5.myworkdayjobs.com/Test/job/Example/Engineer_R123"
+    page.route("**/api/check-url", lambda route: pytest.fail("Unexpected URL check"))
+    page.goto("https://ghostless.test/check?url=" + url)
+    guide = page.locator(".check-guide")
+    playwright.expect(guide).to_contain_text("Workday")
+    for label in ("Job URL", "Search openings"):
+        field = page.get_by_label(label, exact=True)
+        field.fill(url)
+        field.press("Enter")
+        playwright.expect(guide).to_contain_text("Date evidence")
+        playwright.expect(guide).to_contain_text("approximate")
+        playwright.expect(guide).not_to_contain_text("Find the official job link")
+        guide.get_by_role("link", name="Search Openings").click()
+        playwright.expect(page.get_by_role("button", name="Date evidence").first).to_be_visible()
+    assert not any("myworkdayjobs" in request for request in requests if "/api/" in request)
+
+
 def test_quick_filters_keep_full_company_results_and_follow_the_query(browser_app):
     page, _ = browser_app
     page.set_viewport_size({"width": 390, "height": 844})
@@ -148,6 +252,136 @@ def test_quick_filters_keep_full_company_results_and_follow_the_query(browser_ap
     expect(grouped).to_be_disabled()
     expect(stripe).to_have_count(2)
     assert page.evaluate("document.documentElement.scrollWidth") == 390
+
+
+@pytest.mark.parametrize("width", [390, 1366])
+def test_company_openings_reload_keeps_only_applied_filters_in_this_entry(browser_app, width):
+    from jobos import live_index, seo
+    from jobos.db import utc_now
+
+    page, requests = browser_app
+    page.set_viewport_size({"width": width, "height": 844})
+    board = next(b for b in live_index.load_public_catalog() if b["name"] == "Okta")
+    roles = [dict(title=title, location=loc, first_published_at=utc_now(),
+                  url=f"https://jobs.example.test/okta/{i}") for i, (title, loc) in enumerate((
+        ("Software Engineer", "Pune, India"), ("Software Engineer", "London"), ("Systems Engineer", "Pune, India"),
+    ))]
+    live_index._persist_batch_results([(board, roles, True)])
+    seo.rebuild_seo_snapshot()
+    page.goto("https://ghostless.test/companies/okta")
+    page.get_by_role("link", name="Search & filter Okta").click()
+    expect = playwright.expect
+    expect(page.locator(".job-card")).to_have_count(3)
+    entry = page.url
+    page.locator('[data-quick="loc"][data-value="india"]').click()
+    page.get_by_label("Search openings").fill("software engineer")
+    page.locator(".search-form button[type=submit]").click()
+    expect(page.locator(".job-card")).to_have_count(1)
+    page.locator("#filtersPanel > summary").click()
+    page.locator('[data-filter="freshness"][data-value="7d"]').click()
+    page.get_by_label("Sort openings").select_option("score")
+    expect(page.locator("#resultMeta")).to_have_text("1 matching roles at Okta")
+    assert page.url == entry
+    assert page.evaluate("key => localStorage.getItem(key)", SEARCH_KEY) is None
+    requests.clear()
+    page.reload()
+    expect(page.locator("#resultMeta")).to_have_text("1 matching roles at Okta")
+    expect(page.locator("#searchInput")).to_have_value("software engineer")
+    expect(page.locator("#activeCriteria")).to_contain_text("India · Okta · Fresh ≤7d")
+    expect(page.locator("#sortSelect")).to_have_value("score")
+    calls = [dict(parse_qsl(urlsplit(u).query)) for u in requests if "/api/jobs?" in u]
+    assert calls and all(c["q"] == "software engineer" and c["loc"] == "india" and c["company"] == "Okta"
+                         and c["freshness"] == "7d" and c["sort"] == "score" for c in calls)
+    page.goto("https://ghostless.test/")
+    page.goto(entry)
+    expect(page.locator(".job-card")).to_have_count(3)
+    expect(page.locator("#searchInput")).to_have_value("")
+
+
+def test_region_handoff_shows_roles_and_respects_grouping_override_and_reset(browser_app):
+    page, _ = browser_app
+    page.goto("https://ghostless.test/jobs/india")
+    hub = page.evaluate("async () => (await fetch('/api/jobs/hubs/india')).json()")
+    assert hub["total_open"] > hub["company_count"]
+    page.get_by_role("link", name="Search & filter India").click()
+    expect = playwright.expect
+    grouped = page.get_by_role("button", name="1 per company")
+    expect(page.locator(".job-card")).to_have_count(hub["total_open"])
+    expect(grouped).to_have_attribute("aria-pressed", "false")
+    grouped.click()
+    expect(page.locator(".job-card")).to_have_count(hub["company_count"])
+    page.reload()
+    expect(grouped).to_have_attribute("aria-pressed", "true")
+    expect(page.locator(".job-card")).to_have_count(hub["company_count"])
+    page.locator("#searchInput").fill("missing fixture")
+    page.get_by_role("button", name="Reset Filters").click()
+    expect(page.locator("#resultMeta")).to_contain_text("matching roles")
+    expect(page.locator("#activeCriteria")).not_to_contain_text("India")
+    page.reload()
+    expect(page.locator("#resultMeta")).to_contain_text("matching roles")
+    expect(page.locator("#activeCriteria")).not_to_contain_text("India")
+    expect(grouped).to_have_attribute("aria-pressed", "true")
+    page.locator("#searchInput").fill("Stripe")
+    expect(grouped).to_have_attribute("aria-pressed", "false")
+    page.goto("https://ghostless.test/?loc=india&freshness=no_ghost")
+    expect(grouped).to_have_attribute("aria-pressed", "true")
+
+
+def test_reload_rejects_private_input_and_malformed_history(browser_app):
+    page, requests = browser_app
+    open_app(page)
+    query = page.locator("#searchInput")
+    for value in ("private@example.test", "private-note-marker", "www.example.test/jobs/1", "1234567890"):
+        with page.expect_response("**/api/jobs?**"):
+            query.fill(value)
+        playwright.expect(page.locator("#main")).to_contain_text("No roles match")
+        assert value not in page.evaluate("JSON.stringify([history.state, localStorage, sessionStorage])")
+    page.goto("https://ghostless.test/?company=Stripe&loc=india")
+    playwright.expect(page.locator("#resultMeta")).to_contain_text("at Stripe")
+    page.evaluate("""() => history.replaceState({openings: {
+        ...history.state.openings, q:'https://example.test/private-marker', loc:'remote', resumeText:'private-marker'
+    }}, '')""")
+    requests.clear()
+    page.reload()
+    playwright.expect(page.locator("#activeCriteria")).to_contain_text("India · Stripe")
+    playwright.expect(query).to_have_value("")
+    assert not any("private-marker" in url for url in requests)
+    assert "private-marker" not in page.evaluate("JSON.stringify(history.state)")
+
+
+def test_search_alert_closes_immediately_on_edits_and_reopens_with_current_scope(browser_app):
+    page, requests = browser_app
+    page.set_viewport_size({"width": 375, "height": 812})
+    page.goto("https://ghostless.test/?q=software%20engineer&loc=india&freshness=7d")
+    expect = playwright.expect
+    toggle = page.get_by_role("button", name="Email alerts")
+    form = page.locator("#searchAlert form")
+    search = page.locator("#searchInput")
+    toggle.click()
+    expect(form).to_have_attribute("data-value", "software engineer")
+    form.locator("input").fill("visitor@example.test")
+    search.fill("backend")
+    expect(form).to_be_hidden()
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    form.evaluate("form => form.requestSubmit()")
+    expect(page.locator("#resultMeta")).to_contain_text("matching roles")
+    toggle.click()
+    expect(form).to_have_attribute("data-value", "backend")
+    expect(form).to_have_attribute("data-loc", "india")
+    page.locator("#filtersPanel > summary").click()
+    page.get_by_label("Company filter").select_option("Stripe")
+    expect(form).to_be_hidden()
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    toggle.click()
+    expect(form).to_have_attribute("data-company", "Stripe")
+    expect(form.locator("strong")).to_contain_text("backend · Stripe · india")
+    for value in ("https://boards.greenhouse.io/stripe/jobs/123?tracking=private-marker", "www.example.test/jobs/1"):
+        search.fill(value)
+        toggle.click()
+        expect(form).to_be_hidden()
+        assert value not in form.evaluate("form => JSON.stringify(form.dataset)")
+    assert not any("/api/alerts/" in url or "private-marker" in url for url in requests)
+    assert not any(text in page.evaluate("JSON.stringify(history.state)") for text in ("private-marker", "visitor@"))
 
 
 @pytest.mark.parametrize("width", [390, 1280])
@@ -1349,6 +1583,56 @@ def test_nonmatch_recovery_retains_query_and_explains_older_updates(browser_app)
     assert page.evaluate("async () => (await import('/static/js/core.js')).S.freshness") == ""
 
 
+@pytest.mark.parametrize("width", [375, 1366])
+def test_partial_source_then_failure_and_recovery_in_openings(browser_app, width):
+    from jobos import live_index, seo
+
+    page, _ = browser_app
+    page.set_viewport_size({"width": width, "height": 812})
+    board = next(b for b in live_index.load_public_catalog() if b["name"] == "NVIDIA")
+    partial = {**board, "truncated": True}
+    role = dict(title="Software Engineer · Synthetic fixture", location="Bengaluru, India",
+                external_job_id="fixture", url="https://jobs.example.test/fixture",
+                posted_at="Posted Yesterday", first_published_at="", age_days_fallback=1)
+    undated = dict(role, title="Software Engineer · Undated fixture", external_job_id="undated",
+                   url="https://jobs.example.test/undated", posted_at="", age_days_fallback=None)
+    expect = playwright.expect
+    card = page.locator(".job-card").filter(has_text="Synthetic fixture")
+    unknown = page.locator(".job-card").filter(has_text="Undated fixture")
+    for source, jobs, ok, label, detail in (
+        (partial, [role, undated], True, "Partial feed coverage", "Partial feed coverage"),
+        (board, [], False, "Source check failed · not known closed", "Latest source check failed"),
+        (partial, [role, undated], True, "Partial feed coverage", "Partial feed coverage"),
+        (board, [role, undated], True, "", ""),
+    ):
+        live_index._persist_batch_results([(source, jobs, ok)])
+        seo.rebuild_seo_snapshot()
+        page.goto("https://ghostless.test/?company=NVIDIA&loc=india&q=software%20engineer")
+        expect(card).to_contain_text("FRESH · 1d")
+        expect(unknown).to_contain_text("AGE UNKNOWN")
+        expect(unknown).not_to_contain_text("FRESH")
+        if not label:
+            expect(card.locator(".availability-note")).to_have_count(0)
+            expect(unknown).to_contain_text("Original listing age is unknown")
+            break
+        expect(card.locator(".availability-note")).to_have_text(label)
+        expect(unknown.locator(".availability-note")).to_have_text(label)
+        opposite = "source check failed" if ok else "partial feed coverage"
+        if width >= 1024:
+            panel = page.locator("#inspector")
+            expect(panel).to_contain_text(detail)
+            expect(panel).not_to_contain_text(opposite, ignore_case=True)
+            page.evaluate("navigator.clipboard.writeText = async text => { window.receipt = text; }")
+            panel.get_by_role("button", name="Copy X-Ray Receipt").click()
+            receipt = page.evaluate("window.receipt")
+            assert detail in receipt and opposite not in receipt.lower()
+        card.get_by_role("button", name="Date evidence").click()
+        expect(page.locator("#s-body")).to_contain_text(detail)
+        expect(page.locator("#s-body")).not_to_contain_text(opposite, ignore_case=True)
+        page.keyboard.press("Escape")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
 def test_source_check_time_is_distinct_from_publication_and_failed_check_is_not_closure(browser_app):
     page, _ = browser_app
     conn = get_conn()
@@ -1623,6 +1907,15 @@ def test_readiness_clipboard_and_alert_only_use_curated_skills(browser_app):
     page.get_by_role("button", name="Email me ≤72h matches").click()
     playwright.expect(page.locator("#searchAlert input")).to_be_focused()
     assert "python" in page.locator("#searchAlert strong").inner_text().lower()
+    form = page.locator("#searchAlert form")
+    skills = form.get_attribute("data-value")
+    page.locator("#searchInput").fill("backend")
+    page.locator("#filtersPanel > summary").click()
+    page.get_by_label("Company filter").select_option("Stripe")
+    playwright.expect(form).to_be_visible()
+    playwright.expect(form).to_have_attribute("data-value", skills)
+    playwright.expect(form).to_have_attribute("data-company", "")
+    assert "CONFIDENTIAL_MARKER" not in page.evaluate("JSON.stringify(history.state)")
     assert not any("CONFIDENTIAL_MARKER" in url or "/api/alerts/" in url for url in requests)
     assert page.evaluate("document.documentElement.scrollWidth") == 390
 
@@ -1834,6 +2127,30 @@ def test_search_first_layout_navigation_and_secondary_views_fit(browser_app, wid
     page.locator("#themeBtn").click()
     playwright.expect(page.locator("html")).to_have_attribute("data-theme", "light")
     assert page.evaluate("document.documentElement.scrollWidth") == width
+
+
+@pytest.mark.parametrize("browser_app", ["touch"], indirect=True)
+def test_drawer_tap_then_escape_and_tab_keeps_card_position(browser_app):
+    page, _ = browser_app
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.emulate_media(reduced_motion="reduce")
+    open_app(page)
+    cards = page.locator(".opening-list .job-card")
+    evidence = cards.nth(4).get_by_role("button", name="Date evidence")
+    for nested in (False, True):
+        evidence.evaluate("el => el.scrollIntoView({block:'center'})")
+        position = page.evaluate("scrollY")
+        assert position > 0
+        evidence.tap()
+        playwright.expect(page.get_by_role("button", name="Close drawer")).to_be_focused()
+        if nested:
+            page.locator("#sheet [data-command=resume]").tap()
+            playwright.expect(page.locator("#resumeTextarea")).to_be_visible()
+        page.keyboard.press("Escape")
+        playwright.expect(evidence).to_be_focused()
+        page.keyboard.press("Tab")
+        playwright.expect(cards.nth(5).locator(".comp-btn")).to_be_focused()
+        assert page.evaluate("scrollY") == position
 
 
 def test_drawer_keyboard_trap_escape_and_return_focus(browser_app):

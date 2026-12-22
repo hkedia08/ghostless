@@ -74,6 +74,7 @@ _SOFTWARE_TITLE = re.compile(
 )
 _TECH_STUDENT = re.compile(
     r"\b(engineer(?:ing)?|systems?|security|cybersecurity|technical|product|design(?:er)?|ux|ui|"
+    r"embedded[ -]+intern(?:ship|s)?|intern(?:ship|s)?\s*[-–—:]\s*dram\s+pe|"
     r"quant(?:itative)?|analytics|devops|research|it|qa|hardware|robotics|firmware|fullstack|programming)\b", re.I,
 )
 
