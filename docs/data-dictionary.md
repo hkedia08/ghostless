@@ -28,10 +28,16 @@ flagged dates, then the remaining age bands.
 | Signal | Rule |
 | --- | --- |
 | `ghost` / `GHOST` | More than 45 days old **or** `updated_at - first_published_at >= 21 days`. The `stale_over45` group includes overlaps; `refreshed_under45` covers only flagged listings at most 45 days old. |
-| `fresh` / `FRESH` | At most three days old, unflagged, with no observed repost signals. The `fresh_72h` search filter uses this calendar-day bucket; guest email alerts instead require a publication timestamp within 72 hours. |
+| `fresh` / `FRESH` | At most three whole days old, unflagged, with no observed repost signals. The `fresh_72h` search filter uses this bucket (so 84 hours can still be 3d). Guest email requires a successful source check and a first publication time within the last 72 hours, not just this tier. |
 | `active_tier` / `ACTIVE` | Normally 4–21 days. Unflagged listings aged 0–3 days with an observed update signal also land here. The `active` search filter combines `FRESH` and `ACTIVE`, unlike the inventory count above. |
 | `aging` / `AGING` | 22–45 days inclusive, unflagged. |
 | `fresh_count`, `fresh_pct` | Ghost Index: unflagged listings aged at most seven days and their share of all visible roles in the group. `fresh_72h_count` is the ≤3-day subset. The report uses disjoint age bands, not the stored-tier exception above. |
+
+Company grades use all indexed requisitions, not the deduplicated preview of up to 50.
+The company page, badge, share card, Ghost Index table and copied report withhold
+the letter on partial or failed checks and when listings have no first publication
+dates. Raw API and CSV grades are unchanged. A Workday “Today” label refers to the listing’s `last_seen_at`,
+not the latest board attempt or the day someone opens the page.
 
 ## Search and students
 
@@ -109,6 +115,8 @@ Company and regional cards and public RSS show one representative per normalized
 company, title and location (case and whitespace insensitive), preferring dated,
 fresher listings. This display rule does not merge underlying requisitions or
 change raw inventory counts. A literal `N/A` location displays as `Unspecified`.
+Company and Openings cards omit standalone comma-separated `BLANK` location
+segments only when displaying them, not during indexing, matching or deduplication.
 RSS item publication dates are omitted when the ATS supplies no publication time.
 
 `/healthz` → `indexing.by_ats` summarizes the current or last public crawl. `boards_err`

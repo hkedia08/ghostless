@@ -54,7 +54,7 @@ function showInspector(panel, job) {
   panel.querySelector('[data-copy-receipt]').addEventListener('click', () => copyReceipt(job));
   panel.querySelector('[data-inspector-save]')?.addEventListener('click', () =>
     markJobStatus(job.job_hash, saved ? 'NEW' : 'SAVED'));
-  if (S.mode === 'live_index') {
+  if (S.mode === 'live_index' && !sourceCheckNote(job) && atsTime(job.first_published_at) !== null) {
     const form = document.getElementById('companyAlert').content.querySelector('form').cloneNode(true);
     form.dataset.value = job.company_name;
     form.querySelector('strong').textContent = `Get fresh ≤72h roles at ${job.company_name}`;

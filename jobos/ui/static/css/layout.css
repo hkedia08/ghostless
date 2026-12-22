@@ -259,6 +259,7 @@ button, summary { touch-action: manipulation; }
 .company-cell small { display:block; color:var(--text-2); font-size:11px; }
 .ghost-tbl td { white-space:nowrap; }
 .ghost-tbl td.company-cell { white-space:normal; }
+.ghost-tbl .grade-pill { white-space:normal; max-width:96px; text-align:center; }
 .sheet { width: 540px; background: var(--surface); backdrop-filter: none; border-radius: 18px; }
 .sheet-hdr { padding: 22px; }
 .sheet-body { padding: 20px 22px 32px; }

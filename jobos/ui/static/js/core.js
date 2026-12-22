@@ -23,7 +23,8 @@ export const STOPWORDS = new Set([
 export const publicBase = document.querySelector('meta[name="ghostless-origin"]').content;
 export const S = {
   mode: 'live_index',
-  view: window.location.pathname.replace(/\/$/, '') === '/ghost-index' ? 'ghost-index' : 'jobs',
+  view: location.pathname.replace(/\/$/, '') === '/ghost-index' ? 'ghost-index'
+    : location.hash === '#tracker' ? 'tracker' : 'jobs',
   q: '',
   loc: '',
   freshness: 'no_ghost',

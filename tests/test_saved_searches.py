@@ -254,6 +254,47 @@ def test_quick_filters_keep_full_company_results_and_follow_the_query(browser_ap
     assert page.evaluate("document.documentElement.scrollWidth") == 390
 
 
+@pytest.mark.parametrize("browser_app,width", [("touch", 320), ("touch", 360), ("live", 1366)], indirect=["browser_app"])
+def test_public_header_returns_to_local_tracker_and_saved_role_can_be_removed(browser_app, width):
+    page, requests = browser_app
+    page.set_viewport_size({"width": width, "height": 800})
+    expect = playwright.expect
+
+    def activate(control):
+        if width < 600:
+            control.tap()
+        else:
+            control.focus()
+            control.press("Enter")
+
+    open_app(page)
+    role = page.locator(".job-card").first
+    job_id = role.get_attribute("data-job")
+    target = page.locator(f'.job-card[data-job="{job_id}"]')
+    toggle = target.locator('[data-action="save"]')
+    expect(toggle).to_have_attribute("title", "Save role")
+    activate(toggle)
+    expect(toggle).to_have_attribute("title", "Remove from Saved")
+    activate(page.locator("header").get_by_role("link", name="Internships"))
+    expect(page).to_have_url("https://ghostless.test/internships")
+    tracker = page.locator("header").get_by_role("link", name="Tracker")
+    for link in (tracker, page.locator("header").get_by_role("link", name="Sign in")):
+        expect(link).to_be_in_viewport(ratio=1)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    activate(tracker)
+    expect(page.get_by_role("heading", name="Your Private Tracker")).to_be_visible()
+    expect(target).to_be_visible()
+    page.reload()
+    expect(toggle).to_have_attribute("aria-pressed", "true")
+    expect(toggle).to_have_attribute("title", "Remove from Saved")
+    activate(toggle)
+    expect(page.locator("#main")).to_contain_text("No saved roles yet")
+    page.reload()
+    expect(page.locator("#main")).to_contain_text("No saved roles yet")
+    expect(target).to_have_count(0)
+    assert not any(job_id in url for url in requests)
+
+
 @pytest.mark.parametrize("width", [390, 1366])
 def test_company_openings_reload_keeps_only_applied_filters_in_this_entry(browser_app, width):
     from jobos import live_index, seo

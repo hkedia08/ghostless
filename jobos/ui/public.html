@@ -90,6 +90,11 @@
     .cta button[hidden] { display:none }
     .cta textarea { width:100%; min-height:100px; font:inherit; background:var(--well); color:var(--text); border:1px solid var(--line); border-radius:10px; padding:10px }
     .split-note { max-width:none; font-size:14px; line-height:1.6; margin:-4px 0 18px; padding:10px 14px; border-left:3px solid var(--orange); background:var(--card) }
+    .split-note details { border:0 }
+    .split-note summary { color:var(--blue); padding:11px 0 }
+    .split-note p { margin-bottom:0 }
+    .date-links { display:flex; flex-wrap:wrap; gap:0 20px; margin:4px 0 -8px; font-size:14px; font-weight:650 }
+    #company-alerts { scroll-margin-top:112px }
     .study-lead { font-size:clamp(16px,1.6vw,20px); margin:0; max-width:none; color:var(--text) }
     .study-stamp { margin:0 0 12px; font-size:13px }
     .study-kpis dd { font-size:clamp(20px,2.2vw,28px) }
@@ -149,6 +154,7 @@
     .job-listing { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:16px; border-radius:14px }
     .job-listing h3 { margin:0; line-height:1.4; font-size:17px; letter-spacing:-.015em }
     .job-listing p { margin:4px 0 10px; font-size:14px }
+    .job-listing .date-evidence { color:var(--text); margin:9px 0 0; font-size:13px }
     .job-listing .action { white-space:nowrap }
     .signal-summary { font-size:13px; margin-block:12px }
     article + article { margin-top:10px }
@@ -208,7 +214,8 @@
 <body>
   <header class="nav"><div class="topbar">
     {{command_nav}}
-    <div class="nav-right"><a class="action primary" href="{{login}}">Sign in</a>{{theme_button}}</div>
+    <div class="nav-right"><a class="seg-tab" id="navTracker" href="/#tracker">Tracker</a>
+      <a class="action primary" href="{{login}}">Sign in</a>{{theme_button}}</div>
   </div></header>
   <main>
     <h1>{{title}}</h1>

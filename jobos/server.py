@@ -544,6 +544,11 @@ def _seo_metadata(path: str) -> str:
         f'<meta name="twitter:image" content="{image}" />',
         seo.jsonld(schema),
     ]
+    if _is_live_index() and (snap := seo.get_seo_snapshot()):
+        # Keep presentation limits with the page, not in the raw ranking or CSV.
+        limits = {c.slug: c.grade_limit for c in snap.companies.values() if c.total_open and c.grade_limit}
+        metadata.append(f'<meta name="ghostless-grade-limits" data-snapshot="{html_escape(snap.generated_at)}" '
+                        f'content="{html_escape(json.dumps(limits, separators=(",", ":")))}">')
     metadata.append(seo.site_verification())
     return "\n".join(metadata)
 

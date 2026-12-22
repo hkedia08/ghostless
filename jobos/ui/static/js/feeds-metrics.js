@@ -1,7 +1,7 @@
 import { S, esc, pingEvent, publicBase, toast } from './core.js';
 import { renderHero } from './search-ui.js';
 import { renderMain } from './results.js';
-import { atsTime, updateGap } from './timeline.js';
+import { atsTime, dateLabel, updateGap } from './timeline.js';
 
 let pollTimer = null;
 
@@ -57,6 +57,7 @@ export function freshnessExplanation(job) {
   if (isExampleJob(job)) return 'Illustrative example, not a confirmed opening. Dates and salary are synthetic.';
   const days = listingAge(job);
   if (job.age_clamped && days !== null) return `At least ${days} days old, based on Workday's lower bound and subsequent observations. Exact publication date unknown.`;
+  if (atsTime(job.first_published_at) === null && atsTime(job.updated_at) !== null) return 'Age is based on an update, not the original publication date.';
   if (job.ats_type === 'workday' && !job.first_published_at && days !== null) return `Workday relative age: ${days} day(s). Exact publication date unknown.`;
   if (!hasAtsDate(job)) {
     return job.first_seen_at ? 'ATS publication date unavailable. First indexed ' + job.first_seen_at.slice(0, 10) + '; original listing age is unknown.' : 'No publication date available; listing age is unknown.';
@@ -72,13 +73,17 @@ export function salaryLabel(job) {
   return !isExampleJob(job) && job.salary_text ? `<span class="tag t-sal">Posted salary: ${esc(job.salary_text)}</span>` : '';
 }
 
+export function displayLocation(value) {
+  return String(value || '').split(',').filter(part => !['', 'blank'].includes(part.trim().toLowerCase())).join(',').trim();
+}
+
 export function locationLabel(job) {
   const mode = S.view === 'tracker' ? '' : job.work_mode;
-  const location = String(job.location || 'Location not listed');
+  const location = String(job.location || '');
   const suffix = ` (${mode})`;
   const place = mode && location.toLowerCase().endsWith(suffix.toLowerCase()) ? location.slice(0, -suffix.length) : location;
   const showMode = mode && !/\b(?:remote|hybrid)\b/i.test(place);
-  return `<span class="meta-item">${esc(place)}</span>
+  return `<span class="meta-item">${esc(displayLocation(place) || 'Location not listed')}</span>
     ${showMode ? `<span class="badge work-mode" title="Inferred from listing text; confirm with the employer">${esc(mode)}</span>` : ''}`;
 }
 
@@ -138,10 +143,20 @@ export function observationHistory(job, compact = false) {
 export function freshnessBadge(job, meter = false) {
   if (isExampleJob(job)) return '<span class="tag t-neutral">EXAMPLE · Not a confirmed opening</span>';
   const days = listingAge(job);
-  const gap = updateGap(atsTime(job.first_published_at), atsTime(job.updated_at));
+  const published = atsTime(job.first_published_at);
+  const updated = atsTime(job.updated_at);
+  const gap = updateGap(published, updated);
   const tier = job.freshness_tier;
   if (days === null || !hasAtsDate(job) || !['FRESH','ACTIVE','AGING','GHOST'].includes(tier)) {
     return '<span class="badge signal fx-unknown">AGE UNKNOWN</span>';
+  }
+  if (published === null && (updated !== null || job.ats_type === 'workday')) {
+    const seen = atsTime(job.last_seen_at);
+    const label = updated !== null ? `UPDATE ONLY · ${dateLabel(updated)}`
+      : job.age_clamped ? `MINIMUM · ${days}+d`
+      : days ? `${tier === 'GHOST' ? 'OLDER' : tier} · ${days}d relative`
+      : seen !== null ? `Same-day label · ${dateLabel(seen)}` : 'Relative age only';
+    return `<span class="badge signal fx-unknown" title="${esc(freshnessExplanation(job))}">${esc(label)}</span>`;
   }
   const refreshed = tier === 'GHOST' && days <= 45 && gap >= 21;
   const label = refreshed ? 'REFRESHED' : tier === 'GHOST' ? (days > 45 ? 'OPEN' : 'FLAGGED') : tier;
@@ -158,8 +173,16 @@ export function gradeClass(g) {
   if (g === 'A+' || g === 'A') return 'g-a';
   if (g === 'B') return 'g-b';
   if (g === 'C') return 'g-c';
-  if (g === 'N/A') return 'fx-unknown';
-  return 'g-f';
+  if (g === 'D' || g === 'F') return 'g-f';
+  return 'fx-unknown';
+}
+
+const coverage = document.querySelector('meta[name="ghostless-grade-limits"]');
+const gradeLimits = new Map(Object.entries(JSON.parse(coverage?.content || '{}')));
+
+export function indexGrade(company, generatedAt) {
+  if (coverage?.dataset.snapshot !== generatedAt) return 'Reload for grade';
+  return gradeLimits.get(company.slug) || company.health_grade;
 }
 
 /* ---- Data Loading ---- */

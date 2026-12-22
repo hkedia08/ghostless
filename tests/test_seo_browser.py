@@ -580,6 +580,148 @@ def test_policy_navigation_and_contacts(live, width, height, monkeypatch):
 
 
 @pytest.mark.parametrize("width,height", [(390, 844), (1366, 900)])
+def test_company_dates_and_free_alert_jump_are_not_delivery_counts(live, outbox, monkeypatch, width, height):
+    from jobos import live_index
+    from jobos.saas import alerts
+
+    bank = dict(name="Synthetic Bank", slug="samplebank", ats_type="workday", truncated=True,
+                url="https://samplebank.wd5.myworkdayjobs.com/wday/cxs/samplebank/Jobs/jobs")
+    labs = dict(name="Synthetic Labs", slug="samplelabs", ats_type="greenhouse",
+                url="https://boards-api.greenhouse.io/v1/boards/samplelabs/jobs")
+    partial = dict(name="Synthetic Partial", slug="samplepartial", ats_type="smartrecruiters", truncated=True,
+                   url="https://api.smartrecruiters.com/v1/companies/samplepartial/postings")
+    relative = dict(name="Synthetic Relative", slug="samplerelative", ats_type="workday",
+                    url="https://samplerelative.wd5.myworkdayjobs.com/wday/cxs/samplerelative/Jobs/jobs")
+    live_index.ensure_catalog_companies([bank, labs, partial, relative])
+    now = datetime.now(UTC)
+    seen = now - timedelta(days=1)
+    labels = [("Posted Today", 0)] * 64 + [("Posted Yesterday", 1)] * 3 + [("Posted 3 Days Ago", 3)] * 10
+    roles = [dict(title=f"Software Engineer {i}", url=f"https://jobs.example.test/bank/{i}",
+                  first_published_at="", posted_at=label, age_days_fallback=age)
+             for i, (label, age) in enumerate(labels)]
+    with monkeypatch.context() as clock:
+        clock.setattr(live_index, "utc_now", lambda: seen.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        live_index._persist_batch_results([(bank, roles, True)])
+    # Nine of the 16 fresh roles are 84 hours old: still three whole days, but outside the email window.
+    ages = [1] * 7 + [3.5] * 9 + [10] * 86 + [120] * 335
+    dated = [dict(title=f"Software Engineer {i}", url=f"https://jobs.example.test/labs/{i}",
+                  first_published_at=(now - timedelta(days=age)).isoformat()) for i, age in enumerate(ages)]
+    live_index._persist_batch_results([(bank, [], False), (labs, dated, True), (partial, dated[:16], True),
+                                       (relative, roles[:61], True)])
+    seo.rebuild_seo_snapshot()
+    assert [j["company_name"] for j in alerts._fresh_jobs() if j["company_name"].startswith("Synthetic ")] == [labs["name"]] * 7
+
+    browser, origin = live
+    page, errors = accounts.new_page(browser, origin, width=width, height=height)
+    subscriptions = []
+    page.on("request", lambda req: subscriptions.append(req.method) if "/api/alerts/" in req.url else None)
+    page.goto(origin + "/ghost-index")
+    for name, status in ((bank["name"], "Check failed"), (partial["name"], "Partial feed"),
+                         (relative["name"], "No publication dates"), (labs["name"], "F")):
+        row = page.locator(".ghost-tbl tbody tr").filter(has_text=name)
+        expect(row.locator(".grade-pill")).to_have_text(status)
+    page.evaluate("navigator.clipboard.writeText = async text => { window.report = text; }")
+    page.get_by_role("button", name="Copy Shareable Ghost Report").click()
+    report = page.evaluate("window.report")
+    assert "A+" not in report and "Synthetic Relative** (No publication dates)" in report
+    accounts.no_horizontal_overflow(page)
+    page.goto(origin + "/companies/synthetic-relative")
+    expect(page.locator(".source-meta")).to_contain_text("No publication dates")
+    expect(page.locator(".alert-form")).to_have_count(0)
+    published = [dict(job, posted_at=now.date().isoformat(), first_published_at=now.date().isoformat())
+                 for job in roles[:61]]
+    live_index._persist_batch_results([(relative, published, True)])
+    seo.rebuild_seo_snapshot()
+    page.reload()
+    expect(page.locator(".source-meta")).to_contain_text("Date grade A+")
+    page.goto(origin + "/ghost-index")
+    expect(page.locator(".ghost-tbl tbody tr").filter(has_text=relative["name"]).locator(".grade-pill")).to_have_text("A+")
+    page.goto(origin + "/companies/synthetic-bank")
+    expect(page.locator(".source-meta")).to_contain_text("Check failed")
+    expect(page.locator(".split-note")).to_contain_text("Partial feed")
+    expect(page.locator(".job-listing")).to_have_count(50)
+    expect(page.locator(".job-listing").first).to_contain_text(f"“Today” on {seen:%Y-%m-%d %H:%M} UTC")
+    expect(page.locator("main")).not_to_contain_text("A+")
+    expect(page.locator(".alert-form")).to_have_count(0)
+    accounts.no_horizontal_overflow(page)
+    page.get_by_role("link", name="Search & filter").click()
+    expect(page.locator(".job-card").first).to_contain_text(f"Same-day label · {seen:%Y-%m-%d}")
+    expect(page.locator(".job-card").first).not_to_contain_text("FRESH · 0d")
+    expect(page.locator("#inspector .alert-form")).to_have_count(0)
+
+    page.goto(origin + "/companies/synthetic-partial")
+    expect(page.locator(".source-meta")).to_contain_text("Partial feed")
+    expect(page.locator(".job-listing").first).to_contain_text("First published")
+    expect(page.locator("main")).to_contain_text("isn’t verified for email right now")
+    expect(page.locator(".alert-form")).to_have_count(0)
+
+    page.goto(origin + "/companies/synthetic-labs")
+    expect(page.locator(".source-meta")).to_contain_text("Date grade F")
+    expect(page.locator(".split-note")).to_contain_text("335 of 437")
+    expect(page.locator(".stats")).to_contain_text("76.7%")
+    expect(page.locator(".job-listing .date-evidence")).to_have_count(50)
+    expect(page.locator(".job-listing").first).to_contain_text("First published")
+    jump = page.get_by_role("link", name="Free email alerts")
+    for w, h in ([(320, 568), (360, 800), (width, height)] if width == 390 else [(width, height)]):
+        page.set_viewport_size({"width": w, "height": h})
+        expect(jump).to_be_in_viewport(ratio=1)
+        assert jump.bounding_box()["height"] >= 44
+        accounts.no_horizontal_overflow(page)
+    jump.click()
+    form = page.locator("#company-alerts .alert-form")
+    expect(form).to_have_attribute("data-value", labs["name"])
+    expect(form).to_contain_text("72 hours")
+    expect(form).to_contain_text("Confirm by email")
+    expect(form.get_by_role("button", name="Alert me free")).to_be_in_viewport()
+    accounts.no_horizontal_overflow(page)
+    with page.expect_response("**/api/jobs?**") as recent:
+        page.get_by_role("link", name="View 16 fresh roles").click()
+    assert recent.value.json()["total"] == 16
+    expect(page.locator("#main .job-card")).to_have_count(16)
+    expect(page.locator("#activeCriteria")).to_contain_text("Synthetic Labs")
+    page.goto(origin + "/companies/synthetic-labs")
+    with page.expect_response("**/api/jobs?**") as broader:
+        page.get_by_role("link", name="Search & filter").click()
+    assert broader.value.json()["total"] == 102
+    expect(page.locator("#resultMeta")).to_contain_text("102 matching roles")
+    assert not subscriptions and outbox.empty() and not errors
+
+
+@pytest.mark.parametrize("width", [390, 1366])
+def test_week_link_and_display_only_location_placeholders(live, width):
+    from jobos import live_index
+
+    board = next(b for b in live_index.load_public_catalog() if b["name"] == "Okta")
+    now = datetime.now(UTC)
+    locations = ["BLANK,BLANK,Multiple Locations", "Blankenberge, Belgium", "BLANK, BLANK",
+                 "Blank Street, London", "BLANK, Austin, BLANK, TX"] + ["London"] * 6
+    roles = [dict(title=f"Engineer {i:02}", location=place, url=f"https://jobs.example.test/week/{i}",
+                  first_published_at=(now - timedelta(days=4 + i % 4)).isoformat()) for i, place in enumerate(locations)]
+    live_index._persist_batch_results([(board, roles, True)])
+    snapshot = seo.rebuild_seo_snapshot()
+    assert sorted(j.location for j in snapshot.companies["okta"].jobs) == sorted(locations)
+    browser, origin = live
+    page, errors = accounts.new_page(browser, origin, width=width, height=844)
+    page.goto(origin + "/companies/okta")
+    expected = ["Multiple Locations", "Blankenberge, Belgium", "Location not listed", "Blank Street, London", "Austin, TX"]
+    for selector in (".job-listing", ".job-card"):
+        cards = page.locator(selector)
+        expect(cards).to_have_count(11)
+        for i, place in enumerate(expected):
+            card = cards.filter(has_text=f"Engineer {i:02}")
+            expect(card).to_contain_text(place)
+            expect(card).not_to_contain_text("BLANK")
+        accounts.no_horizontal_overflow(page)
+        if selector == ".job-listing":
+            page.get_by_role("link", name="View 11 roles ≤7d").click()
+    expect(cards.filter(has_text="ACTIVE")).to_have_count(11)
+    assert "freshness=7d" in page.url
+    cards.filter(has_text="Engineer 00").get_by_role("button", name="Date evidence").click()
+    expect(page.locator("#s-sub")).to_have_text("Okta · Multiple Locations")
+    assert not errors
+
+
+@pytest.mark.parametrize("width,height", [(390, 844), (1366, 900)])
 @pytest.mark.parametrize("theme", ["dark", "light"])
 def test_company_to_workspace_handoff(live, width, height, theme):
     browser, origin = live
@@ -728,7 +870,7 @@ def test_ghost_index_spotlights_and_fresh_actions(live, width):
     accounts.no_horizontal_overflow(page)
     page.locator("#themeBtn").click()
     accounts.no_horizontal_overflow(page)
-    rows.filter(has_text="Confluent").get_by_role("button", name="Fresh roles").click()
+    rows.filter(has_text="Confluent").get_by_role("button", name="Roles ≤7d").click()
     expect(page.locator("#activeCriteria")).to_contain_text("Fresh ≤7d")
     expect(page.locator(".job-card").nth(9)).to_be_visible()
     assert not errors, errors

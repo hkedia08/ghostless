@@ -1,7 +1,7 @@
 import { ICON, S, esc, safeUrl, toast } from './core.js';
 import { computeMatchesForJobs, extractSkills, parseResumeFileClientSide, setResumeText } from './resume-matcher.js';
 import {
-  freshnessBadge, freshnessExplanation, hasAtsDate, isExampleJob, listingAge,
+  displayLocation, freshnessBadge, freshnessExplanation, hasAtsDate, isExampleJob, listingAge,
   observationHistory, recruiterUrl, referrerUrl, salaryLabel, sourceCheckExplanation
 } from './feeds-metrics.js';
 import { scoutTerms } from './career-scout.js';
@@ -58,7 +58,7 @@ export function openPrep(jobHash) {
   openSheet('Prepare application', `${job.title} · ${job.company_name}`, `
     <div class="panel prep-panel">
       <div class="panel-title">Listing evidence</div>
-      <p>${esc(job.location || 'Location not listed')} · ${esc(sourceCheckExplanation(job))}</p>
+      <p>${esc(displayLocation(job.location) || 'Location not listed')} · ${esc(sourceCheckExplanation(job))}</p>
       <p>Skill keywords mentioned (including known aliases): ${esc(mentioned.join(', ') || 'None recognized')}</p>
       <details><summary>Inspect available text</summary>
         <p>${esc(fields.join(' · '))}</p>
@@ -158,7 +158,7 @@ export function openJobDetail(jobHash, trigger) {
       <p class="saved-search-note" id="jobNotesStatus" role="status"></p>
     </div>
   `;
-  openSheet(j.title, `${j.company_name} · ${j.location || 'Global'}`, html, trigger);
+  openSheet(j.title, `${j.company_name} · ${displayLocation(j.location) || 'Global'}`, html, trigger);
   const editor = document.getElementById('jobNotes');
   const noteStatus = document.getElementById('jobNotesStatus');
   const noteVersion = entry => entry?.noteVersion || entry?.notes || '';

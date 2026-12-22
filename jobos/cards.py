@@ -177,10 +177,18 @@ def company_card(c: CompanySeoRecord, date: str, source: str, median: str) -> by
     card.text(80, 145, c.name, 59, INK, limit=720)
     card.rect(830, 142, 290, 39, WELL, 18)
     card.text(1098, 153, source, 17, SKY, right=True)
+    if c.grade_limit:
+        card.rect(830, 190, 290, 39, WELL, 18)
+        card.text(1098, 201, c.grade_limit, 17, MUTED, limit=250, right=True)
+        card.text(80, 267, f"{c.total_open:,} indexed listings", 40, INK, limit=1030)
+        card.text(80, 349, c.publication_coverage, 24, MUTED)
+        note = "Partial feed. " if c.truncated else ""
+        card.text(80, 460, note + "Date grade withheld. Check availability with the employer.", 20, AMBER, limit=1030)
+        return encode_png(card.rows)
     card.rect(883, 190, 237, 39, WELL, 18)
     card.text(1098, 201, f"Date grade: {c.health_grade}", 17, INK, right=True)
     metrics = [
-        ("Active roles", f"{c.total_open:,}", INK), ("Fresh ≤7d", f"{c.fresh_pct:.1f}%", GREEN),
+        ("Indexed listings", f"{c.total_open:,}", INK), ("Fresh ≤7d", f"{c.fresh_pct:.1f}%", GREEN),
         ("Open >45d", f"{c.stale_over45_pct:.1f}%", ROSE), ("Median age", median, SKY),
     ]
     for i, (label, value, color) in enumerate(metrics):

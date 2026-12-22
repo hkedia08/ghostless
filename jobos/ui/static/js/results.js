@@ -2,7 +2,7 @@ import { ICON, S, esc, safeUrl } from './core.js';
 import { getLocalStatus, rememberOpeningsEntry, searchFilters } from './storage.js';
 import { companyPath, freshRolesButton, medianLabel, spotlightStrip, statusVersion } from './job-actions.js';
 import {
-  atsLabel, freshnessBadge, gradeClass, hasAtsDate, isExampleJob, locationLabel, monogram,
+  atsLabel, freshnessBadge, gradeClass, hasAtsDate, indexGrade, isExampleJob, locationLabel, monogram,
   observationHistory, referrerUrl, salaryLabel, sourceCheckNote
 } from './feeds-metrics.js';
 import { W, renderWorkspace } from './workspace.js';
@@ -68,7 +68,7 @@ export function renderJobCard(j, matchInfo, proof = '') {
     </div>
       <div class="card-actions">
         ${isExampleJob(j) ? '<span class="saved-search-note">Example only · no application link</span>' : safeUrl(j.url) ? `<a class="pill-btn primary apply-link" href="${safeUrl(j.url)}" target="_blank" rel="noopener noreferrer" data-event="apply">Direct Apply ${ICON.ext}<span class="sr-only"> at ${esc(j.company_name)} (opens in a new tab)</span></a>` : '<span>Link unavailable</span>'}
-        <button class="pill-btn ${localSt==='SAVED'?'matched':''}" data-action="save" data-set-status="${localSt==='SAVED'?'NEW':'SAVED'}" title="Save role" aria-pressed="${localSt==='SAVED'}">
+        <button class="pill-btn ${localSt==='SAVED'?'matched':''}" data-action="save" data-set-status="${localSt==='SAVED'?'NEW':'SAVED'}" title="${localSt==='SAVED'?'Remove from Saved':'Save role'}" aria-pressed="${localSt==='SAVED'}">
           ${ICON.bookmark} ${localSt==='SAVED'?'Saved':'Save'}
         </button>
         <details class="job-more">
@@ -219,7 +219,8 @@ export async function renderMain(preferredHash) {
     });
     let data;
     try {
-      const response = await fetch('/api/ghost-index?' + qs);
+      // Revalidate the cached ranking against this page's publication coverage.
+      const response = await fetch('/api/ghost-index?' + qs, {cache: 'no-cache'});
       if (!response.ok) throw new Error('Ghost Index request failed');
       data = await response.json();
       if (!Array.isArray(data.items) || !Number.isFinite(data.total_companies)) {
@@ -255,7 +256,9 @@ export async function renderMain(preferredHash) {
       return;
     }
 
-    const rows = data.items.map((c, i) => `
+    const rows = data.items.map((c, i) => {
+      const grade = indexGrade(c, data.generated_at);
+      return `
       <tr>
         <td class="tnum" style="color:var(--text-3);font-weight:650">#${i + 1}</td>
         <td class="company-cell">
@@ -263,7 +266,7 @@ export async function renderMain(preferredHash) {
           ${freshRolesButton(c)}
           <small>${esc(c.domain)} · ${esc(atsLabel(c.ats_type))}</small>
         </td>
-        <td><span class="grade-pill ${gradeClass(c.health_grade)}">${esc(c.health_grade)}</span></td>
+        <td><span class="grade-pill ${gradeClass(grade)}">${esc(grade)}</span></td>
         <td class="tnum" style="font-weight:650">${c.total_open}</td>
         <td class="tnum">
           <span class="bar-track"><span class="bar-fill" style="width:${Math.min(100, c.fresh_pct)}%;background:var(--green)"></span></span>
@@ -279,14 +282,15 @@ export async function renderMain(preferredHash) {
         </td>
         <td class="tnum">${c.reposted_jobs}</td>
         <td class="tnum" style="font-weight:600">${medianLabel(c)}</td>
-      </tr>`).join('');
+      </tr>`;
+    }).join('');
 
     m.innerHTML = bento + spotlightStrip(data.items) + `
       <div class="table-wrap" role="region" aria-label="Company listing signals, scroll horizontally for more columns" tabindex="0">
         <table class="ghost-tbl">
           <thead>
             <tr>
-              <th>Rank</th><th>Company</th><th>Grade</th><th>Open Roles</th>
+              <th>Rank</th><th>Company</th><th>Date grade</th><th>Indexed roles</th>
               <th>Fresh (≤7d)</th><th>Older / Flagged (%)</th><th>Flagged breakdown</th><th>Updates</th><th>Median Age</th>
             </tr>
           </thead>

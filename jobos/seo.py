@@ -11,6 +11,7 @@ from collections import Counter, defaultdict
 from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 from functools import lru_cache
 from html import escape
 from pathlib import Path
@@ -31,6 +32,8 @@ from .scanner import (
     EUROPE_LOC_RE, INDIA_LOC_RE, REMOTE_LOC_RE, SOFTWARE_ROLE, US_ONLY_RE, is_tech_student,
     listing_identity, normalize_location,
 )
+from .scout import parse_timestamp
+from .workday_cxs import parse_workday_posted_on
 
 if TYPE_CHECKING:
     from .ext_api import ExtLookupIndex
@@ -44,9 +47,11 @@ _PUBLIC = Path(__file__).with_name("ui") / "public.html"
 _DEFAULT_BASE = "https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io"
 DISCLAIMER = (
     "Ghost X-Ray tiers (FRESH ≤3d, ACTIVE 4–21d, AGING 22–45d, GHOST &gt;45d or refreshed ≥21d after publish) "
-    "are automated heuristics derived from public ATS timestamps. They reflect listing age and update "
+    "are automated heuristics derived from public ATS dates and relative ages. They reflect listing age and update "
     "patterns—not proof that a job is fake or unavailable. Always confirm active hiring on the employer’s career site."
 )
+ALERT_DATES = ("Email requires a successful source check and first publication within the past 72 hours, "
+               "not just a Fresh label. Updates and relative ages alone don’t qualify.")
 
 
 def _public_base_url() -> str:
@@ -139,6 +144,10 @@ class JobCard:
     salary_text: str
     ats_type: str
     age_clamped: bool = False
+    _published: str = ""
+    _updated: str = ""
+    _workday_label: str = ""
+    _observed: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,6 +185,22 @@ class CompanySeoRecord:
     weekly_velocity_net: int | None = None
     silent_repost_count: int | None = None
     sparkline_30d: tuple = ()
+    _check_failed: bool = False
+    _published_count: int = 0
+
+    @property
+    def grade_limit(self) -> str:
+        if self._check_failed:
+            return "Check failed"
+        if self.truncated:
+            return "Partial feed"
+        if self.total_open and not self._published_count:
+            return "No publication dates"
+        return ""
+
+    @property
+    def publication_coverage(self) -> str:
+        return f"First publication dates: {self._published_count:,} of {self.total_open:,}."
 
 
 @dataclass(frozen=True, slots=True)
@@ -362,12 +387,13 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
     tiers = defaultdict(Counter)
     ages = defaultdict(list)
     platform_ages = defaultdict(list)
+    published = Counter()
     student_jobs = {}
     greenhouse_links = {}
     examples = {}
     with closing(get_conn()) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
-        rows = conn.execute("SELECT name, slug, tier, domain, ats_type, ats_slug, career_url, health_ok, last_checked_at, truncated"
+        rows = conn.execute("SELECT name, slug, tier, domain, ats_type, ats_slug, career_url, health_ok, last_checked_at, truncated, fail_streak"
                             " FROM companies ORDER BY tier, name").fetchall()
         aliases = {r[0].lower(): r[1] for r in conn.execute("SELECT alias, company_slug FROM company_slug_aliases")}
         ext_index = ExtLookupIndex(rows, aliases)
@@ -379,14 +405,23 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
         history = {r["company_slug"]: dict(r) for r in conn.execute("SELECT * FROM company_history_cache")}
         close_stats = dict(conn.execute("SELECT ats_type,median_days FROM history_close_stats"))
         summaries = {r["company_name"]: r for r in company_summaries(conn, public=True)}
+        now = datetime.now(UTC)
         for job in conn.execute("""
             SELECT company_name, title, location, region, work_mode, salary_text, ats_type, url, freshness_tier, days_open, date_known,
-                   first_published_at, updated_at, external_job_id, repost_count, age_floor_since
+                   first_published_at, updated_at, posted_at, last_seen_at, external_job_id, repost_count, age_floor_since
             FROM jobs WHERE status='NEW' AND is_synthetic=0
             ORDER BY date_known DESC, CASE freshness_tier WHEN 'FRESH' THEN 0 WHEN 'ACTIVE' THEN 1 WHEN 'AGING' THEN 2
                      WHEN 'GHOST' THEN 3 ELSE 4 END, days_open ASC NULLS LAST, tech_priority(title) DESC,
                      (NULLIF(first_published_at, '') IS NOT NULL) DESC, fit_score DESC, job_hash"""):
             slug = slugs.get(job["company_name"])
+            pub, upd = (parse_iso_datetime(job[key]) for key in ("first_published_at", "updated_at"))
+            gap = (upd - pub).days if pub and upd and upd > pub else None
+            if pub and pub <= now and job["date_known"]:
+                published[slug] += 1
+            else:
+                pub = None
+            if upd and upd > now:
+                upd = None
             if slug and job["company_name"] in healthy and job["date_known"] and job["days_open"] is not None and not job["age_floor_since"]:
                 platform_ages[platforms[job["company_name"]]].append(job["days_open"])
             url = _safe_http_url(job["url"])
@@ -399,11 +434,15 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
                     greenhouse_links[link.hostname, ids[0]] = greenhouse[job["company_name"]]
             tier = job["freshness_tier"] if job["date_known"] else "UNKNOWN"
             loc = normalize_location(job["location"])
-            pub, upd = (parse_iso_datetime(job[key]) for key in ("first_published_at", "updated_at"))
-            gap = (upd - pub).days if pub and upd and upd > pub else None
+            workday = job["ats_type"] == "workday" and not (pub or upd)
+            seen = parse_timestamp(job["last_seen_at"], now) if workday else None
             card = JobCard(job["title"], job["company_name"], loc, url, tier,
                            job["days_open"] if job["date_known"] else None, gap, job["work_mode"] or "",
-                           job["salary_text"] or "", job["ats_type"] or "", bool(job["age_floor_since"]))
+                           job["salary_text"] or "", job["ats_type"] or "", bool(job["age_floor_since"]),
+                           _published=pub.date().isoformat() if pub else "",
+                           _updated=upd.date().isoformat() if upd and upd != pub else "",
+                           _workday_label=job["posted_at"] if workday else "",
+                           _observed=seen.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC") if seen else "")
             ext_index.add(card, job, slug, boards[job["company_name"]])
             if len(examples) < 3 and card.days_open is not None and card.company_name in healthy:
                 label = ""
@@ -467,6 +506,8 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
             metrics.get("ghost_rate_30d_delta"), metrics.get("new_7d_count"), metrics.get("closed_7d_count"),
             metrics.get("weekly_velocity_net"), metrics.get("silent_repost_count"),
             tuple(tuple(point) for point in json.loads(metrics.get("sparkline_json", "[]"))),
+            _check_failed=bool(row["fail_streak"] or (not row["health_ok"] and not row["truncated"])),
+            _published_count=published[slug],
         )
     regions = {}
     for region, label in REGIONS.items():
@@ -696,7 +737,7 @@ def alert_form(kind: str, value: str, prompt: str) -> str:
           name="email" aria-label="Alert email" placeholder="you@email.com">
           <button type="submit" class="action primary" disabled>Alert me free</button></div>
         <noscript>Enable JavaScript to request an email alert.</noscript>
-        <small>Confirm by email · No sign-in · Up to two digests per day · Unsubscribe anytime</small>
+        <small>{ALERT_DATES}<br>Confirm by email · No sign-in · Up to two digests per day · Unsubscribe anytime</small>
         <span role="status"></span></form>"""
 
 
@@ -749,6 +790,10 @@ def company_badge(request: Request, slug: str, metric: Literal["grade", "fresh",
         return _error(False)
     if _cold(snap):
         return _error(False, cold=True)
+    if c.grade_limit:
+        value = {"grade": f"{c.total_open:,} indexed", "age": f"Median signal {_days(c.median_days_open)}",
+                 "fresh": f"{c.fresh_pct:.1f}% ≤7d signals"}[metric]
+        return _badge(request, f"Ghostless · {c.name}", f"{c.grade_limit} · {value}", cards.MUTED)
     color = {"A+": cards.GREEN, "A": cards.GREEN, "B": cards.AMBER, "C": cards.AMBER,
              "D": cards.ROSE, "F": cards.ROSE}.get(c.health_grade, cards.MUTED)
     if metric == "age":
@@ -875,7 +920,7 @@ def _study(snap: SeoSnapshot) -> str:
           listing can be an evergreen pipeline. Edits and HRIS syncs can change timestamps. Neither
           signal proves a role is fake, closed or still hiring. Check the employer’s site before applying.</p>
           <p>Each listing in the public snapshot counts once. Age is measured in whole days since the first
-          published timestamp, falling back to the update date when publication is unavailable.
+          published timestamp, falling back to an update date or a relative Workday age when publication is unavailable.
           A listing over 45 days old counts only as open &gt;45d, even if updated. A newer listing counts
           as refreshed only when its update is at least 21 days after publication.</p>
           <p>Fresh counts exclude flagged roles; the 7-day figure includes the first 3 days.
@@ -883,7 +928,8 @@ def _study(snap: SeoSnapshot) -> str:
           Rankings and platform comparisons exclude partial or failed feeds, including capped SmartRecruiters and Workday boards.
           Workday ages marked + are lower bounds, excluded from median ages.
           Inventory totals include retained observations. Rankings require at least 10 roles and one known date. Feeds can retain their last successful
-          listings when a refresh fails. The CSV includes every active company, not just the top ten.</p>
+          listings when a refresh fails. The CSV includes every active company, not just the top ten.
+          Its raw date grades include partial and failed feeds; check health_ok before comparing them.</p>
         </section>"""
 
 
@@ -953,44 +999,95 @@ def internships(request: Request):
                    extra=f'<link rel="alternate" type="application/rss+xml" href="{escape(rss)}">', noindex=not s.total_open)))
 
 
-def _stats(record: CompanySeoRecord | RegionSeoRecord, source: str, updated: str) -> str:
+def _stats(record: CompanySeoRecord | RegionSeoRecord, source: str, updated: str, links: str = "") -> str:
     total, fresh = _signal_counts(record)
     median = _days(record.median_days_open)
     flagged = f"{100 * record.ghost_count / total:.1f}%" if total else "—"
+    checked = parse_iso_datetime(updated)
+    company = record if isinstance(record, CompanySeoRecord) else None
+    limit = company.grade_limit if company else ""
     grade = record.health_grade
     color = {"A+": "g-a", "A": "g-a", "B": "g-b", "C": "g-c", "N/A": "fx-unknown"}.get(grade, "g-f")
-    checked = parse_iso_datetime(updated)
-    stamp = f"Updated {checked:%b} {checked.day}, {checked.year}" if checked else "Update pending"
-    cards = "".join([
-        stat("Active Open Roles", f"{total:,}"),
-        stat("Fresh ≤3d / Active", f"{fresh:,} / {record.active_count:,}", "fresh"),
-        stat("Older / Flagged (%)", flagged, "bad"),
-        stat("Median Listing Age", median),
-    ])
-    split = (f'<p class="split-note"><strong>Flagged listings:</strong> {escape(_split_text(record))}</p>'
-             if isinstance(record, CompanySeoRecord) and total else "")
+    stamp = "Last attempt" if company and company._check_failed else "Checked" if company else "Updated"
+    stamp = f"{stamp} {checked:%Y-%m-%d %H:%M} UTC" if checked else "Check pending"
+    if company and limit:
+        color = "fx-unknown"
+        metrics = (stat("Indexed listings", f"{total:,}"), stat("Publication dates", f"{company._published_count:,}"),
+                   stat("Fresh signals ≤3d", f"{fresh:,}"), stat("Older / flagged", flagged))
+        reason = "Partial feed. " if company.truncated else ""
+        if company._check_failed:
+            reason += "The latest check failed. These are earlier observations."
+        elif company.truncated:
+            reason += "The sample can miss roles and retain older observations."
+        else:
+            reason = "The feed supplied no first publication dates."
+        context = (f'<p class="split-note"><strong>Date grade withheld.</strong> {reason} '
+                   'A recent age signal does not confirm a new posting.</p>')
+    else:
+        metrics = (stat("Indexed listings", f"{total:,}"), stat("Fresh ≤3d", f"{fresh:,}", "fresh"),
+                   stat("Older / flagged", flagged, "bad"), stat("Median age signal", median))
+        context = _distribution(record, legend=True)
+        if company and total:
+            coverage = f"{company.publication_coverage} " if company._published_count < total else ""
+            context += (
+                f'<div class="split-note"><strong>Older or flagged: {company.ghost_count:,} of {total:,} indexed listings.</strong> {coverage}'
+                'The grade describes the whole feed’s dates, not the employer or an individual role.'
+                '<details><summary>How the date grade works</summary>'
+                f'<p>It uses the share with unflagged ages ≤7 days ({company.fresh_count:,} of {total:,}), '
+                'the flagged share and median age. Both shares include undated listings in the total. '
+                'The median excludes unknown ages and lower bounds.</p>'
+                '<p>Fresh ≤3d counts whole days and can include updates or relative ages. '
+                f'It is not a count of matches for 72-hour email alerts. {escape(_split_text(company))}</p></details></div>')
+    shortcuts = f'<div class="date-links">{links}</div>' if links else ""
     return (f'<div class="source-meta">{_monogram(record.name)}<span class="badge">{escape(source)}</span>'
-            f'<span class="grade-pill {color}">Date grade {escape(grade)}</span><span>{stamp}</span></div>'
-            f'<dl class="stats">{cards}</dl>{_distribution(record, legend=True)}{split}')
+            f'<span class="grade-pill {color}">{escape(limit or f"Date grade {grade}")}</span><span>{stamp}</span></div>'
+            f'{shortcuts}<dl class="stats">{"".join(metrics)}</dl>{context}')
+
+
+def _listing_signal(job: JobCard) -> tuple[str, str, str]:
+    unknown = ("unknown", "AGE UNKNOWN", "Publication date unknown.")
+    tier = job.freshness_tier
+    if job.days_open is None or tier not in {"FRESH", "ACTIVE", "AGING", "GHOST"}:
+        return unknown
+    if job._published:
+        evidence = f"First published {job._published} UTC"
+        if job._updated and job.updated_after:
+            evidence += f" · Updated {job._updated} UTC (+{job.updated_after}d)"
+        label = "OLDER" if tier == "GHOST" else tier
+        return tier.lower(), f"{label} · {job.days_open}d", evidence
+    if job._updated:
+        return "unknown", "UPDATE ONLY", f"Updated {job._updated} UTC · Publication date unknown."
+    if not job._workday_label:
+        return unknown
+    reported = parse_workday_posted_on(job._workday_label)
+    if reported.age_days_fallback is None or reported.exact_iso_date:
+        return unknown
+    # A later failed or partial board check need not have seen this requisition.
+    when = f"on {job._observed}" if job._observed else "at an unknown time"
+    if reported.age_clamped:
+        label = f"MINIMUM · {job.days_open}+d"
+        signal = f"at least {reported.age_days_fallback}d"
+    else:
+        label = "RELATIVE AGE"
+        signal = ("“Today”" if job._observed and reported.raw.lower() in {"posted today", "today"}
+                  else f"about {reported.age_days_fallback}d")
+    return "unknown", label, f"Workday reported {signal} {when}. Publication date unconfirmed."
 
 
 def _job_listing(job: JobCard) -> str:
-    tier = job.freshness_tier
-    if job.days_open is None or tier not in {"FRESH", "ACTIVE", "AGING", "GHOST"}:
-        tier, age = "UNKNOWN", "AGE UNKNOWN"
-    else:
-        age = f"{'OLDER' if tier == 'GHOST' else tier} · {job.days_open}{'+' if job.age_clamped else ''}d"
+    tone, age, evidence = _listing_signal(job)
     suffix = f" ({job.work_mode})"
     place = job.location[:-len(suffix)] if job.work_mode and job.location.lower().endswith(suffix.lower()) else job.location
+    place = ",".join(part for part in place.split(",") if part.strip().lower() not in {"", "blank"}).strip()
     mode = (f'<span class="badge work-mode" title="Inferred from listing text; confirm with the employer">'
             f'{escape(job.work_mode)}</span>') if job.work_mode and not re.search(r"\b(remote|hybrid)\b", place, re.I) else ""
     salary = f'<span class="badge">Posted salary: {escape(job.salary_text)}</span>' if job.salary_text else ""
-    update = f'<span>Updated +{job.updated_after}d after publish</span>' if job.updated_after else ""
     return (
         f'<article class="job-listing"><div><h3>{escape(job.title)}</h3>'
         f'<p>{escape(job.company_name)} · {escape(place or "Location not listed")}</p>'
-        f'<div class="listing-tags"><span class="badge signal fx-{tier.lower()}">{age}</span>{mode}'
-        f'<span class="badge">{escape(_source(job.ats_type))}</span>{salary}{update}</div></div>'
+        f'<div class="listing-tags"><span class="badge signal fx-{tone}">{escape(age)}</span>{mode}'
+        f'<span class="badge">{escape(_source(job.ats_type))}</span>{salary}</div>'
+        f'<p class="date-evidence">{escape(evidence)}</p></div>'
         f'<a class="action primary apply-link" data-event="apply" href="{escape(job.url)}" rel="noopener noreferrer nofollow" target="_blank" '
         f'aria-label="Direct Apply for {escape(job.title)} at {escape(job.company_name)} (opens in a new tab)">'
         'Direct Apply ↗</a></article>'
@@ -1035,10 +1132,11 @@ def companies(request: Request):
     for tier, group in groups.items():
         body += f'<h2>{escape(tier)}</h2><div class="directory">'
         for c in sorted(group, key=lambda c: (-c.fresh_72h_count, c.name)):
+            signal = c.grade_limit or f"{c.fresh_tier_count:,} fresh ≤3d"
             body += (f'<article><a class="directory-link" href="/companies/{c.slug}">{_monogram(c.name)}'
                      f'{escape(c.name)}</a><p>{escape(c.domain)} · {escape(_source(c.ats_type))}</p>'
-                     f'<p><strong>{c.total_open:,}</strong> indexed · {c.fresh_tier_count:,} fresh ≤3d</p>'
-                     f'{_distribution(c)}</article>')
+                     f'<p><strong>{c.total_open:,}</strong> indexed · {escape(signal)}</p>'
+                     f'{"" if c.grade_limit else _distribution(c)}</article>')
             items.append((c.name, base + "/companies/" + c.slug))
         body += "</div>"
     if not items:
@@ -1133,11 +1231,16 @@ def listing_page(request: Request, slug: str):
         return _card_response(request, snap, key)
     record = snap.companies[key] if company else snap.regions[key]
     if api:
-        return _cached(request, JSONResponse({**asdict(record), "generated_at": snap.generated_at}))
+        # Display-only evidence stays out of the existing company and hub JSON contracts.
+        fields = asdict(record, dict_factory=lambda pairs: {k: v for k, v in pairs if not k.startswith("_")})
+        return _cached(request, JSONResponse({**fields, "generated_at": snap.generated_at}))
     name = escape(record.name)
     extra = ""
     share = ""
+    sample = ""
     if isinstance(record, CompanySeoRecord):
+        from .saas import RUNTIME
+
         title = f"{record.name} tech jobs & listing dates"
         description = f"Explore {record.name} jobs, compare listing ages and recent updates, and follow openings directly from the employer’s career feed."
         params = {"company": record.name}
@@ -1146,7 +1249,27 @@ def listing_page(request: Request, slug: str):
         if record.career_url:
             org["sameAs"] = record.career_url
         extra = jsonld(org)
-        stats = _stats(record, _source(record.ats_type), record.last_checked_at)
+        links = ""
+        if not record._check_failed and record._published_count and record.fresh_count:
+            recent = record.fresh_tier_count
+            filters = urlencode({**params, "freshness": "fresh_72h" if recent else "7d"}, quote_via=quote)
+            count = recent or record.fresh_count
+            noun = "role" if count == 1 else "roles"
+            label = f"fresh {noun} ≤3d" if recent else f"{noun} ≤7d"
+            links = f'<a href="/?{escape(filters)}">View {count:,} {label} →</a>'
+        if not record.total_open:
+            alert = ""
+        elif not record._published_count or not record.health_ok:
+            reason = ("No first publication dates in this sample." if not record._published_count
+                      else "This feed isn’t verified for email right now.")
+            alert = f'<p class="signal-summary"><strong>{reason}</strong> {ALERT_DATES}</p>'
+        elif RUNTIME.ready and RUNTIME.db and RUNTIME.db.email:
+            links += '<a href="#company-alerts">Free email alerts ↓</a>'
+            form = alert_form("company", record.name, f"Free email alerts for {record.name}")
+            alert = f'<div id="company-alerts">{form}</div>'
+        else:
+            alert = '<p class="signal-summary">Email alerts are unavailable. Follow the RSS feed instead.</p>'
+        stats = _stats(record, _source(record.ats_type), record.last_checked_at, links)
         if record.median_time_to_close_days is not None or len(record.sparkline_30d) >= 7:
             stats += '<dl class="stats study-kpis">'
             if record.median_time_to_close_days is not None:
@@ -1159,16 +1282,15 @@ def listing_page(request: Request, slug: str):
                     note += f" · Flagged share {delta:+.1f} pp in 30d"
                 stats += stat("Newly seen / disappeared · 7d", f"+{record.new_7d_count} / -{record.closed_7d_count}", note=note)
             stats += "</dl>" + _trend(record.sparkline_30d)
-        summary = (f"{record.name} · {record.total_open:,} indexed roles. {record.fresh_pct:.1f}% fresh within 7 days. "
-                   f"{_split_text(record)} ATS date signals, not hiring verdicts.")
+        signal = (f"{record.grade_limit}. {record.publication_coverage} Date grade withheld." if record.grade_limit else
+                  f"{record.fresh_pct:.1f}% unflagged with age signals ≤7d. {_split_text(record)}")
+        summary = f"{record.name} · {record.total_open:,} indexed roles. {signal} ATS date signals, not hiring verdicts."
         share = _share_links(path, "Share Card (PNG)", summary, "Copy summary")
-        alert = alert_form("company", record.name, f"Get emailed when {record.name} posts a fresh ≤72h role")
         alert += _embed(path, record.name)
         details = f"Updates observed between crawls: {record.reposted_jobs:,} listings. An edit does not prove a repost."
-        if record.truncated:
-            details = "Partial feed. Counts cover indexed listings only; unseen roles may be out of date. " + details
-        elif not record.health_ok:
-            details = "Last source check failed. Listings may be out of date. " + details
+        if len(record.jobs) < record.total_open:
+            sample = (f'<p class="signal-summary">Showing {len(record.jobs):,} of {record.total_open:,} indexed listings. '
+                      'This preview groups matching titles and locations and shows up to 50.</p>')
         peers = [c for c in snap.companies.values() if c.slug != key and c.total_open
                  and (c.tier == record.tier or (c.domain and c.domain == record.domain))][:6]
     else:
@@ -1190,7 +1312,7 @@ def listing_page(request: Request, slug: str):
     body = f"""{stats}
         <div class="cta"><a class="action primary" data-event="seo_landing_cta" href="{escape(openings)}">Search &amp; filter {name} in Openings →</a>
         <a class="action" data-event="seo_landing_cta" href="/?{escape(query)}&amp;scout=1">Watch {name} in Career Scout</a>
-        {_rss_button(rss)}{share}</div><p class="signal-summary">{details}</p>{alert}<h2>Indexed roles</h2>"""
+        {_rss_button(rss)}{share}</div><p class="signal-summary">{details}</p>{alert}<h2>Indexed roles</h2>{sample}"""
     items = []
     for job in record.jobs:
         items.append((job.title, job.url))

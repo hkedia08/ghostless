@@ -441,6 +441,74 @@ def test_duplicate_cards_and_rss_keep_best_evidence_before_limits(live_index):
         assert item.findtext("description").lower().count(f"({label})") == 1
 
 
+def test_company_workday_evidence_follows_each_observation_not_a_failed_check(live_index, monkeypatch):
+    from jobos.scanner import parse_jobs_from_response
+
+    board = next(b for b in load_public_catalog() if b["name"] == "NVIDIA")
+    labels = ["Posted Today", "Posted 3 Days Ago", "Posted 30+ Days Ago", "Rolling"]
+    postings = [{"title": f"Engineer {i}", "externalPath": f"/job/Pune/Engineer_R{i}", "postedOn": label}
+                for i, label in enumerate(labels)]
+    roles = parse_jobs_from_response("workday", board, {"jobPostings": postings}, 200, strict=True)
+    seen = datetime.now(UTC) - timedelta(days=1)
+    with monkeypatch.context() as clock:
+        clock.setattr("jobos.live_index.utc_now", lambda: seen.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        _persist_batch_results([({**board, "truncated": True}, roles, True)])
+    seo.rebuild_seo_snapshot()
+    page = live_index.get("/companies/nvidia").text
+    assert "Partial feed" in page and "Check failed" not in page
+    assert "Date grade A+" not in page and "Free email alerts" not in page
+    _persist_batch_results([(board, [], False)])
+    seo.rebuild_seo_snapshot()
+    page = live_index.get("/companies/nvidia").text
+    assert "Check failed" in page and "Last attempt" in page and "Partial feed" in page
+    assert f"Workday reported “Today” on {seen:%Y-%m-%d %H:%M} UTC" in page
+    assert "Workday reported about 3d" in page and "Workday reported at least 30d" in page
+    assert page.count("Publication date unconfirmed") == 3 and "AGE UNKNOWN" in page
+    assert "FRESH · 0d" not in page and "Alert me free" not in page
+    record = live_index.get("/api/companies/nvidia").json()
+    assert record["total_open"] == 4 and record["health_grade"] == "A+" and record["truncated"]
+    assert not any(k.startswith("_") for row in [record, *record["jobs"]] for k in row)
+    for suffix in ("", "?metric=fresh", "?metric=age"):
+        badge = ET.fromstring(live_index.get("/companies/nvidia/badge.svg" + suffix).content)
+        assert "Check failed" in badge.attrib["aria-label"] and "A+" not in badge.attrib["aria-label"]
+    _persist_batch_results([(board, roles, True)])
+    seo.rebuild_seo_snapshot()
+    assert "No publication dates" in live_index.get("/companies/nvidia").text
+
+
+def test_partial_feed_retains_publication_evidence_and_grade_returns_on_recovery(live_index):
+    from jobos.saas import alerts
+
+    board = next(b for b in load_public_catalog() if b["ats_type"] == "smartrecruiters")
+    path = "/companies/" + seo.canonical_slug(board["name"])
+    role = _role(1, "Remote")
+    for partial in (True, False):
+        _persist_batch_results([({**board, "truncated": partial}, [role], True)])
+        seo.rebuild_seo_snapshot()
+        page = live_index.get(path).text
+        assert f'First published {role["first_published_at"][:10]} UTC' in page
+        assert ("Partial feed" in page) == partial and "Check failed" not in page
+        assert ("Date grade A+" in page) == (not partial)
+        assert ("Grade A+" in live_index.get(path + "/badge.svg").text) == (not partial)
+        assert bool(alerts._fresh_jobs()) == (not partial)
+
+
+def test_company_distinguishes_publication_update_and_unknown_without_using_first_seen(live_index):
+    board = next(b for b in load_public_catalog() if b["name"] == "Stripe")
+    roles = [{**_role(1, "Remote"), "first_published_at": "2025-01-03T01:00:00+05:30", "updated_at": "2025-02-01"},
+             {**_role(2, "Remote"), "first_published_at": "", "updated_at": "2025-03-04", "posted_at": "2025-03-04"},
+             {**_role(3, "Remote"), "first_published_at": "2025-02-30"},
+             {**_role(4, "Remote"), "first_published_at": "2999-01-01"}]
+    _persist_batch_results([(board, roles, True)])
+    seo.rebuild_seo_snapshot()
+    page = live_index.get("/companies/stripe").text
+    assert page.count("First published ") == 1 and "First published 2025-01-02 UTC" in page
+    assert "Updated 2025-02-01" in page and "Updated 2025-03-04 UTC · Publication date unknown" in page
+    assert "UPDATE ONLY" in page and page.count("AGE UNKNOWN") == 2
+    assert "2999-01-01" not in page and "2025-02-30" not in page
+    assert 'href="#company-alerts"' not in page  # No delivery provider in this guest-only install.
+
+
 def test_directory_hubs_metadata_and_sitemap_are_snapshot_only(live_index, monkeypatch):
     boards = {b["name"]: b for b in load_public_catalog()}
     roles = [_role(i, loc) for i, loc in enumerate(["Remote - India", "Remote - London", "New York"] * 5

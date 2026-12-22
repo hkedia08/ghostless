@@ -56,7 +56,9 @@ export function switchView(v) {
   if (v !== 'scout') { invalidateScout(); stopSetup?.(); }
   S.view = v;
   S.page = 1;
-  if (['/', '/ghost-index'].includes(location.pathname)) history.replaceState(null, '', v === 'ghost-index' ? '/ghost-index' : '/');
+  if (['/', '/ghost-index'].includes(location.pathname)) {
+    history.replaceState(null, '', v === 'ghost-index' ? '/ghost-index' : v === 'tracker' ? '/#tracker' : '/');
+  }
   document.querySelectorAll('[data-view]').forEach(b => {
     b.classList.toggle('active', b.dataset.view === v);
     if (b.dataset.view === v) b.setAttribute('aria-current', 'page');

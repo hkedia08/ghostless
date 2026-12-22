@@ -1,4 +1,4 @@
-import { loadCompanyOptions, loadLiveMetrics, monogram } from './feeds-metrics.js';
+import { indexGrade, loadCompanyOptions, loadLiveMetrics, monogram } from './feeds-metrics.js';
 import { S, esc, pingEvent, publicBase, toast } from './core.js';
 import { renderMain } from './results.js';
 import { cancelPendingSearch, renderDock, switchView } from './search-ui.js';
@@ -51,7 +51,7 @@ export function companyPath(c) {
 export function freshRolesButton(c) {
   if (!(c.fresh_72h_count > 0 || c.fresh_count > 0)) return '';
   const filter = (c.fresh_tier_count ?? c.fresh_72h_count) > 0 ? 'fresh_72h' : '7d';
-  return `<button class="text-action" data-company="${esc(c.company_name)}" data-fresh="${filter}">Fresh roles</button>`;
+  return `<button class="text-action" data-company="${esc(c.company_name)}" data-fresh="${filter}">${filter === '7d' ? 'Roles ≤7d' : 'Fresh roles'}</button>`;
 }
 
 export function spotlightStrip(items) {
@@ -74,7 +74,7 @@ export function spotlightStrip(items) {
       ${entries || '<p class="empty">No qualifying listings in these results.</p>'}</section>`;
   }
   return `<div class="spotlights">
-    ${panel(fresh, true, 'Freshest Active Hirers (≥10 roles)', 'Share of all roles dated within 7 days and not flagged.')}
+    ${panel(fresh, true, 'Recent age signals (≥10 roles)', 'Unflagged share ≤7d. Partial or failed feeds can include earlier observations.')}
     ${panel(older, false, 'Longest-Sitting &amp; Reposted Pipelines (≥10 roles)', 'Median age. Updates may be edits, not reposts.')}
   </div>`;
 }
@@ -141,7 +141,7 @@ export async function copyShareableGhostReport() {
   let data = S.ghostData;
   if (!data) {
     try {
-      const response = await fetch('/api/ghost-index?sort=ghost_pct&min_jobs=5&limit=100');
+      const response = await fetch('/api/ghost-index?sort=ghost_pct&min_jobs=5&limit=100', {cache: 'no-cache'});
       if (!response.ok) throw new Error('Ghost report request failed');
       data = await response.json();
       if (!Array.isArray(data.items) || !Number.isFinite(data.total_companies)) throw new Error('Invalid Ghost report');
@@ -163,10 +163,10 @@ export async function copyShareableGhostReport() {
     `ATS date heuristics only, not proof of ghost jobs or active hiring. The index may include labeled illustrative examples.`,
     ``,
     `### Most Recent Date Signals`,
-    ...cleanest.map((c, i) => `${i + 1}. **${c.company_name}** (${c.health_grade}) — ${c.total_open} listings · ${c.fresh_pct}% recent · ${c.ghost_pct}% older / flagged · ${medianLabel(c)} median`),
+    ...cleanest.map((c, i) => `${i + 1}. **${c.company_name}** (${indexGrade(c, data.generated_at)}) — ${c.total_open} listings · ${c.fresh_pct}% recent · ${c.ghost_pct}% older / flagged · ${medianLabel(c)} median`),
     ``,
     `### Highest Older / Flagged Rates`,
-    ...worst.map((c, i) => `${i + 1}. **${c.company_name}** (${c.health_grade}) — ${c.total_open} listings · ${c.ghost_pct}% older / flagged · ${medianLabel(c)} median`),
+    ...worst.map((c, i) => `${i + 1}. **${c.company_name}** (${indexGrade(c, data.generated_at)}) — ${c.total_open} listings · ${c.ghost_pct}% older / flagged · ${medianLabel(c)} median`),
     ``,
     `Live index & free local resume matcher: ${publicBase}`,
   ];
