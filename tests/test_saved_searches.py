@@ -31,6 +31,7 @@ def browser_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request):
     monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "searches.db"))
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://ghostless.test")
     monkeypatch.setenv("JOBOS_DISABLE_SCHEDULER", "1")
+    monkeypatch.setenv("SAAS_ENABLED", "0")
     monkeypatch.setenv("JOBOS_LIVE_INDEX", "0" if demo else "1")
     monkeypatch.setenv("JOBOS_DEMO", "1" if demo else "0")
     monkeypatch.setenv("JOBOS_DEMO_SESSIONS_DIR", str(tmp_path / "sessions"))
@@ -359,8 +360,8 @@ def test_public_header_returns_to_local_tracker_and_saved_role_can_be_removed(br
     activate(page.locator("header").get_by_role("link", name="Internships"))
     expect(page).to_have_url("https://ghostless.test/internships")
     tracker = page.locator("header").get_by_role("link", name="Tracker")
-    for link in (tracker, page.locator("header").get_by_role("link", name="Sign in")):
-        expect(link).to_be_in_viewport(ratio=1)
+    expect(tracker).to_be_in_viewport(ratio=1)
+    expect(page.locator('header a[href^="/auth/login"]')).to_have_count(0)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     activate(tracker)
     expect(page.get_by_role("heading", name="Your Private Tracker")).to_be_visible()
@@ -1865,6 +1866,19 @@ def test_explicit_demo_keeps_examples_labeled_and_non_actionable(browser_app):
     playwright.expect(card).to_contain_text("EXAMPLE")
     playwright.expect(page.locator("#main").get_by_role("link", name="Direct Apply")).to_have_count(0)
     playwright.expect(card).not_to_contain_text("Posted salary")
+
+
+@pytest.mark.parametrize("browser_app", ["demo"], indirect=True)
+def test_ghost_index_without_profiles_opens_the_selected_employers_roles(browser_app):
+    page, requests = browser_app
+    page.goto("https://ghostless.test/ghost-index")
+    page.get_by_label("Minimum open roles").select_option("1")
+    company = page.locator(".ghost-tbl .comp-btn").first
+    name = company.inner_text()
+    company.click()
+    playwright.expect(page.locator("#resultMeta")).to_contain_text("matching roles at " + name)
+    playwright.expect(page.locator(".job-card .comp-btn").first).to_have_text(name)
+    assert not any(urlsplit(url).path.startswith("/companies/") for url in requests)
 
 
 def test_ghost_index_deep_link_reload_and_return_to_openings(browser_app):

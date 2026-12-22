@@ -91,6 +91,8 @@ Ghostless serves `/pricing`, `/privacy` and `/terms` without sign-in. Billing (S
 Regional **Search & filter** links show all eligible roles, not one per company.
 Use **Tracker** in the public header to return to your saved roles on this browser,
 including from Internships. Select **Saved** again to remove a role from Saved.
+Sign-in links appear only when accounts are configured. Without a public snapshot,
+regional and Ghost Index links open the corresponding filtered Openings instead.
 When Openings returns a newer observation of the same tracked listing, Tracker
 refreshes that browser’s saved copy without sending a list of saved roles or
 changing notes, status or order. It does not poll employers for link availability.
@@ -231,6 +233,16 @@ daily network/browser buckets, not people. The daily key rotates in UTC, hashes
 expire after today and yesterday, and fixed-vocabulary query categories after 30
 days. Reports never store free-text searches or raw network addresses. Event ratios
 are aggregate counts, not user journeys. Cached reads and bots affect coverage.
+
+For HTTP failures, search the application logs for `http_errors`. Each process
+emits one warning per nonempty status (404, 405 or any 5xx) every 20 seconds
+and on graceful shutdown, even without a history database. Sum **count**, not
+log lines, across replicas. For example, `http_errors status=404 count=3 families={"company_detail":1,"unmatched":2}`
+separates a matched company route from requests without a route. Other fixed
+families include `static`, `unmatched_api`, `receipt`, `auth_disabled`,
+`admin_disabled` and `feature_disabled`. These counters contain no request
+values or visitor classifications. They cannot explain past traffic, responses
+served upstream, or visits to external job sites. An abrupt stop loses the pending batch.
 
 `direct_apply_clicks` counts employer listing link activations, **not** completed
 applications or confirmed visits. Openings, company pages, regional job hubs,

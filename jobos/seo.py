@@ -583,6 +583,7 @@ def actions() -> str:
 
 
 def public_page(path: str, title: str, description: str, content: str, *, extra: str = "", noindex: bool = False) -> str:
+    from .saas import RUNTIME
     from .saas.email import valid_address
 
     support = os.getenv("SAAS_SUPPORT_EMAIL", "").strip()
@@ -595,12 +596,17 @@ def public_page(path: str, title: str, description: str, content: str, *, extra:
     url = base + path
     schema = {"@type": "CollectionPage" if path.startswith(("/companies", "/jobs")) else "WebPage",
               "url": url, "name": title, "description": description}
-    login = "/auth/login"
-    if path.startswith(("/companies/", "/jobs/")) or path in {"/check", "/internships", "/report", "/pricing"}:
-        login += "?" + urlencode({"next": path})
-    image = path + "/card.png" if path in {"/report", "/internships"} or path.startswith(("/companies/", "/check/")) else "/og-image.png"
+    login = ""
+    if RUNTIME.ready:
+        target = "/auth/login"
+        if path.startswith(("/companies/", "/jobs/")) or path in {"/check", "/internships", "/report", "/pricing"}:
+            target += "?" + urlencode({"next": path})
+        login = f'<a class="action primary" href="{escape(target)}">Sign in</a>'
+    has_card = path.startswith(("/companies/", "/check/")) or (
+        path in {"/report", "/internships"} and get_seo_snapshot() is not None)
+    image = path + "/card.png" if has_card else "/og-image.png"
     fields = {
-        "theme_head": theme_head(), "theme_button": THEME_BUTTON, "actions": actions(), "login": escape(login),
+        "theme_head": theme_head(), "theme_button": THEME_BUTTON, "actions": actions(), "login": login,
         "canonical": escape(url), "image": escape(base + image), "description": escape(description),
         "title": escape(title), "content": content, "command_nav": command_nav(path), "mailto": mailto,
         "metadata": site_verification() + jsonld(schema) + extra + ('<meta name="robots" content="noindex, follow">' if noindex else ""),
@@ -632,10 +638,10 @@ def _sitemap_xml(snap: SeoSnapshot | None, base: str, today: str, cold: bool) ->
              "/companies": "0.8", "/jobs": "0.8",
              "/pricing": "0.7", "/privacy": "0.4", "/terms": "0.4"}
     entries = {path: (priority, today) for path, priority in paths.items()}
-    for region in REGIONS:
-        if not snap or cold or snap.regions[region].total_open >= 5:
-            entries[f"/jobs/{region}"] = ("0.8", today)
     if snap:
+        for region in REGIONS:
+            if cold or snap.regions[region].total_open >= 5:
+                entries[f"/jobs/{region}"] = ("0.8", today)
         for c in snap.companies.values():
             if c.health_ok and c.total_open:
                 checked = parse_iso_datetime(c.last_checked_at)
@@ -655,8 +661,13 @@ def render_sitemap(request: Request) -> Response:
     return _cached(request, Response(xml, media_type="application/xml; charset=utf-8"), 60 if cold else 900)
 
 
+def _region_path(slug: str, snap: SeoSnapshot | None) -> str:
+    return f"/jobs/{slug}" if snap else f"/?loc={slug}&one_per_company=false"
+
+
 def _region_links() -> str:
-    return " · ".join(f'<a href="/jobs/{slug}">{label}</a>' for slug, label in REGIONS.items())
+    snap = get_seo_snapshot()
+    return " · ".join(f'<a href="{escape(_region_path(slug, snap))}">{label}</a>' for slug, label in REGIONS.items())
 
 
 def _company_link(c: CompanySeoRecord) -> str:
@@ -1187,8 +1198,9 @@ def jobs(request: Request):
     items = []
     for slug, label in REGIONS.items():
         region = snap.regions[slug] if snap else None
-        items.append((label, base + "/jobs/" + slug))
-        body += f'<article><a class="directory-link" href="/jobs/{slug}">{_monogram(label)}{label} jobs</a>'
+        path = _region_path(slug, snap)
+        items.append((label, base + path))
+        body += f'<article><a class="directory-link" href="{escape(path)}">{_monogram(label)}{label} jobs</a>'
         if region:
             body += (f'<p><strong>{region.total_open:,}</strong> unflagged roles · {region.company_count:,} companies'
                      f' · {region.fresh_72h_count:,} fresh ≤3d</p>{_distribution(region)}')
@@ -1203,8 +1215,10 @@ def _error(api: bool, cold: bool = False):
     if cold:
         headers["Retry-After"] = "60"
     message = "Index refreshing. Try again shortly." if cold else "Page not found"
-    return (JSONResponse({"detail": message}, 503 if cold else 404, headers=headers) if api
-            else HTMLResponse(f'<h1>{message}</h1><a href="/">Openings</a>', 503 if cold else 404, headers=headers))
+    if api:
+        return JSONResponse({"detail": message}, 503 if cold else 404, headers=headers)
+    html = f'<link rel="icon" type="image/svg+xml" href="/favicon.svg"><h1>{message}</h1><a href="/">Openings</a>'
+    return HTMLResponse(html, 503 if cold else 404, headers=headers)
 
 
 @lru_cache(maxsize=1)

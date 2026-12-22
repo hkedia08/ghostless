@@ -3,20 +3,23 @@ import io
 import json
 import struct
 import zlib
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from html.parser import HTMLParser
+from urllib.parse import urldefrag, urljoin, urlsplit
 from xml.etree import ElementTree as ET
 
 import pytest
 from fastapi.testclient import TestClient
 
-from jobos import scout, seo, server
+from jobos import checker, scout, seo, server
 from jobos.db import get_conn
 from jobos.http_policy import asset_version
 from jobos.live_index import LIVE_INDEX_STATE, _persist_batch_results, load_public_catalog
 from jobos.server import app
+from storage_fixtures import live_env as live_env
 
 DEFAULT_BASE = "https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io"
 NS = {"s": "http://www.sitemaps.org/schemas/sitemap/0.9"}
@@ -91,13 +94,65 @@ def test_robots_and_sitemap(client, monkeypatch, base):
     assert root.tag == f"{{{NS['s']}}}urlset"
     urls = root.findall("s:url", NS)
     assert [url.findtext("s:loc", namespaces=NS) for url in urls] == [
-        canonical + path for path in ("/", "/ghost-index", "/report", "/internships", "/check", "/companies", "/jobs", "/pricing", "/privacy", "/terms",
-                                      "/jobs/india", "/jobs/us", "/jobs/europe", "/jobs/remote")
+        canonical + path for path in ("/", "/ghost-index", "/report", "/internships", "/check", "/companies", "/jobs",
+                                      "/pricing", "/privacy", "/terms")
     ]
     assert all(0 < float(url.findtext("s:priority", namespaces=NS)) <= 1 for url in urls)
     for url in urls:
         assert url.findtext("s:changefreq", namespaces=NS) == "daily"
         assert url.findtext("s:lastmod", namespaces=NS) in {before, after}
+
+
+@pytest.mark.parametrize("indexed", [True, False], ids=["live", "local"])
+def test_generated_guest_links_and_resources_resolve(live_env, monkeypatch, indexed):
+    monkeypatch.setenv("JOBOS_LIVE_INDEX", "1" if indexed else "0")
+    monkeypatch.setitem(LIVE_INDEX_STATE, "running", False)
+    monkeypatch.setattr(checker, "_cache", OrderedDict())
+    monkeypatch.setattr(checker, "_fetch", lambda _: {"title": "Software Engineer", "id": 71002})
+    origin = "https://testserver"
+    with TestClient(app, base_url=origin, follow_redirects=False) as client:
+        if indexed:
+            boards = {b["name"]: b for b in load_public_catalog()}
+            roles = [_role(i, loc) for i, loc in enumerate(["Pune", "London", "New York", "Remote"] * 5)]
+            roles[0]["title"] = "Software Engineer Intern"
+            roles[1]["url"] = "https://job-boards.greenhouse.io/stripe/jobs/71002"
+            _persist_batch_results([(boards["Stripe"], roles, True),
+                                    ({**boards["NVIDIA"], "truncated": True}, [_role(22, "Pune")], True)])
+            seo.rebuild_seo_snapshot()
+
+        sitemap = client.get("/robots.txt").text.split("Sitemap: ")[1].strip()
+        pending = {loc.text for loc in ET.fromstring(client.get(sitemap).content).findall("s:url/s:loc", NS)}
+        assert all(url.startswith(origin + "/") for url in pending)
+        seen = set()
+        while pending:
+            url = pending.pop()
+            seen.add(url)
+            response = client.get(url)
+            assert response.status_code == 200 and response.content, url
+            media = response.headers["content-type"].split(";")[0]
+            if media == "text/html":
+                page = PageMetadata(response.text)
+                links = [attrs[k] for _, attrs in page.tags for k in ("href", "src") if k in attrs]
+                links += page.values("meta", "property", "og:image") + page.values("meta", "name", "twitter:image")
+            elif media == "application/rss+xml":
+                channel = ET.fromstring(response.content).find("channel")
+                links = [channel.findtext("link"), channel.find("{http://www.w3.org/2005/Atom}link").get("href")]
+            else:
+                continue
+            for link in links:
+                target = urldefrag(urljoin(url, link)).url
+                if target.startswith(origin + "/") and target not in seen:
+                    pending.add(target)
+        paths = {urlsplit(url).path for url in seen}
+        assert {"/static/js/bootstrap.js", "/static/css/layout.css", "/api/feed.xml", "/favicon.svg"} <= paths
+        if indexed:
+            assert {"/companies/stripe", "/companies/nvidia", "/companies/nvidia/badge.svg", "/jobs/india",
+                    "/report/card.png", "/internships/card.png", "/check/greenhouse/stripe/71002/card.png"} <= paths
+        else:
+            assert all(f"{origin}/?loc={region}&one_per_company=false" in seen for region in seo.REGIONS)
+            assert client.get("/jobs/india").status_code == 404
+            assert client.get("/report/card.png").status_code == 503
+        assert client.get("/auth/login").status_code == 404
 
 
 @pytest.mark.parametrize("source", ["plain", "direct", "forwarded", "SAAS_PUBLIC_ORIGIN", "PUBLIC_BASE_URL"])
@@ -263,6 +318,17 @@ def test_versioned_assets_and_inert_lexicon(client, monkeypatch):
     assert client.get("/static/index.html").status_code == 404
 
 
+def test_missing_company_keeps_404_without_a_second_missing_icon(client):
+    missing = client.get("/companies/no-such-company")
+    assert missing.status_code == 404 and missing.headers["cache-control"] == "no-store"
+    [icon] = PageMetadata(missing.text).values("link", "rel", "icon", "href")
+    fallback = client.get("/favicon.ico", follow_redirects=False)
+    assert fallback.status_code == 200 and fallback.content == client.get(icon).content
+    assert fallback.headers["content-type"].startswith("image/svg+xml")
+    assert fallback.headers["content-security-policy"] == "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+    assert fallback.headers["cache-control"] == "public, max-age=86400"
+
+
 @pytest.mark.parametrize("path", ["/", "/ghost-index", "/report"])
 def test_google_verification_is_html_escaped(client, monkeypatch, path):
     token = 'token"><script>alert("x")</script>&'
@@ -344,6 +410,7 @@ def test_canonical_catalog_and_cold_start(live_index, monkeypatch):
         assert res.headers["cache-control"] == "no-store"
     sitemap = live_index.get("/sitemap.xml")
     assert "max-age=60" in sitemap.headers["cache-control"] and len(ET.fromstring(sitemap.content)) == 14
+    assert all(f"/jobs/{region}</loc>" in sitemap.text for region in seo.REGIONS)
 
 
 def _role(i, location):

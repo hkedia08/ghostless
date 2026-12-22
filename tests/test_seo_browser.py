@@ -199,6 +199,22 @@ def test_command_bar_first_fold_and_unified_brand(live):
     assert not errors, errors
 
 
+def test_configured_guest_header_keeps_sign_in_and_tracker_reachable(live):
+    browser, origin = live
+    page, errors = accounts.new_page(browser, origin)
+    page.goto(origin + "/internships")
+    header = page.locator("header")
+    login = header.get_by_role("link", name="Sign in")
+    expect(login).to_have_attribute("href", "/auth/login?next=%2Finternships")
+    for width in (320, 360, 1366):
+        page.set_viewport_size({"width": width, "height": 800})
+        expect(header.get_by_role("link", name="Tracker")).to_be_in_viewport(ratio=1)
+        expect(login).to_be_in_viewport(ratio=1)
+    login.click()
+    expect(page.get_by_role("heading", name="Test identity provider")).to_be_visible()
+    assert not errors
+
+
 def test_command_paste_does_not_search_or_store_job_urls(live, monkeypatch):
     browser, origin = live
     checker._cache.clear()

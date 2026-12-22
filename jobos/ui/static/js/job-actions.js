@@ -44,7 +44,10 @@ export function medianLabel(c) {
   return Number.isFinite(c.median_days_open) ? `${c.median_days_open}d` : 'Unknown';
 }
 
+// The ranking can load before the mode request. Only a public snapshot has company profiles.
+const hasProfiles = !!document.querySelector('meta[name="ghostless-grade-limits"][data-snapshot]');
 export function companyPath(c) {
+  if (!hasProfiles || !c.slug) return '/?company=' + encodeURIComponent(c.company_name) + '&freshness=';
   return '/companies/' + encodeURIComponent(c.slug);
 }
 

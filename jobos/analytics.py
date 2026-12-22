@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import logging
 import re
 import secrets
@@ -12,6 +13,7 @@ from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
 
 from fastapi import HTTPException, Request
+from fastapi.staticfiles import StaticFiles
 
 from .history import database_errors
 from .http_policy import client_ip
@@ -26,6 +28,12 @@ _PAGES = {"/": "home", "/ghost-index": "ghost_index", "/check": "check", "/repor
           "/internships": "internships", "/companies": "companies", "/pricing": "pricing",
           "/companies/{slug}": "company_detail", "/jobs/{slug}": "jobs_hub", "/jobs": "jobs_hub",
           "/check/{ats}/{slug}/{job_id}": "receipt"}
+_HTTP_FAMILIES = {
+    **_PAGES, "/robots.txt": "robots", "/sitemap.xml": "sitemap", "/healthz": "health",
+    "/readyz": "health", "/livez": "health", "/api/jobs": "jobs_api", "/api/jobs/hubs/{slug}": "jobs_api",
+    "/api/companies": "companies_api", "/api/companies/{slug}": "companies_api", "/api/check-url": "check_api",
+    "/api/ghost-index": "ghost_index_api", "/api/feed.xml": "rss", "/api/scout/feed.xml": "scout_rss",
+}
 _TOPICS = {
     "software engineer": "Software engineering", "swe": "Software engineering",
     "backend": "Backend engineering", "frontend": "Frontend engineering",
@@ -42,6 +50,29 @@ _PLACES = {"india": "India", "us": "US", "europe": "Europe", "remote": "Remote",
 def is_bot(request: Request, *, rss: bool = False) -> bool:
     ua = request.headers.get("user-agent", "")
     return not ua or bool(_BOT.search(ua) and not (rss and _READER.search(ua)))
+
+
+def _http_family(request: Request, status: int) -> str:
+    # StaticFiles is a mount, not a FastAPI route. Only fixed labels leave this function.
+    if isinstance(request.scope.get("endpoint"), StaticFiles):
+        return "static"
+    path = getattr(request.scope.get("route"), "path", "")
+    if not path:
+        return "unmatched_api" if request.scope["path"].startswith("/api/") else "unmatched"
+    if status == 404:
+        if path in {"/auth/login", "/auth/logout", "/auth/callback"}:
+            return "auth_disabled"
+        if path in {"/api/admin/metrics", "/api/admin/company-requests"}:
+            return "admin_disabled"
+        if path in {"/api/companies/{company_name}/contacts", "/api/scout/plan", "/api/scout/snapshot", "/api/scout/feed.xml"}:
+            return "feature_disabled"
+    if path.endswith((".png", ".svg")):
+        return "image"
+    if path.startswith(("/api/me/", "/auth/", "/api/account", "/api/billing/")):
+        return "account"
+    if path.startswith(("/alerts/", "/api/alerts/")):
+        return "alerts"
+    return _HTTP_FAMILIES.get(path, "api" if path.startswith("/api/") else "other_route")
 
 
 def search_category(text: str) -> str | None:
@@ -87,6 +118,7 @@ class AnalyticsBuffer:
         self.lock = threading.Lock()
         self.flush_lock = threading.Lock()
         self.counts = Counter()
+        self.http_errors = defaultdict(Counter)
         self.visitors = set()
         self.queries = Counter()
         self.salt = None
@@ -97,6 +129,11 @@ class AnalyticsBuffer:
         with self.lock:
             if self.db:
                 self.counts[_day(), metric, dimension] += 1
+
+    def http_error(self, request: Request, status: int) -> None:
+        family = _http_family(request, status)
+        with self.lock:
+            self.http_errors[status][family] += 1
 
     def search(self, query: str, location: str, zero: bool) -> None:
         day = _day()
@@ -132,6 +169,12 @@ class AnalyticsBuffer:
             self.visitors.add((self.day, token))
 
     def flush(self) -> None:
+        # Operational failures must remain visible even when history storage is unavailable.
+        with self.lock:
+            errors, self.http_errors = self.http_errors, defaultdict(Counter)
+        for status, families in errors.items():
+            logger.warning("http_errors status=%d count=%d families=%s", status, families.total(),
+                           json.dumps(families, sort_keys=True, separators=(",", ":")))
         if not self.db:
             return
         with self.flush_lock:

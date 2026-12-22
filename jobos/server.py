@@ -256,6 +256,18 @@ saas.install(app)
 
 
 @app.middleware("http")
+async def _http_response(request: Request, call_next):
+    try:
+        response = await _security_headers(request, call_next)
+    except Exception:
+        # Starlette sends the 500. Keep its original exception and response handling.
+        analytics.buffer.http_error(request, 500)
+        raise
+    if response.status_code in (404, 405) or 500 <= response.status_code < 600:
+        analytics.buffer.http_error(request, response.status_code)
+    return response
+
+
 async def _security_headers(request: Request, call_next):
     tok = None
     new_sid = None
@@ -634,6 +646,7 @@ def serve_public_page(request: Request):
     return seo.public_page(path, title, description, content)
 
 
+@app.get("/favicon.ico", include_in_schema=False)
 @app.get("/favicon.svg")
 def favicon():
     return Response((STATIC_DIR / "favicon.svg").read_bytes(), media_type="image/svg+xml",

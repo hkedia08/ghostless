@@ -1,19 +1,90 @@
 import asyncio
 import hmac
 import json
+import re
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from fastapi.testclient import TestClient
 from starlette.requests import Request
 
-from jobos import analytics, history, server
+from jobos import analytics, checker, history, server
 from jobos.server import app
 from storage_fixtures import empty_db as empty_db, live_env as live_env
 
 ORIGIN = {"Origin": "https://testserver", "User-Agent": "Mozilla/5.0 Chrome Windows"}
 ADMIN_TOKEN = "test-only-admin-token-not-secret"
+
+
+def _http_errors(caplog):
+    counts = {}
+    for record in caplog.records:
+        if record.name != analytics.__name__ or not record.message.startswith("http_errors "):
+            continue
+        match = re.fullmatch(r"http_errors status=(\d+) count=(\d+) families=(.+)", record.message)
+        assert match
+        status, total, groups = match.groups()
+        assert status not in counts
+        counts[status] = json.loads(groups)
+        assert sum(counts[status].values()) == int(total)
+    return counts
+
+
+def test_http_errors_batch_by_route_without_request_values_or_history(live_env, caplog, monkeypatch):
+    monkeypatch.setattr(history, "open_history_db", lambda _: None)
+    headers = {"User-Agent": "private-agent", "Cookie": "session=private-cookie", "Authorization": "Bearer private-auth",
+               "Referer": "https://private-site.test/", "X-Forwarded-For": "192.0.2.77"}
+    with TestClient(app, headers=headers) as client:
+        for i in range(12):
+            response = client.get(f"/companies/private-{i}?q=private-query")
+            assert response.status_code == 404 and response.headers["cache-control"] == "no-store"
+            assert 'href="/"' in response.text
+        assert client.get("/static/js/private-file.js").status_code == 404
+        assert client.get("/private-page").status_code == 404
+        assert client.get("/api/private-endpoint").status_code == 404
+        assert client.get("/auth/login?next=private-return").status_code == 404
+        assert client.get("/api/admin/metrics").status_code == 404
+        assert client.get("/api/companies/private-name/contacts").status_code == 404
+        method = client.post("/api/jobs", content="private-body")
+        assert method.status_code == 405 and "GET" in method.headers["allow"]
+        assert client.post("/static/js/bootstrap.js").status_code == 405
+        assert client.get("/api/jobs?page_size=0").status_code == 422
+        assert client.get("/").status_code == 200
+        assert not _http_errors(caplog)
+        analytics.buffer.flush()
+        analytics.buffer.flush()
+    assert _http_errors(caplog) == {
+        "404": {"company_detail": 12, "static": 1, "unmatched": 1, "unmatched_api": 1,
+                "auth_disabled": 1, "admin_disabled": 1, "feature_disabled": 1},
+        "405": {"jobs_api": 1, "static": 1},
+    }
+    assert "private-" not in caplog.text and "192.0.2.77" not in caplog.text
+
+
+def test_http_errors_preserve_failures_and_flush_at_shutdown(live_env, caplog, monkeypatch):
+    monkeypatch.setitem(server.LIVE_INDEX_STATE, "running", True)
+    monkeypatch.setattr(checker, "_fetch", Mock(side_effect=TimeoutError("private-timeout")))
+    with TestClient(app) as client:
+        cold = client.get("/jobs/india")
+        assert cold.status_code == 503 and cold.headers["retry-after"] == "60"
+        assert cold.headers["cache-control"] == "no-store"
+        receipt = client.get("/check/greenhouse/private-board/718009")
+        assert receipt.status_code == 502 and "Check another link" in receipt.text
+        with patch.object(server, "_collect_live_metrics", side_effect=RuntimeError("private-failure")):
+            with pytest.raises(RuntimeError, match="private-failure"):
+                client.get("/healthz")
+            silent = TestClient(app, raise_server_exceptions=False)
+            try:
+                assert silent.get("/healthz").status_code == 500
+            finally:
+                silent.close()
+        assert client.get("/healthz").status_code == 200
+        assert not _http_errors(caplog)
+    assert _http_errors(caplog) == {
+        "500": {"health": 2}, "502": {"receipt": 1}, "503": {"jobs_hub": 1},
+    }
+    assert "private-" not in caplog.text and "718009" not in caplog.text
 
 
 def test_periodic_flush_retries_without_losing_or_repeating_events(empty_db, monkeypatch):
