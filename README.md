@@ -336,10 +336,13 @@ the single preferred public origin, not separately to each mirror. Optional
 The sitemap's `lastmod` is the current UTC rendering date for these dynamic pages,
 not the last successful ATS crawl or a job publication date.
 
-`vercel.json` disables framework detection and proxies `/` and all nested paths (including APIs, RSS and CSV)
+`vercel.json` removes a trailing slash on public navigation pages, company
+profiles and regional job hubs with a same-origin 308, retaining query strings.
+The redirects do not apply to APIs, sign-in, static assets or arbitrary paths.
+The proxy still rewrites `/` and nested paths (including APIs, RSS and CSV)
 to the fixed persistent Azure index at
 `https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io`.
-This is a rewrite, not a redirect: browser-local searches, tracker and resume remain
+The Azure hop is a rewrite, not a redirect: browser-local searches, tracker and resume remain
 on the visitor's Vercel origin. Existing Vercel browser data is not migrated to or
 deleted from another origin. An upstream failure stays a failure; no demo jobs or
 serverless cold-start crawl substitute for the live index. Deploy the backend changes

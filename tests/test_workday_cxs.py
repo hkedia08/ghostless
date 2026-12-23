@@ -529,6 +529,80 @@ def test_transient_errors_back_off_and_open_circuit(monkeypatch):
     assert [c.args[0] for c in policy.sleep.await_args_list] == [0.25, 0.5] * 3
 
 
+def test_cooldown_skips_keep_last_attempt_and_get_a_turn_next_scan(live_env, tmp_path, monkeypatch):
+    boards = [b for b in BOARDS if wd.parse_workday_cxs_url(b["url"]).wd_cluster == "wd5"][:4]
+    other = next(b for b in BOARDS if wd.parse_workday_cxs_url(b["url"]).wd_cluster == "wd12")
+    catalog = tmp_path / "catalog.json"
+    selected = [boards[0], other, *boards[1:]]
+    catalog.write_text(json.dumps({"boards": selected, "allowed_hosts": [httpx.URL(b["url"]).host for b in selected]}))
+    live.initialize_public_index(selected)
+    first = history._stamp(REF_NOW - timedelta(hours=24))
+    monkeypatch.setattr(live, "utc_now", lambda: first)
+    live._persist_batch_results([(b, [dict(title="Data Engineer", location="Pune",
+                                          url=b["career_url"] + "/job/Pune/Role_R1")], True) for b in boards])
+    calls = []
+
+    async def limited(ep, address, body):
+        calls.append(ep.tenant)
+        if ep.wd_cluster == "wd5":
+            return _response(0, [], 429, **{"cf-mitigated": "challenge"})
+        return _response(0, [])
+
+    monkeypatch.setattr(wd, "public_address", AsyncMock(return_value="192.0.2.1"))
+    monkeypatch.setattr(wd, "_post", limited)
+    for turn in range(4):
+        stamp = history._stamp(REF_NOW - timedelta(hours=18 - 6 * turn))
+        monkeypatch.setattr(live, "utc_now", lambda stamp=stamp: stamp)
+        policy = _policy()
+        result = asyncio.run(live.refresh_live_index(catalog_path=catalog, policy=policy, concurrency=1))
+        metrics = result["by_ats"]["workday"]
+        assert (metrics["boards_ok"], metrics["boards_err"], metrics["skipped"], metrics["retries"]) == (1, 4, 3, 0)
+        assert metrics["cooldown_tripped"] and len(calls) == 2 * (turn + 1)
+        with closing(get_conn()) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM jobs WHERE status='NEW' AND last_seen_at=?", (first,)).fetchone()[0] == 4
+            assert conn.execute("SELECT COUNT(*) FROM companies WHERE last_checked_at=?", (stamp,)).fetchone()[0] == 2
+            assert conn.execute("SELECT COUNT(*) FROM companies WHERE health_ok=0 AND fail_streak>0").fetchone()[0] == 4
+    assert calls.count(other["slug"]) == 4
+    assert sorted(name for name in calls if name != other["slug"]) == sorted(b["slug"] for b in boards)
+    calls.clear()
+    priority = frozenset([boards[-1]["name"]])
+    result = asyncio.run(live.refresh_live_index(catalog_path=catalog, policy=_policy(), max_boards=2,
+                                                priority_boards=priority))
+    assert result["boards_total"] == 2 and calls == [boards[-1]["slug"]]
+
+
+@pytest.mark.parametrize("previous_partial", [False, True])
+def test_unchanged_workday_observations_survive_a_partial_restore(empty_db, live_env, tmp_path, monkeypatch, previous_partial):
+    first = history._stamp(REF_NOW - timedelta(hours=12))
+    old = history._stamp(REF_NOW - timedelta(hours=6))
+    current = history._stamp(REF_NOW)
+    postings = [_posting(1, posted="Posted Today"), _posting(2, posted="Posted Today")]
+    postings[1]["externalPath"] = "/job/Pune/Engineer_R-700002-1/apply"
+    monkeypatch.setenv("GHOSTLESS_HISTORY_DATABASE_URL", empty_db._url)
+    with TestClient(app) as client:
+        durable = history.get_history_db()
+        for stamp, rows, partial in ((first, postings, previous_partial), (old, postings, previous_partial),
+                                     (current, postings[1:], True)):
+            board = {**BOARD, "truncated": partial}
+            monkeypatch.setattr(live, "utc_now", lambda stamp=stamp: stamp)
+            jobs = scanner.parse_jobs_from_response("workday", board, {"jobPostings": rows}, 200, strict=True)
+            batch = [(board, jobs, True)]
+            live._persist_batch_results(batch)
+            history.sync_board_batch_to_history(durable, batch, now=REF_NOW)
+        monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "restored.db"))
+        live.initialize_public_index([BOARD])
+        history.hydrate_sqlite_from_history(durable, now=REF_NOW)
+        snap = seo.rebuild_seo_snapshot().companies[seo.canonical_slug(BOARD["name"])]
+        assert snap.total_open == 2 and not snap.health_ok and snap.truncated
+        items = client.get("/api/jobs", params={"company": BOARD["name"], "sort": "freshest"}).json()["items"]
+        assert [j["last_seen_at"] for j in items] == [current, old]
+        assert items[0]["url"].endswith("_R-700002-1/apply")
+        assert all(j["first_seen_at"] == first and not j["first_published_at"] and not j["updated_at"] for j in items)
+        feed = ET.fromstring(client.get("/api/feed.xml", params={"company": BOARD["name"]}).content)
+        assert [(item.findtext("link"), item.findtext("category")) for item in feed.findall("./channel/item")] == [
+            (items[0]["url"], "FRESH"), (items[1]["url"], "UNCONFIRMED")]
+
+
 @pytest.mark.parametrize(
     ("label", "days", "tier"),
     [

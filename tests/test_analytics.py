@@ -17,6 +17,29 @@ ORIGIN = {"Origin": "https://testserver", "User-Agent": "Mozilla/5.0 Chrome Wind
 ADMIN_TOKEN = "test-only-admin-token-not-secret"
 
 
+def test_home_head_matches_get_without_counting_a_visit(live_env):
+    with TestClient(app, base_url="https://testserver", headers=ORIGIN) as client:
+        head = client.head("/", follow_redirects=False)
+        assert head.status_code == 200 and not head.content
+        analytics.buffer.flush()
+        summary = analytics.query_admin_metrics(history.get_history_db())["summary"]
+        assert summary["page_views"] == summary["unique_visitors_sum"] == 0
+        get = client.get("/")
+        assert get.status_code == 200 and len(get.content) == int(head.headers["content-length"]) > 0
+        for name in ("content-type", "cache-control", "x-content-type-options", "strict-transport-security",
+                     "referrer-policy", "x-frame-options"):
+            assert head.headers[name] == get.headers[name]
+        csp = "content-security-policy"
+        nonce = r"'nonce-[\w-]+'"
+        assert re.search(nonce, head.headers[csp]) and head.headers[csp] != get.headers[csp]
+        assert re.sub(nonce, "", head.headers[csp]) == re.sub(nonce, "", get.headers[csp])
+        analytics.buffer.flush()
+        summary = analytics.query_admin_metrics(history.get_history_db())["summary"]
+        assert summary["page_views"] == summary["unique_visitors_sum"] == 1
+        assert client.post("/").status_code == client.head("/api/jobs").status_code == 405
+        assert client.head("/missing").status_code == 404
+
+
 def _http_errors(caplog):
     counts = {}
     for record in caplog.records:

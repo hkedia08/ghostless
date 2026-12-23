@@ -4,6 +4,23 @@
   "installCommand": "",
   "buildCommand": "mkdir -p public && touch public/.vercel-proxy",
   "outputDirectory": "public",
+  "redirects": [
+    {
+      "source": "/:page(companies|jobs|ghost-index|internships|report|check|pricing|privacy|terms)/",
+      "destination": "/:page",
+      "permanent": true
+    },
+    {
+      "source": "/companies/:slug([a-z0-9][a-z0-9-]{0,79})/",
+      "destination": "/companies/:slug",
+      "permanent": true
+    },
+    {
+      "source": "/jobs/:region(india|us|europe|remote)/",
+      "destination": "/jobs/:region",
+      "permanent": true
+    }
+  ],
   "rewrites": [
     {
       "source": "/",

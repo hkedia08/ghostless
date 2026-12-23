@@ -15,6 +15,7 @@ from jobos.demo_seed import seed_demo_db
 from jobos.doctor import run_doctor
 from jobos.scanner import STUDENT_ROLE, is_tech_student, parse_jobs_from_response, score_job, search_match, search_terms, tech_priority
 from jobos.server import app
+from storage_fixtures import live_env as live_env
 
 
 @pytest.fixture()
@@ -183,6 +184,40 @@ def test_vercel_routes_every_path_to_fixed_persistent_live_origin():
         "source": "/:path*",
         "destination": "https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/:path*",
     }]
+
+
+def test_vercel_only_canonicalizes_trailing_slashes_on_public_pages(live_env):
+    import re
+    from urllib.parse import urlsplit
+
+    config = json.loads((Path(__file__).resolve().parents[1] / "vercel.json").read_text(encoding="utf-8"))
+    assert "trailingSlash" not in config
+
+    def redirect(path):
+        # The edge rules use one constrained named segment; the query is not part of the path match.
+        for rule in config["redirects"]:
+            pattern = re.sub(r":(\w+)\(([^()]+)\)", r"(?P<\1>\2)", rule["source"])
+            if match := re.fullmatch(pattern, path):
+                assert rule["permanent"] and "?" not in rule["destination"]
+                return re.sub(r":(\w+)", lambda m: match[m[1]], rule["destination"])
+        return None
+
+    pages = ["/companies", "/jobs", "/companies/stripe", "/companies/palo-alto-networks", "/jobs/india",
+             "/jobs/europe", "/jobs/us", "/jobs/remote", "/internships", "/report", "/ghost-index",
+             "/check", "/pricing", "/privacy", "/terms"]
+    with TestClient(app, follow_redirects=False) as client:
+        for path in pages:
+            query = "source=site%20nav&filter=a%26b&filter=two"
+            origin = client.get(path + "/?" + query)
+            assert origin.status_code == 307
+            canonical = urlsplit(origin.headers["location"])
+            assert redirect(path + "/") == canonical.path == path and canonical.query == query
+            assert redirect(path) is None
+            assert client.get(path + "?" + query).status_code == 200
+        assert client.get(redirect("/companies/unknown-fixture/")).status_code == 404
+    for path in ("/", "/api/jobs/", "/auth/login/", "/static/js/bootstrap.js/", "/alerts/confirm/example/",
+                 "/companies/stripe/card.png/", "/companies/stripe/badge.svg/", "/jobs/unknown/", "/missing/"):
+        assert redirect(path) is None
 
 
 def test_score_job_custom_profile_preferences() -> None:

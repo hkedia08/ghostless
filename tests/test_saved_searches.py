@@ -377,6 +377,100 @@ def test_public_header_returns_to_local_tracker_and_saved_role_can_be_removed(br
     assert not any(job_id in url for url in requests)
 
 
+@pytest.mark.parametrize("browser_app", ["touch"], indirect=True)
+def test_mobile_evidence_saves_exact_role_in_place_and_returns_to_tracker(browser_app):
+    page, requests = browser_app
+    page.set_viewport_size({"width": 360, "height": 800})
+    page.emulate_media(reduced_motion="reduce")
+    open_app(page)
+    expect = playwright.expect
+    card = page.locator(".opening-list .job-card").nth(3)
+    job_id = card.get_attribute("data-job")
+    title = card.locator(".role-btn").inner_text()
+    url = card.locator(".apply-link").get_attribute("href")
+    evidence = card.get_by_role("button", name="Date evidence")
+    evidence.evaluate("el => el.scrollIntoView({block:'center'})")
+    position = page.evaluate("scrollY")
+    evidence.tap()
+    sheet = page.locator("#sheet")
+    expect(sheet.locator("#s-title")).to_have_text(title)
+    save = sheet.get_by_role("button", name="Save to Tracker")
+    expect(save).to_be_in_viewport(ratio=1)
+    expect(save).to_have_attribute("aria-pressed", "false")
+    assert url and save.bounding_box()["height"] >= 44
+    page.keyboard.press("Tab")
+    expect(save).to_be_focused()
+    requests.clear()
+    save.tap()
+    saved = sheet.get_by_role("button", name="Saved locally")
+    expect(saved).to_have_attribute("aria-pressed", "true")
+    expect(saved).to_have_attribute("title", "Remove from Saved")
+    expect(card.locator("[data-action=save]")).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#cnt-tracker")).to_have_text("1")
+    assert not any("/api/" in path for path in requests)
+    page.keyboard.press("Escape")
+    expect(evidence).to_be_focused()
+    assert page.evaluate("scrollY") == position
+    page.reload()
+    page.locator("#navTracker").tap()
+    tracked = page.locator(f'.job-card[data-job="{job_id}"]')
+    expect(tracked.locator(".role-btn")).to_have_text(title)
+    tracked.get_by_role("button", name="Review link").tap()
+    expect(sheet.get_by_role("link", name="Try saved link")).to_have_attribute("href", url)
+    assert not any(job_id in path for path in requests)
+
+
+@pytest.mark.parametrize("browser_app", ["touch"], indirect=True)
+def test_mobile_evidence_keeps_notes_and_does_not_claim_a_failed_save(browser_app):
+    page, _ = browser_app
+    page.set_viewport_size({"width": 360, "height": 800})
+    open_app(page)
+    card = page.locator(".job-card").first
+    job_id = card.get_attribute("data-job")
+    card.locator(".role-btn").tap()
+    sheet = page.locator("#sheet")
+    expect = playwright.expect
+    notes = sheet.locator("#jobNotes")
+    notes.fill("Synthetic private note")
+    expect(sheet.locator("#jobNotesStatus")).to_have_text("Note saved.")
+    saved = sheet.get_by_role("button", name="Saved locally")
+    saved.press("Enter")
+    save = sheet.get_by_role("button", name="Save to Tracker")
+    expect(save).to_be_focused()
+    expect(notes).to_have_value("Synthetic private note")
+    previous = page.evaluate("key => localStorage.getItem(key)", TRACKER_KEY)
+    assert json.loads(previous)[job_id]["status"] == "NEW"
+    page.evaluate("() => { Storage.prototype.setItem = () => { throw new DOMException('Full', 'QuotaExceededError'); }; }")
+    save.tap()
+    expect(page.locator("#toast")).to_contain_text("could not be saved")
+    expect(save).to_have_attribute("aria-pressed", "false")
+    expect(notes).to_have_value("Synthetic private note")
+    assert page.evaluate("key => localStorage.getItem(key)", TRACKER_KEY) == previous
+
+
+def test_mobile_evidence_cannot_replace_a_newer_applied_status(browser_app):
+    page, _ = browser_app
+    page.set_viewport_size({"width": 360, "height": 800})
+    open_app(page)
+    card = page.locator(".opening-list .job-card").first
+    job_id = card.get_attribute("data-job")
+    card.get_by_role("button", name="Date evidence").click()
+    sheet = page.locator("#sheet")
+    save = sheet.get_by_role("button", name="Save to Tracker")
+    playwright.expect(save).to_be_visible()
+    page.evaluate("""async hash => {
+        const {S} = await import('/static/js/core.js');
+        const job = S.loadedJobs.find(j => j.job_hash === hash);
+        localStorage.setItem('ghostless_tracker_v3', JSON.stringify({[hash]: {job, status:'APPLIED', notes:'Keep me'}}));
+    }""", job_id)
+    save.press("Enter")
+    playwright.expect(page.locator("#toast")).to_contain_text("status changed")
+    playwright.expect(sheet.locator("#sheetSave")).to_have_count(0)
+    playwright.expect(sheet.get_by_role("button", name="Close drawer")).to_be_focused()
+    entry = json.loads(page.evaluate("key => localStorage.getItem(key)", TRACKER_KEY))[job_id]
+    assert entry["status"] == "APPLIED" and entry["notes"] == "Keep me"
+
+
 @pytest.mark.parametrize("width", [390, 1366])
 def test_company_openings_reload_keeps_only_applied_filters_in_this_entry(browser_app, width):
     from jobos import live_index, seo

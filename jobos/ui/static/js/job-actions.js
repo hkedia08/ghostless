@@ -86,6 +86,32 @@ export function statusVersion(entry) {
   return entry?.statusVersion || entry?.status || 'NEW';
 }
 
+export async function setGuestStatus(jobHash, status, { job, expected, undoVersion }) {
+  const run = S.view === 'scout' ? scoutRun : null;
+  const freshSave = status === 'SAVED' && !undoVersion && (run || S.view === 'jobs');
+  let previous, conflict = false;
+  const saved = await updateLocalTracker(jobHash, entry => {
+    if (run && scoutRun !== run) return null;
+    if (statusVersion(entry) !== expected) {
+      conflict = true;
+      return null;
+    }
+    previous = entry?.status || 'NEW';
+    return {
+      ...entry, status, statusVersion: crypto.randomUUID(),
+      job: freshSave ? job : entry?.job || job, updatedAt: Date.now(),
+    };
+  });
+  if (conflict) {
+    if (run && scoutRun === run) run.undo = null;
+    toast('Tracker status changed in another tab. Latest status loaded; review it before retrying.');
+  } else if (saved) {
+    if (run && scoutRun === run) run.undo = undoVersion ? null : {jobHash, previous, version: saved.statusVersion};
+    toast(status === 'SAVED' ? 'Saved locally in browser' : (status === 'APPLIED' ? 'Marked Applied (browser-local)' : (status === 'SKIPPED' ? 'Hidden from your view' : 'Status cleared')));
+  }
+  return !!saved || conflict;
+}
+
 export async function markJobStatus(jobHash, status, undoVersion) {
   const active = document.activeElement;
   const inspectorSave = active.matches('[data-inspector-save]');
@@ -93,32 +119,9 @@ export async function markJobStatus(jobHash, status, undoVersion) {
   const action = card?.dataset.job === jobHash ? active.dataset.action || 'more' : null;
   const job = S.loadedJobs.find(j => j.job_hash === jobHash) || (S.tracker[jobHash] && S.tracker[jobHash].job);
   if (S.mode === 'live_index') {
-    const run = S.view === 'scout' ? scoutRun : null;
-    const freshSave = status === 'SAVED' && !undoVersion && (run || S.view === 'jobs');
     const rendered = document.querySelector(`[data-job="${CSS.escape(jobHash)}"]`);
     const expected = undoVersion || rendered?.dataset.trackerVersion || statusVersion(S.tracker[jobHash]);
-    let previous, conflict = false;
-    const saved = await updateLocalTracker(jobHash, entry => {
-      if (run && scoutRun !== run) return null;
-      if (statusVersion(entry) !== expected) {
-        conflict = true;
-        return null;
-      }
-      previous = entry?.status || 'NEW';
-      return {
-        ...entry, status, statusVersion: crypto.randomUUID(),
-        job: freshSave ? job : entry?.job || job, updatedAt: Date.now(),
-      };
-    });
-    if (conflict) {
-      if (run && scoutRun === run) run.undo = null;
-      toast('Tracker status changed in another tab. Latest status loaded; review it before retrying.');
-    } else if (!saved) {
-      return;
-    } else {
-      if (run && scoutRun === run) run.undo = undoVersion ? null : {jobHash, previous, version: saved.statusVersion};
-      toast(status === 'SAVED' ? 'Saved locally in browser' : (status === 'APPLIED' ? 'Marked Applied (browser-local)' : (status === 'SKIPPED' ? 'Hidden from your view' : 'Status cleared')));
-    }
+    if (!await setGuestStatus(jobHash, status, {job, expected, undoVersion})) return;
   } else {
     await fetch(`/api/jobs/${encodeURIComponent(jobHash)}/status`, {
       method: 'PATCH',

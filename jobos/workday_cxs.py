@@ -261,8 +261,11 @@ async def fetch_board(board: dict, policy: CrawlPolicy, sem: asyncio.Semaphore) 
     ep = parse_workday_cxs_url(board["url"])
     cluster = ep.wd_cluster
     truncated = True
+    attempted = False
 
     async def attempt(_index: int) -> list:
+        nonlocal attempted
+        attempted = True
         async with asyncio.timeout(20):
             return await window()
 
@@ -330,7 +333,7 @@ async def fetch_board(board: dict, policy: CrawlPolicy, sem: asyncio.Semaphore) 
 
     async with policy.lanes[cluster], sem:
         jobs = await policy.fetch("workday", board["name"], attempt, cluster=cluster)
-    return {**board, "truncated": truncated}, jobs or [], jobs is not None
+    return {**board, "truncated": truncated, "_skipped": not attempted}, jobs or [], jobs is not None
 
 
 def discover_india_facets(facets: list[dict[str, Any]] | None) -> IndiaFacetDiscovery:

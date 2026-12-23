@@ -8,6 +8,8 @@ import logging
 import sqlite3
 import statistics
 import time
+from collections import defaultdict
+from contextlib import closing
 from datetime import datetime, UTC, timedelta
 from functools import lru_cache
 from pathlib import Path
@@ -232,9 +234,11 @@ def _persist_batch_results(
             ats_type = str(board["ats_type"]).strip().lower()
             if not ok:
                 err_boards += 1
+                checked = None if ats_type == "workday" and board.get("_skipped") else now
                 cur.execute(
-                    "UPDATE companies SET health_ok=0, fail_streak=fail_streak+1, last_checked_at=? WHERE name=?",
-                    (now, cname),
+                    "UPDATE companies SET health_ok=0, fail_streak=fail_streak+1, "
+                    "last_checked_at=COALESCE(?, last_checked_at) WHERE name=?",
+                    (checked, cname),
                 )
                 continue
 
@@ -415,6 +419,24 @@ def _persist_batch_results(
     return (ok_boards, err_boards, jobs_upserted, new_jobs)
 
 
+def _order_workday_boards(boards: list[dict[str, Any]], priority_boards: frozenset[str]) -> None:
+    # Keep each cluster's existing slots and batch budget. A cooldown skip isn't a new attempt.
+    slots = defaultdict(list)
+    for index, board in enumerate(boards):
+        if board["ats_type"] == "workday":
+            cluster = workday_cxs.parse_workday_cxs_url(board["url"]).wd_cluster
+            slots[cluster].append(index)
+    if not slots:
+        return
+    with closing(get_conn()) as conn:
+        checked = dict(conn.execute("SELECT name, last_checked_at FROM companies WHERE ats_type='workday'"))
+    for positions in slots.values():
+        queue = sorted((boards[i] for i in positions),
+                       key=lambda b: (b["name"] not in priority_boards, checked.get(b["name"]) or ""))
+        for index, board in zip(positions, queue, strict=True):
+            boards[index] = board
+
+
 async def refresh_live_index(
     *,
     concurrency: int = DEFAULT_CONCURRENCY,
@@ -435,6 +457,7 @@ async def refresh_live_index(
         boards = boards[: max(0, max_boards)]
 
     await asyncio.to_thread(ensure_catalog_companies, boards)
+    await asyncio.to_thread(_order_workday_boards, boards, priority_boards)
     await asyncio.to_thread(_prune_closed)
     t0 = time.time()
     started = utc_now()

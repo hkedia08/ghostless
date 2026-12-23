@@ -30,6 +30,13 @@ function loadOpenings(params) {
   return promise;
 }
 
+export function saveButton(status) {
+  const saved = status === 'SAVED';
+  return `<button class="pill-btn ${saved?'matched':''}" data-action="save" data-set-status="${saved?'NEW':'SAVED'}" title="${saved?'Remove from Saved':'Save role'}" aria-pressed="${saved}">
+    ${ICON.bookmark} ${saved?'Saved':'Save'}
+  </button>`;
+}
+
 export function renderJobCard(j, matchInfo, proof = '') {
   const localSt = S.mode === 'live_index' ? getLocalStatus(j.job_hash) : (j.status || 'NEW');
   const {href, reference, review, fallback} = listingLinks(j);
@@ -73,9 +80,7 @@ export function renderJobCard(j, matchInfo, proof = '') {
           : !href && !fallback ? '<span>Link unavailable</span>'
           : review ? '<button type="button" class="pill-btn apply-link" data-detail data-review-link>Review link</button>'
           : `<a class="pill-btn primary apply-link" href="${href}" target="_blank" rel="noopener noreferrer" data-event="apply">Direct Apply ${ICON.ext}<span class="sr-only"> at ${esc(j.company_name)} (opens in a new tab)</span></a>`}
-        <button class="pill-btn ${localSt==='SAVED'?'matched':''}" data-action="save" data-set-status="${localSt==='SAVED'?'NEW':'SAVED'}" title="${localSt==='SAVED'?'Remove from Saved':'Save role'}" aria-pressed="${localSt==='SAVED'}">
-          ${ICON.bookmark} ${localSt==='SAVED'?'Saved':'Save'}
-        </button>
+        ${saveButton(localSt)}
         <details class="job-more">
           <summary data-action="more" aria-label="More actions for ${esc(j.title)}"><span aria-hidden="true">⋯</span></summary>
           <div class="more-actions">

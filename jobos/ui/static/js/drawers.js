@@ -5,9 +5,10 @@ import {
   observationHistory, recruiterUrl, referrerUrl, salaryLabel, sourceCheckExplanation, sourceCheckNote
 } from './feeds-metrics.js';
 import { scoutTerms } from './career-scout.js';
-import { getLocalNotes, lockHelp, updateLocalTracker } from './storage.js';
+import { getLocalNotes, getLocalStatus, lockHelp, updateLocalTracker } from './storage.js';
+import { setGuestStatus, statusVersion } from './job-actions.js';
 import { renderDock, switchView } from './search-ui.js';
-import { renderMain } from './results.js';
+import { renderMain, saveButton } from './results.js';
 import { listingTimeline } from './timeline.js';
 
 /* ---- Slide-over Drawers ---- */
@@ -92,7 +93,7 @@ export function openPrep(jobHash) {
     copyText(document.getElementById('prepDraft').value, 'Draft copied'));
 }
 
-export function openJobDetail(jobHash, trigger) {
+export function openJobDetail(jobHash, trigger, guestRow = null) {
   const j = S.loadedJobs.find(x => x.job_hash === jobHash) || (S.tracker[jobHash] && S.tracker[jobHash].job);
   if (!j) return;
   const match = S.resumeText ? computeMatchesForJobs([j]).get(j.job_hash) : null;
@@ -110,6 +111,7 @@ export function openJobDetail(jobHash, trigger) {
       ${j.department ? `<span class="tag t-neutral">${esc(j.department)}</span>` : ''}
       ${salaryLabel(j)}
     </div>
+    ${guestRow ? `<button type="button" class="pill-btn" id="sheetSave">${ICON.bookmark}<span></span></button>` : ''}
 
     ${review || fallback ? `<div class="panel">
       <div class="panel-title">Find this role</div>
@@ -176,6 +178,37 @@ export function openJobDetail(jobHash, trigger) {
   let version = noteVersion(S.tracker[jobHash]);
   let pending = Promise.resolve();
   let conflict = false;
+  const save = document.getElementById('sheetSave');
+  let expected = statusVersion(S.tracker[jobHash]);
+  function syncSave() {
+    if (!save) return;
+    const status = getLocalStatus(jobHash);
+    if (status !== 'NEW' && status !== 'SAVED') {
+      if (document.activeElement === save) document.querySelector('#sheet [data-command=close]').focus();
+      save.remove();
+      return;
+    }
+    const saved = status === 'SAVED';
+    expected = statusVersion(S.tracker[jobHash]);
+    save.setAttribute('aria-pressed', String(saved));
+    save.classList.toggle('matched', saved);
+    save.title = saved ? 'Remove from Saved' : 'Save on this browser';
+    save.querySelector('span').textContent = saved ? 'Saved locally' : 'Save to Tracker';
+    // Keep the opener and draft mounted. Saving a guest role needs no new search.
+    if (guestRow.dataset.trackerVersion !== expected) {
+      guestRow.dataset.trackerVersion = expected;
+      guestRow.querySelector('[data-action=save]').outerHTML = saveButton(status);
+    }
+  }
+  syncSave();
+  save?.addEventListener('click', () => {
+    if (save.getAttribute('aria-busy') === 'true') return;
+    const status = save.getAttribute('aria-pressed') === 'true' ? 'NEW' : 'SAVED';
+    save.setAttribute('aria-busy', 'true');
+    pending = pending.then(async () => {
+      if (await setGuestStatus(jobHash, status, {job: j, expected})) syncSave();
+    }).finally(() => save.removeAttribute('aria-busy'));
+  });
   editor.addEventListener('input', () => {
     const text = editor.value;
     pending = pending.then(async () => {
@@ -189,6 +222,7 @@ export function openJobDetail(jobHash, trigger) {
       });
       if (saved) {
         version = saved.noteVersion;
+        syncSave();
         noteStatus.textContent = 'Note saved.';
       } else {
         noteStatus.textContent = conflict

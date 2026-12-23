@@ -216,8 +216,9 @@ def sync_board_batch_to_history(db: Database, batch: list, *, now: datetime | No
                     pred["superseded_by_external_id"] = ext
                     changes[key, pred["external_job_id"]] = pred
                 row, evidence = _merge(job, old, pred, checked)
+                # Only a complete board can stand in for an unchanged listing's heartbeat on restore.
                 if (not old or old["last_seen_at"] <= _stamp(checked - timedelta(days=1))
-                        or any(old[k] != value for k, value in row.items() if k != "last_seen_at")):
+                        or any(old[k] != value for k, value in row.items() if not complete or k != "last_seen_at")):
                     changes[key, ext] = row
                 if any(job[k] != evidence[k] for k in _MIRROR):
                     mirrors.append((*[evidence[k] for k in _MIRROR], job["job_hash"]))
@@ -342,6 +343,10 @@ def hydrate_sqlite_from_history(db: Database, *, now: datetime | None = None) ->
             if not state or not _safe_http_url(r["url"]):
                 continue
             if state["truncated"] and r["ats_type"] == "workday":
+                # An earlier complete check covered every still-active ID then, unlike the later sample.
+                last_full = state["last_ok_at"]
+                if last_full and r["last_seen_at"] < last_full < state["last_checked_at"]:
+                    r["last_seen_at"] = last_full
                 if r["last_seen_at"] < _stamp(now - timedelta(hours=72)):
                     continue
             else:

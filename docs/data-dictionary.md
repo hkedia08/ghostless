@@ -89,8 +89,12 @@ disappeared ID with a matching normalized title and location within 90 days.
 Only complete boards mark disappearances. A match is not proof of an identical
 position, a deceptive repost or a hire. These signals do not rewrite the ATS tier.
 `updated_at_changes` counts observed ATS timestamp advances of at least 24 hours.
-The durable heartbeat can lag by up to 24 hours; the board's last successful check
-provides the observation time for hydration.
+On complete feeds the durable heartbeat can lag by up to 24 hours; the board's
+last successful check provides the observation time for hydration. Partial
+Workday windows instead persist each returned ID's observation time on every
+successful check, even when the listing text has not changed. A later sample
+cannot advance an omitted ID past its most recent observation or the preceding
+complete check that covered it.
 
 Daily samples use UTC. Weekly velocity is newly observed IDs minus disappeared IDs
 in the last seven days, not jobs created or hires. The 90-day median measures time
@@ -110,6 +114,10 @@ more cannot establish completeness. Workday stubs missing both title and listing
 path count toward pagination but are skipped and mark the board partial.
 Partial Workday checks persist positive
 observations only, never inferred disappearances or new lineage links.
+Within each Workday cluster, each scheduled scan checks boards with the oldest
+attempt first (unattempted boards first), after explicit startup priorities.
+A cooldown skip counts as an unsuccessful refresh and leaves the board
+unverified, but does not advance its last attempt or any listing's last seen time.
 
 After a failed check, or when a partial check did not observe a particular
 requisition, its earlier observation stays in inventory. Its stored date tier

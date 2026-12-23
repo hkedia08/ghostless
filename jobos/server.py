@@ -320,7 +320,8 @@ async def _security_headers(request: Request, call_next):
     response.headers.setdefault("Referrer-Policy", "no-referrer")
     response.headers["X-Frame-Options"] = "DENY"
     content_type = response.headers.get("content-type", "").split(";")[0]
-    analytics.buffer.visit(request, response.status_code, content_type)
+    if request.method != "HEAD":
+        analytics.buffer.visit(request, response.status_code, content_type)
     if content_type == "image/svg+xml":
         response.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
     elif response.status_code != 304:
@@ -609,6 +610,12 @@ def serve_ui(request: Request):
             .replace("<!-- COMPANY_ALERT -->", seo.alert_form("company", "", ""), 1)
             .replace("<!-- THEME_BUTTON -->", seo.THEME_BUTTON, 1)
             .replace("<!-- SEO_METADATA -->", _seo_metadata(request.url.path), 1))
+
+
+@app.head("/", include_in_schema=False)
+def head_home(request: Request):
+    # Use the rendered GET byte length, but never send the HTML payload.
+    return Response(headers=HTMLResponse(serve_ui(request)).headers)
 
 
 @app.get("/pricing", response_class=HTMLResponse)

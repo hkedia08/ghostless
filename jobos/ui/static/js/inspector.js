@@ -111,7 +111,8 @@ export function activateRow(target) {
   if (!row || (target.closest('button, a, details') && !target.closest('[data-detail]'))) return false;
   selectRow(row);
   if (!desktop.matches || target.closest('.evidence-button, [data-review-link]')) {
-    openJobDetail(row.dataset.job, target.closest('[data-detail]') || row.querySelector('.role-btn'));
+    const guestRow = !desktop.matches && !W.authed && S.mode === 'live_index' ? row : null;
+    openJobDetail(row.dataset.job, target.closest('[data-detail]') || row.querySelector('.role-btn'), guestRow);
   }
   return true;
 }
