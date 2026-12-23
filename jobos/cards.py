@@ -234,8 +234,8 @@ def internship_card(snap: SeoSnapshot) -> bytes:
     card = _Card(snap.generated_at)
     s = snap.internships
     card.text(80, 144, "2026 Internship & New Grad Radar", 34, SKY, limit=1030)
-    card.text(80, 221, f"{s.fresh_count:,} fresh ≤7d", 60, GREEN, limit=1030)
-    card.text(80, 314, f"Across {s.total_open:,} student roles", 29, INK, limit=1030)
+    card.text(80, 221, f"{s.fresh_count:,} of {s.total_open:,} with ≤7d signals", 48, INK, limit=1030)
+    card.text(80, 314, s.recent_breakdown, 26, SKY, limit=1030)
     card.text(80, 400, f"{s.percent(s.ghost_count)} older or refreshed", 26, ORANGE)
     card.text(80, 478, f"New grads flagged: {s.graduate_rate}", 22, MUTED)
     return encode_png(card.rows)

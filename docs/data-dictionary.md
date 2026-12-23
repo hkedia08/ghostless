@@ -60,8 +60,13 @@ not the latest board attempt or the day someone opens the page.
   Embedded Intern and Intern - DRAM PE are technical titles; PE alone, junior
   and apprentice are not student or technical signals on their own.
   Radar cards and counts deduplicate
-  company + title + location ignoring case and normalized whitespace. The radar lists
-  only unflagged roles ≤7 days; its counts cover all matching ages.
+  company + title + location ignoring case and normalized whitespace. Student inventory
+  covers all matching ages. The ≤7-day count includes unflagged age signals at the
+  last observation, split into roles seen in the latest check and unconfirmed earlier
+  listings. Both remain accessible. The recent campus ranking divides the **observed**
+  subset by all indexed student roles at that company. Its median age ranking uses
+  only roles seen in the latest check, excluding unknown ages and lower bounds.
+  A partial feed can confirm individual observations; a failed check confirms none.
 
 ## Location
 

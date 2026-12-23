@@ -816,6 +816,66 @@ def test_student_radar_and_embeddable_badges(live_index):
     assert "segment=internships" in rss.find("./channel/{http://www.w3.org/2005/Atom}link").attrib["href"]
 
 
+def test_student_radar_ranks_observed_roles_but_keeps_earlier_date_signals(live_index, monkeypatch):
+    from jobos.scanner import parse_jobs_from_response
+
+    boards = load_public_catalog()
+    board = next(b for b in boards if b["ats_type"] == "workday")
+    peer = next(b for b in boards if b["ats_type"] == "greenhouse")
+    postings = [{"title": f"Software Engineer Intern {i}", "externalPath": f"/job/India/Intern_R{i}", "postedOn": label}
+                for i, label in enumerate(("Posted Today", "Posted Yesterday", "Posted 3 Days Ago", "Posted 7 Days Ago"))]
+    roles = parse_jobs_from_response("workday", board, {"jobPostings": postings}, 200, strict=True)
+    other = [{**_role(i, "London"), "title": f"New Grad Engineer {i}"} for i in range(5)]
+    other[-1]["first_published_at"] = (datetime.now(UTC) - timedelta(days=14)).isoformat()
+    previous = datetime.now(UTC) - timedelta(hours=1)
+    with monkeypatch.context() as clock:
+        clock.setattr("jobos.live_index.utc_now", lambda: previous.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        _persist_batch_results([(board, roles, True)])
+    _persist_batch_results([({**board, "truncated": True}, roles[:3], True), (peer, other, True)])
+    radar = seo.rebuild_seo_snapshot().internships
+    assert (radar.total_open, radar.fresh_count) == (9, 8)
+    page = live_index.get("/internships").text
+    rankings = page.split('<div class="rankings">')[1]
+    assert "75.0%" in rankings and "1 unconfirmed" in rankings
+    assert rankings.index("4 recent / 5 indexed") < rankings.index("3 recent / 4 indexed")
+    assert "<strong>1d</strong>" in rankings  # Median of 0, 1, 3, not the retained 7-day signal.
+    assert "7 seen in the latest check, 1 unconfirmed" in page
+    assert page.count("Availability unconfirmed") == 1 and roles[-1]["url"] in page
+    badge = live_index.get("/internships/badge.svg")
+    assert "7 seen in the latest check, 1 unconfirmed" in ET.fromstring(badge.content).attrib["aria-label"]
+
+    _persist_batch_results([(board, [], False)])
+    assert seo.rebuild_seo_snapshot().internships.fresh_count == 8
+    failed = live_index.get("/internships").text
+    assert "4 seen in the latest check, 4 unconfirmed" in failed
+    assert failed.count("Latest source check failed") == 4 and all(r["url"] in failed for r in roles)
+    assert f'/companies/{seo.canonical_slug(board["name"])}"' not in failed.split('<div class="rankings">')[1]
+    assert live_index.get("/internships/badge.svg", headers={"If-None-Match": badge.headers["etag"]}).status_code == 200
+
+    _persist_batch_results([(board, roles, True)])
+    seo.rebuild_seo_snapshot()
+    recovered = live_index.get("/internships").text
+    assert "4 recent / 4 indexed" in recovered and "Try original link" not in recovered
+    assert recovered.count("Publication date unconfirmed") == 4
+
+
+def test_student_radar_does_not_rank_earlier_or_minimum_ages_as_current(live_index, monkeypatch):
+    board = next(b for b in load_public_catalog() if b["ats_type"] == "workday")
+    role = dict(title="Software Engineer Intern", url=board["career_url"] + "/job/India/Intern_R1",
+                first_published_at="", posted_at="Posted Today", age_days_fallback=0)
+    with monkeypatch.context() as clock:
+        clock.setattr("jobos.live_index.utc_now", lambda: "2025-01-02T09:00:00Z")
+        _persist_batch_results([(board, [role], True)])
+    minimum = {**role, "title": "Embedded Intern", "url": board["career_url"] + "/job/India/Intern_R2",
+               "posted_at": "Posted 30+ Days Ago", "age_days_fallback": 30, "age_clamped": True}
+    _persist_batch_results([({**board, "truncated": True}, [minimum], True)])
+    seo.rebuild_seo_snapshot()
+    page = live_index.get("/internships").text
+    assert "0 seen in the latest check, 1 unconfirmed" in page
+    assert "Try original link" in page and role["url"] in page
+    assert page.count("No qualifying listings in this snapshot.") == 2
+
+
 def test_india_student_ingestion_search_and_ranking(live_index):
     from jobos.scanner import parse_jobs_from_response
 

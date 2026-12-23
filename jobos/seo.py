@@ -257,15 +257,29 @@ class Report:
 
 
 @dataclass(frozen=True, slots=True)
+class CampusFeed:
+    slug: str
+    total: int
+    observed_recent: int
+    unconfirmed: int
+    median_days: float | None
+
+
+@dataclass(frozen=True, slots=True)
 class InternshipSeoRecord:
     total_open: int
     fresh_count: int
+    observed_recent: int
     ghost_count: int
     stale_over45_count: int
     graduates: int
     flagged_graduates: int
     jobs: tuple[JobCard, ...]
-    hirers: tuple[tuple[str, int, int, float | None], ...]
+    hirers: tuple[CampusFeed, ...]
+
+    @property
+    def recent_breakdown(self) -> str:
+        return f"{self.observed_recent:,} seen in the latest check, {self.fresh_count - self.observed_recent:,} unconfirmed"
 
     def percent(self, count: int) -> str:
         return f"{100 * count / self.total_open:.1f}%" if self.total_open else "N/A"
@@ -278,25 +292,31 @@ class InternshipSeoRecord:
 def _student_stats(jobs: list[tuple[str, JobCard]]) -> InternshipSeoRecord:
     sources = Counter()
     recent = Counter()
+    unconfirmed = Counter()
     ages = defaultdict(list)
     fresh = []
     flagged = older = grads = flagged_grads = 0
     for slug, job in jobs:
         sources[slug] += 1
+        if job._retained:
+            unconfirmed[slug] += 1
         ghost = job.freshness_tier == "GHOST"
         flagged += ghost
         if GRAD_ROLE.search(job.title):
             grads += 1
             flagged_grads += ghost
         if job.days_open is not None:
-            ages[slug].append(job.days_open)
+            if not job._retained and not job.age_clamped:
+                ages[slug].append(job.days_open)
             older += ghost and job.days_open > 45
             if job.days_open <= 7 and not ghost:
-                recent[slug] += 1
                 fresh.append(job)
-    hirers = tuple((slug, total, recent[slug], statistics.median(ages[slug]) if ages[slug] else None)
+                if not job._retained:
+                    recent[slug] += 1
+    hirers = tuple(CampusFeed(slug, total, recent[slug], unconfirmed[slug],
+                              statistics.median(ages[slug]) if ages[slug] else None)
                    for slug, total in sources.items())
-    return InternshipSeoRecord(len(jobs), len(fresh), flagged, older, grads, flagged_grads, tuple(fresh), hirers)
+    return InternshipSeoRecord(len(jobs), len(fresh), recent.total(), flagged, older, grads, flagged_grads, tuple(fresh), hirers)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -794,6 +814,8 @@ def aggregate_badge(request: Request):
         return _error(False, cold=True)
     if request.url.path.startswith("/internships"):
         s = snap.internships
+        if s.observed_recent < s.fresh_count:
+            return _badge(request, "Tech internships & new grads", f"≤7d signals: {s.recent_breakdown}", cards.MUTED)
         return _badge(request, "Tech internships & new grads",
                       f"{s.fresh_count:,} of {s.total_open:,} fresh ≤7d", cards.GREEN)
     r = snap.report
@@ -970,18 +992,27 @@ def report_page(request: Request):
 
 
 def _campus_rank(snap: SeoSnapshot, *, fresh: bool) -> str:
-    rows = [r for r in snap.internships.hirers if (r[2] if fresh else r[3] is not None) and r[0] in snap.companies]
-    rows.sort(key=lambda r: r[2] / r[1] if fresh else r[3], reverse=True)
-    title = "Freshest campus hirers" if fresh else "Longest-sitting intern pipelines"
+    rows = []
+    for feed in snap.internships.hirers:
+        score = 100 * feed.observed_recent / feed.total if fresh else feed.median_days
+        if feed.slug in snap.companies and score is not None and (not fresh or score > 0):
+            rows.append((score, feed))
+    rows.sort(key=lambda row: row[0], reverse=True)
+    title = "Recent campus listings" if fresh else "Median campus listing age"
     html = f'<section class="ranking {"recent" if fresh else "oldest"}"><h2>{title}</h2>'
     if not rows:
         return html + "<p>No qualifying listings in this snapshot.</p></section>"
-    html += "<p>" + ("Fresh ≤7d" if fresh else "Median listing age") + "</p><ol>"
-    for i, (slug, total, recent, median) in enumerate(rows[:10], 1):
-        width = 100 * recent / total if fresh else 100 * median / max(1, rows[0][3])
-        value = f"{width:.1f}%" if fresh else _days(median)
-        html += (f'<li><a href="/companies/{slug}"><span class="rank">{i:02}</span>'
-                 f'<span class="rank-name">{escape(snap.companies[slug].name)}<small>{recent} fresh / {total} roles</small></span>'
+    caption = ("Recent means seen in the latest check with an unflagged age signal ≤7d. Shares use all indexed student roles."
+               if fresh else "Only roles seen in the latest check. Excludes unknown ages and lower bounds.")
+    html += f"<p>{caption}</p><ol>"
+    for i, (score, feed) in enumerate(rows[:10], 1):
+        width = score if fresh else 100 * score / max(1, rows[0][0])
+        value = f"{score:.1f}%" if fresh else _days(score)
+        detail = f"{feed.observed_recent:,} recent / {feed.total:,} indexed" if fresh else f"{feed.total:,} indexed"
+        if feed.unconfirmed:
+            detail += f" · {feed.unconfirmed:,} unconfirmed"
+        html += (f'<li><a href="/companies/{feed.slug}"><span class="rank">{i:02}</span>'
+                 f'<span class="rank-name">{escape(snap.companies[feed.slug].name)}<small>{detail}</small></span>'
                  f'<span class="meter" aria-hidden="true"><span style="width:{width:.2f}%"></span></span>'
                  f'<strong>{value}</strong></a></li>')
     return html + "</ol></section>"
@@ -998,13 +1029,20 @@ def internships(request: Request):
     if not snap:
         return _cached(request, HTMLResponse(public_page(path, title, description, "<p>Public index unavailable.</p>", noindex=True)))
     s = snap.internships
-    stats = "".join([stat("Student roles", f"{s.total_open:,}"), stat("Fresh ≤7d", f"{s.fresh_count:,}", "fresh"),
+    stats = "".join([stat("Student roles", f"{s.total_open:,}"), stat("Seen in latest check · ≤7d", f"{s.observed_recent:,}", "fresh"),
                      stat("Older or refreshed", s.percent(s.ghost_count), "bad"), stat("New grads flagged", s.graduate_rate, "warn")])
-    summary = f"{s.fresh_count:,} of {s.total_open:,} internship and new-grad roles dated within 7 days. ATS date signals only."
-    table = ("| Student roles | Fresh ≤7d | Flagged |\n|---|---|---|\n"
-             f"| {s.total_open} | {s.fresh_count} | {s.ghost_count} |\n\nATS date signals only.")
+    summary = (f"{s.fresh_count:,} of {s.total_open:,} internship and new-grad roles had an unflagged age signal "
+               f"of ≤7 days when last seen: {s.recent_breakdown}.")
+    table = ("| Student roles | ≤7d signals | Flagged |\n|---|---|---|\n"
+             f"| {s.total_open} | {s.fresh_count} | {s.ghost_count} |\n\n≤7d signals: {s.recent_breakdown}. ATS date signals only.")
     rss = _public_base_url() + "/api/feed.xml?segment=internships&freshness=7d"
-    roles = "".join(_job_listing(j) for j in s.jobs) or "<p>No fresh campus listings yet. Check back after the next refresh.</p>"
+    observed = "".join(_job_listing(j) for j in s.jobs if not j._retained)
+    earlier = "".join(_job_listing(j) for j in s.jobs if j._retained)
+    roles = f"<h2>Seen in the latest check · age signal ≤7d</h2>{observed}" if observed else ""
+    if earlier:
+        roles += f"<h2>Earlier listings · availability unconfirmed</h2>{earlier}"
+    if not roles:
+        roles = "<p>No recent campus listings yet. Check back after the next refresh.</p>"
     body = f"""<p>{escape(summary)}</p><dl class="stats">{stats}</dl>
       <div class="cta"><a class="action primary" href="/?resume=1">Match Resume (100% Local PDF)</a>
         {_rss_button(rss)}{share_x(path, summary)}
@@ -1014,7 +1052,7 @@ def internships(request: Request):
       <p class="signal-summary">Tech roles with intern, internship, co-op, new grad, university grad or campus in the title.
       Identical company, title and location combinations appear once. Search Openings for other disciplines.
       New-grad percentages use only new grad and university grad titles. {DISCLAIMER}</p>
-      <h2>Fresh ≤7d internships &amp; new-grad roles</h2>{roles}
+      {roles}
       <div class="rankings">{_campus_rank(snap, fresh=True)}{_campus_rank(snap, fresh=False)}</div>"""
     return _cached(request, HTMLResponse(public_page(path, title, description, body,
                    extra=f'<link rel="alternate" type="application/rss+xml" href="{escape(rss)}">', noindex=not s.total_open)))
