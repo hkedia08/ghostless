@@ -18,7 +18,7 @@ from .ghost_xray import _safe_http_url, compute_ghost_xray, parse_iso_datetime
 from .saas.config import _valid_database_url
 from .saas.storage import Database, Tx
 from .scanner import normalize_location
-from .workday_cxs import parse_workday_posted_on
+from .workday_cxs import parse_workday_posted_on, verified_prefix
 
 logger = logging.getLogger(__name__)
 _db: Database | None = None
@@ -145,7 +145,7 @@ def sync_board_batch_to_history(db: Database, batch: list, *, now: datetime | No
     if not batch:
         return 0
     now = now or datetime.now(UTC)
-    names = {b["name"]: (ok, bool(b.get("truncated"))) for b, _, ok in batch}
+    names = {b["name"]: (ok, bool(b.get("truncated")), verified_prefix(b, rows)) for b, rows, ok in batch}
     slots = ",".join("?" for _ in names)
     jobs = defaultdict(dict)
     with closing(get_conn()) as conn, conn:
@@ -155,7 +155,8 @@ def sync_board_batch_to_history(db: Database, batch: list, *, now: datetime | No
             f"health_ok,truncated,fail_streak,jobs_found FROM companies WHERE name IN ({slots})", tuple(names))]
         for r in conn.execute(f"SELECT j.*,c.slug AS company_slug FROM jobs j JOIN companies c ON c.name=j.company_name "
                               f"WHERE j.company_name IN ({slots}) AND j.status='NEW' AND j.is_synthetic=0 "
-                              "AND j.external_job_id<>'' AND j.last_seen_at=c.last_checked_at", tuple(names)):
+                              "AND j.external_job_id<>'' AND j.last_seen_at=c.last_checked_at "
+                              "AND (c.ats_type<>'workday' OR c.truncated=0 OR j.window_seen=1)", tuple(names)):
             jobs[r["company_slug"]][r["external_job_id"]] = dict(r)
     slugs = [b["company_slug"] for b in boards]
     if not slugs:
@@ -182,7 +183,7 @@ def sync_board_batch_to_history(db: Database, batch: list, *, now: datetime | No
         for board in boards:
             slug = board["company_slug"]
             key = (board["ats_type"], slug)
-            ok, truncated = names[board["company_name"]]
+            ok, truncated, prefix = names[board["company_name"]]
             stamp = board["last_checked_at"]
             checked = parse_iso_datetime(stamp)
             before = prior.get(key, {})
@@ -193,8 +194,8 @@ def sync_board_batch_to_history(db: Database, batch: list, *, now: datetime | No
                 board["health_ok"] = 0
             board.update(last_checked_at=stamp, last_ok_at=stamp if complete else before.get("last_ok_at"))
             states.append(board)
-            # Workday windows provide positive evidence only. Missing IDs cannot close or seed a lineage.
-            if not complete and not (ok and truncated and board["ats_type"] == "workday"):
+            # Even on terminal error, persist just the verified window members, never disappearances or lineage.
+            if not complete and not ((ok or prefix) and truncated and board["ats_type"] == "workday"):
                 continue
             records, seen = existing[key], jobs[slug]
             candidates = defaultdict(list)
@@ -336,16 +337,23 @@ def hydrate_sqlite_from_history(db: Database, *, now: datetime | None = None) ->
             active = tx.all("SELECT * FROM job_observations WHERE disappeared_at IS NULL")
             daily = _daily_rows(tx, now)
             closes = _closes(tx, now)
+        # Partial sync writes each positive's timestamp. Count the raw matches before
+        # applying a coalesced complete heartbeat, which is not evidence of window membership.
+        matches = Counter((r["company_slug"], r["last_seen_at"]) for r in active if r["ats_type"] == "workday")
         rows = []
         for r in active:
             key = r["ats_type"], r["company_slug"]
             state = states.get(key)
             if not state or not _safe_http_url(r["url"]):
                 continue
+            r["window_seen"] = 0
             if state["truncated"] and r["ats_type"] == "workday":
+                if not state["fail_streak"] and r["last_seen_at"] == state["last_checked_at"]:
+                    count = matches[r["company_slug"], r["last_seen_at"]]
+                    r["window_seen"] = 1 if count == state["jobs_found"] else None
                 # An earlier complete check covered every still-active ID then, unlike the later sample.
                 last_full = state["last_ok_at"]
-                if last_full and r["last_seen_at"] < last_full < state["last_checked_at"]:
+                if last_full and r["last_seen_at"] < last_full <= state["last_checked_at"]:
                     r["last_seen_at"] = last_full
                 if r["last_seen_at"] < _stamp(now - timedelta(hours=72)):
                     continue
@@ -356,7 +364,7 @@ def hydrate_sqlite_from_history(db: Database, *, now: datetime | None = None) ->
             rows.append(r)
         if not rows:
             return None
-        cols = [k for k in _FIELDS if k != "company_slug"] + [*_MIRROR, "tier", "last_seen_at", "status", "is_new_this_run"]
+        cols = [k for k in _FIELDS if k != "company_slug"] + [*_MIRROR, "tier", "last_seen_at", "status", "is_new_this_run", "window_seen"]
         with conn:
             conn.execute("BEGIN IMMEDIATE")
             if conn.execute("SELECT 1 FROM jobs WHERE status='NEW' AND is_synthetic=0 LIMIT 1").fetchone():

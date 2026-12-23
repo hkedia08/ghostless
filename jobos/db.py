@@ -257,6 +257,7 @@ def init_db() -> None:
         ("department", "TEXT DEFAULT ''"),
         ("description_snippet", "TEXT DEFAULT ''"),
         ("external_job_id", "TEXT NOT NULL DEFAULT ''"),
+        ("window_seen", "INTEGER"),
         ("age_floor_since", "TEXT NOT NULL DEFAULT ''"),
         ("title_location_hash", "TEXT NOT NULL DEFAULT ''"),
         ("reappearance_count", "INTEGER NOT NULL DEFAULT 0"),
@@ -274,6 +275,17 @@ def init_db() -> None:
     if "truncated" not in company_cols:
         # Legacy SmartRecruiters observations fetched only the first 100 postings.
         conn.execute("UPDATE companies SET truncated=1 WHERE lower(ats_type)='smartrecruiters'")
+    if "window_seen" not in existing_cols:
+        conn.execute("""UPDATE jobs SET window_seen=1 WHERE status='NEW' AND (company_name,last_seen_at) IN (
+            SELECT c.name,c.last_checked_at FROM companies c JOIN jobs j
+              ON j.company_name=c.name AND j.last_seen_at=c.last_checked_at
+            WHERE c.ats_type='workday' AND c.truncated=1 AND c.fail_streak=0 AND j.status='NEW'
+            GROUP BY c.name,c.last_checked_at,c.jobs_found HAVING COUNT(*)=c.jobs_found)""")
+    # Even an older writer reusing this local file must invalidate a previous window on a tie.
+    conn.execute("""CREATE TRIGGER IF NOT EXISTS invalidate_window AFTER UPDATE OF last_checked_at ON companies
+        WHEN NEW.ats_type='workday' AND NEW.truncated=1 AND NEW.fail_streak=0
+        BEGIN UPDATE jobs SET window_seen=NULL WHERE company_name=NEW.name AND status='NEW'
+            AND last_seen_at=NEW.last_checked_at AND window_seen IS NOT NULL; END""")
     if "date_known" not in existing_cols:
         conn.execute("""UPDATE jobs SET date_known=0, age_days=NULL, days_open=NULL, freshness_tier='UNKNOWN'
                         WHERE julianday(first_published_at) IS NULL AND julianday(updated_at) IS NULL

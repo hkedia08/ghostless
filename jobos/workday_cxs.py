@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from collections.abc import AsyncIterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
 
-from .crawl import CrawlPolicy, Oversized
+from .crawl import CrawlPolicy, EmptySample, Oversized
 from .http_policy import public_address
 from .scout_ai import PlannerError
 
@@ -21,6 +22,8 @@ try:
     from curl_cffi.requests import AsyncSession
 except ImportError:
     AsyncSession = None
+
+logger = logging.getLogger(__name__)
 
 WORKDAY_INDIA_COUNTRY_ID = "c4f78be1a8f14da0ab49ce1162348a5e"
 WORKDAY_API_TOTAL_CAP = 2000
@@ -127,11 +130,26 @@ def validate_workday_cxs_url(url: str) -> str:
     return parse_workday_cxs_url(url).url
 
 
+class _Rejected(ValueError):
+    """Carry a fixed rule through the strict parser's generic ValueError, never the rejected value."""
+
+    def __init__(self, rule: Literal["invalid_path", "invalid_title", "unexpected_encoding", "invalid_envelope",
+                                     "invalid_total", "invalid_offset", "changed_total", "invalid_count"], message: str):
+        super().__init__(message)
+        self.rule = rule
+
+
 def listing_path(path: str) -> str:
     if (not isinstance(path, str) or not _WORKDAY_DETAIL_PATH_RE.fullmatch(path)
             or _TRAVERSAL_RE.search(path) or path.endswith(("/", "_"))):
-        raise ValueError("Invalid Workday listing path")
+        raise _Rejected("invalid_path", "Invalid Workday listing path")
     return path
+
+
+def listing_title(title: object) -> str:
+    if not isinstance(title, str) or not title.strip() or re.search(r"[\x00\ud800-\udfff]", title):
+        raise _Rejected("invalid_title", "Invalid Workday listing title")
+    return title
 
 
 @dataclass(frozen=True)
@@ -207,7 +225,7 @@ async def _read_page(
     if int(headers.get("content-length", "0")) > MAX_PAGE_BYTES:
         raise Oversized
     if headers.get("content-encoding", "identity").lower() != "identity":
-        raise ValueError("Unexpected Workday encoding")
+        raise _Rejected("unexpected_encoding", "Unexpected Workday encoding")
     buf = bytearray()
     async for chunk in chunks:
         if len(buf) + len(chunk) > MAX_PAGE_BYTES:
@@ -240,6 +258,8 @@ async def _post(ep: WorkdayEndpoint, address: str, body: dict) -> httpx.Response
         except CurlError as exc:
             if exc.code == 63:  # CURLE_FILESIZE_EXCEEDED
                 raise Oversized from exc
+            if exc.code == 28:  # CURLE_OPERATION_TIMEDOUT
+                raise httpx.TimeoutException("Workday request timed out") from exc
             raise httpx.TransportError("Workday transport unavailable") from exc
 
     target = httpx.URL(ep.url).copy_with(host=address)
@@ -255,85 +275,147 @@ async def _post(ep: WorkdayEndpoint, address: str, body: dict) -> httpx.Response
             return await _read_page(ep.url, response.status_code, response.headers, response.aiter_bytes())
 
 
+@dataclass
+class _Window:
+    """One board, one scan. A retry starts at the first page not yet validated."""
+
+    facets: dict[str, list[str]]
+    seen: dict[str, dict] = field(default_factory=dict)
+    window_ids: set[str] = field(default_factory=set)
+    india: bool = False
+    offset: int = 0
+    total: int | None = None
+    truncated: bool = False
+    stage: str = "resolve"
+
+    def accept(self, board: dict, response: httpx.Response) -> bool:
+        """Advance only after validating the whole page. Return True at the end of both windows."""
+        from .scanner import parse_jobs_from_response
+
+        self.stage = "http"
+        if response.headers.get("cf-mitigated", "").lower() == "challenge":
+            raise httpx.HTTPStatusError("Workday challenge", request=response.request, response=response)
+        response.raise_for_status()
+        if response.status_code != 200:
+            raise ValueError("Incomplete Workday response")
+        self.stage = "json"
+        page = response.json()
+        self.stage = "envelope"
+        if not isinstance(page, dict) or not isinstance(page.get("jobPostings"), list):
+            raise _Rejected("invalid_envelope", "Invalid Workday page")
+        reported = page.get("total")
+        if reported is not None and (type(reported) is not int or reported < 0):
+            raise _Rejected("invalid_total", "Invalid Workday total")
+        self.stage = "pagination"
+        offset = page.get("offset", self.offset)
+        if type(offset) is not int or offset != self.offset:
+            raise _Rejected("invalid_offset", "Workday offset changed during pagination")
+        # CXS can return zero instead of repeating the first page's total.
+        total = self.total if offset else reported
+        if offset and reported not in (None, 0, total):
+            raise _Rejected("changed_total", "Workday total changed during pagination")
+        count = len(page["jobPostings"])
+        if count > WORKDAY_MAX_PAGE_SIZE or (total is not None and offset + count > total):
+            raise _Rejected("invalid_count", "Inconsistent Workday page")
+        self.stage = "rows"
+        jobs = parse_jobs_from_response("workday", board, page, 200, strict=True)
+        if not offset and not self.india:
+            self.stage = "facets"
+            self.facets = discover_india_facets(page.get("facets")).applied_facets or self.facets
+
+        # Stubs consume page slots, not identities. Never commit rows from a rejected page.
+        self.truncated |= count != len(jobs)
+        for job in jobs:
+            key = job["external_job_id"]
+            if self.india:
+                if is_indiana_us(job["location"]):
+                    continue
+                self.truncated |= key not in self.seen
+                if not re.search(r"\bindia\b", job["location"], re.I):
+                    job["location"] = (job["location"] + " · India").lstrip(" ·")
+            self.window_ids.add(key)
+            self.seen[key] = job
+        cap = MAX_INDIA_JOBS if self.india else MAX_GLOBAL_JOBS
+        if total is not None and count == WORKDAY_MAX_PAGE_SIZE and offset + count < min(total, cap):
+            self.total = total
+            self.offset += WORKDAY_MAX_PAGE_SIZE
+            return False
+        self.truncated |= total is None or total >= WORKDAY_API_TOTAL_CAP or total != len(self.window_ids)
+        if not self.india and self.facets and total != 0:
+            self.india, self.offset, self.total = True, 0, None
+            self.window_ids.clear()
+            return False
+        if self.truncated and not self.seen:
+            self.stage = "coverage"
+            raise EmptySample("No usable Workday observations")
+        return True
+
+
 async def fetch_board(board: dict, policy: CrawlPolicy, sem: asyncio.Semaphore) -> tuple[dict, list, bool]:
-    from .scanner import parse_jobs_from_response
-
     ep = parse_workday_cxs_url(board["url"])
-    cluster = ep.wd_cluster
-    truncated = True
-    attempted = False
+    window = _Window(board.get("india_applied_facets") or {})
+    attempts = 0
+    terminal_reason = ""
+    rejected_rule = ""
 
-    async def attempt(_index: int) -> list:
-        nonlocal attempted
-        attempted = True
+    def failure(outcome: str, reason: str) -> None:
+        nonlocal terminal_reason
+        if outcome == "terminal":
+            terminal_reason = reason
+        # Detail is for operators only. Retry and prefix decisions use the original policy category.
+        if reason == "invalid":
+            reason = rejected_rule or {"json": "invalid_json", "rows": "invalid_row",
+                                       "coverage": "empty_sample"}.get(window.stage, reason)
+        logger.warning("Workday board=%s outcome=%s attempt=%d window=%s offset=%d stage=%s reason=%s validated=%d",
+                       ep.tenant, outcome, attempts, "india" if window.india else "global", window.offset,
+                       window.stage, reason, len(window.seen))
+
+    async def attempt(index: int) -> list:
+        nonlocal attempts, rejected_rule
+        attempts = index + 1
+        rejected_rule = ""
+        # Pages from different attempts cannot establish complete coverage.
+        if window.india or window.offset:
+            window.truncated = True
         async with asyncio.timeout(20):
-            return await window()
-
-    async def window() -> list:
-        nonlocal truncated
-        try:
-            address = await public_address(ep.host)
-        except PlannerError as exc:
-            raise ValueError("Unusable Workday destination") from exc
-        seen = {}
-        truncated = False
-        facets = board.get("india_applied_facets")
-        global_total = None
-        for india, cap in ((False, MAX_GLOBAL_JOBS), (True, MAX_INDIA_JOBS)):
-            if india and (not facets or global_total == 0):
-                break
-            for offset in range(0, cap, WORKDAY_MAX_PAGE_SIZE):
+            window.stage = "resolve"
+            try:
+                address = await public_address(ep.host)
+            except PlannerError as exc:
+                raise ValueError("Unusable Workday destination") from exc
+            while True:
                 body = {
-                    "appliedFacets": facets if india else {},
+                    "appliedFacets": window.facets if window.india else {},
                     "limit": WORKDAY_MAX_PAGE_SIZE,
-                    "offset": offset,
+                    "offset": window.offset,
                     "searchText": "",
                 }
-                if offset or india:
+                if window.offset or window.india:
+                    window.stage = "pacing"
                     await policy.sleep(policy.jitter(0.15, 0.35))
-                response = await _post(ep, address, body)
-                if response.headers.get("cf-mitigated", "").lower() == "challenge":
-                    raise httpx.HTTPStatusError("Workday challenge", request=response.request, response=response)
-                response.raise_for_status()
-                if response.status_code != 200:
-                    raise ValueError("Incomplete Workday response")
-                page = response.json()
-                if not isinstance(page, dict):
-                    raise ValueError("Invalid Workday page")
-                if not offset:
-                    total = page.get("total")
-                    if total is not None and (type(total) is not int or total < 0):
-                        raise ValueError("Invalid Workday total")
-                    if not india:
-                        global_total = total
-                        facets = discover_india_facets(page.get("facets")).applied_facets or facets
-                elif page.get("total") not in (None, 0, total):
-                    raise ValueError("Workday total changed during pagination")
-                jobs = parse_jobs_from_response("workday", board, page, 200, strict=True)
-                # A stub occupies a CXS page slot, but cannot establish listing identity.
-                raw_count = len(page["jobPostings"])
-                if raw_count != len(jobs):
-                    truncated = True
-                if raw_count > WORKDAY_MAX_PAGE_SIZE or (total is not None and offset + raw_count > total):
-                    raise ValueError("Inconsistent Workday page")
-                for job in jobs:
-                    if india:
-                        if is_indiana_us(job["location"]):
-                            continue
-                        if job["external_job_id"] not in seen:
-                            truncated = True
-                        if not re.search(r"\bindia\b", job["location"], re.I):
-                            job["location"] = (job["location"] + " · India").lstrip(" ·")
-                    seen[job["external_job_id"]] = job
-                if total is None or raw_count < WORKDAY_MAX_PAGE_SIZE or offset + raw_count == total:
-                    break
-            if not india:
-                truncated |= global_total is None or global_total >= WORKDAY_API_TOTAL_CAP or global_total != len(seen)
-        return list(seen.values())
+                window.stage = "transport"
+                try:
+                    if window.accept(board, await _post(ep, address, body)):
+                        return list(window.seen.values())
+                except ValueError as exc:
+                    rejected = exc if isinstance(exc, _Rejected) else exc.__cause__
+                    if isinstance(rejected, _Rejected):
+                        rejected_rule = rejected.rule
+                    raise
 
-    async with policy.lanes[cluster], sem:
-        jobs = await policy.fetch("workday", board["name"], attempt, cluster=cluster)
-    return {**board, "truncated": truncated, "_skipped": not attempted}, jobs or [], jobs is not None
+    async with policy.lanes[ep.wd_cluster], sem:
+        jobs = await policy.fetch("workday", board["name"], attempt, cluster=ep.wd_cluster, on_failure=failure)
+    result = {**board, "_skipped": not attempts}
+    # Keep the error outcome and circuit state even when earlier pages can contribute observations.
+    if (jobs is None and window.seen and window.stage != "resolve"
+            and terminal_reason in {"timeout", "request_timeout", "transport_error", "server_error", "invalid", "oversized"}):
+        return {**result, "truncated": True, "_verified_prefix": True}, list(window.seen.values()), False
+    return {**result, "truncated": jobs is not None and window.truncated}, jobs or [], jobs is not None
+
+
+def verified_prefix(board: dict, jobs: list) -> bool:
+    """Only a marked, positive Workday sample can be published after a terminal failure."""
+    return bool(board.get("ats_type") == "workday" and board.get("truncated") and board.get("_verified_prefix") and jobs)
 
 
 def discover_india_facets(facets: list[dict[str, Any]] | None) -> IndiaFacetDiscovery:

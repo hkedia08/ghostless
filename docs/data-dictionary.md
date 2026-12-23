@@ -117,8 +117,20 @@ country or location facets. Do not count Indiana as India. Missing totals,
 fewer distinct IDs than reported, mismatched windows or totals of 2,000 or
 more cannot establish completeness. Workday stubs missing both title and listing
 path count toward pagination but are skipped and mark the board partial.
-Partial Workday checks persist positive
-observations only, never inferred disappearances or new lineage links.
+Workday retries resume at the first unvalidated page of the same scan. Pages
+from different attempts can provide observations but cannot establish complete
+coverage. A rejected page contributes no rows. Empty or stub-only samples
+without usable evidence are errors, not complete feeds with zero listings.
+Only an explicit zero total with an empty global page establishes an empty board.
+
+If a later timeout, transport, server or validation error exhausts the retry
+policy, a verified prefix can still be stored as a partial check. The scan
+counts the board in `boards_err`, not `boards_ok`, without advancing the
+provider's `last_good_at` or the board's `last_ok_at`. Published observations
+use `source_truncated=1`, `source_health_ok=0` and reset the streak of checks
+without observations. A terminal challenge, rate limit, rejected HTTP status
+or failed address check publishes no prefix. Partial Workday checks never
+infer disappearances or new lineage links.
 Within each Workday cluster, each scheduled scan checks boards with the oldest
 attempt first (unattempted boards first), after explicit startup priorities.
 A cooldown skip counts as an unsuccessful refresh and leaves the board
@@ -131,6 +143,19 @@ when selecting one per company. A retained result shows an earlier observation
 instead of an unqualified apply action; its RSS label is `UNCONFIRMED`, not
 the cached tier. A matching Workday path keeps its full posting suffix, including
 `-1` when present; a terminal `/apply` is not the requisition identifier.
+
+For `/api/jobs`, `source_retained=1` means earlier evidence, not a current
+observation. Check this field rather than comparing second-resolution times.
+The local index records actual Workday window membership, including verified
+pages from a terminally failed check. Only those members update history.
+On a fresh restore, schema v7 has no window IDs: the count of raw observations
+stamped at the check must match the accepted count. If four rows tie for three
+places, all four stay visible but unconfirmed (`source_window_unknown=1`)
+until checked again. A distinct check can restore unambiguous membership.
+A new UI receiving an older API response without `source_retained` cannot
+verify tied Workday rows and also treats them as unconfirmed.
+A complete board heartbeat can preserve a row's age, not prove partial membership.
+The account/history schema, 72-hour cutoff and alert rules are unchanged.
 
 Company and regional cards and public RSS show one representative per normalized
 company, title and location (case and whitespace insensitive), preferring current

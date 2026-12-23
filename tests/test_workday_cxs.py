@@ -295,6 +295,166 @@ def _policy():
     return CrawlPolicy(sleep=AsyncMock(), jitter=lambda low, high: low)
 
 
+def test_workday_deadline_resumes_at_india_without_replaying_global_pages(monkeypatch, caplog):
+    calls = []
+    timeouts = []
+    timeout = asyncio.timeout
+    country = {"locationCountry": [wd.WORKDAY_INDIA_COUNTRY_ID]}
+
+    def budget(seconds):
+        assert seconds == 20
+        timeouts.append(timeout(seconds))
+        return timeouts[-1]
+
+    async def page(ep, address, body):
+        offset = body["offset"]
+        india = bool(body["appliedFacets"])
+        calls.append((india, offset))
+        if not india:
+            return httpx.Response(200, json={
+                "total": 0 if offset else 361, "jobPostings": [_posting(i) for i in range(offset, offset + 20)],
+                "facets": [{"facetParameter": "locationCountry", "values": [{"id": wd.WORKDAY_INDIA_COUNTRY_ID}]}],
+            }, request=httpx.Request("POST", ep.url))
+        assert body["appliedFacets"] == country
+        if len(timeouts) == 1:
+            timeouts[-1].reschedule(asyncio.get_running_loop().time())
+            await asyncio.sleep(0)
+            pytest.fail("Workday attempt ignored its deadline")
+        if offset:
+            return _response(0, [_posting(140, "Pune")])
+        return _response(21, [_posting(1, "Multiple locations"), _posting(2, "Indianapolis, IN"),
+                              *[_posting(i, "Pune") for i in range(122, 140)]])
+
+    monkeypatch.setattr(wd, "asyncio", SimpleNamespace(timeout=budget))
+    monkeypatch.setattr(wd, "public_address", AsyncMock(return_value="192.0.2.1"))
+    monkeypatch.setattr(wd, "_post", page)
+    policy = _policy()
+    result, jobs, ok = asyncio.run(wd.fetch_board(BOARD, policy, asyncio.Semaphore(1)))
+    assert ok and result["truncated"] and len(timeouts) == 2
+    assert calls == [(False, i) for i in range(0, 120, 20)] + [(True, 0), (True, 0), (True, 20)]
+    assert len(jobs) == len({job["external_job_id"] for job in jobs}) == 139
+    assert jobs[1]["location"].endswith("India") and jobs[2]["location"] == "Seattle"
+    stats = policy.metrics()["workday"]
+    assert (stats["retries"], stats["boards_ok"], stats["boards_err"], stats["parse_errors"]) == (1, 1, 0, 0)
+    assert "outcome=retry" in caplog.text and "window=india offset=0" in caplog.text
+    assert "reason=timeout" in caplog.text and "outcome=terminal" not in caplog.text
+
+
+@pytest.mark.parametrize("stage,reason", [
+    ("transport", "request_timeout"), ("transport", "unexpected_encoding"),
+    ("json", "invalid_json"), ("envelope", "invalid_envelope"), ("envelope", "invalid_total"),
+    ("pagination", "changed_total"), ("pagination", "invalid_offset"), ("pagination", "invalid_count"),
+    ("rows", "invalid_path"), ("rows", "invalid_title"), ("rows", "invalid_row"),
+])
+def test_interrupted_workday_window_only_keeps_validated_pages(monkeypatch, caplog, stage, reason):
+    offsets = []
+
+    async def page(ep, address, body):
+        offset = body["offset"]
+        offsets.append(offset)
+        if not offset:
+            return _response(22, [_posting(i) for i in range(20)])
+        if reason == "request_timeout":
+            raise httpx.ReadTimeout("private-marker")
+        if reason == "unexpected_encoding":
+            return await wd._read_page(ep.url, 200, {"content-encoding": "private-marker"}, AsyncMock())
+        if reason == "invalid_json":
+            return httpx.Response(200, content=b'{"private-marker"', request=httpx.Request("POST", ep.url))
+        bad = {"total": 22, "jobPostings": [_posting(20), _posting(21)]}
+        if reason == "invalid_envelope":
+            bad["jobPostings"] = {"private-marker": True}
+        elif reason == "invalid_total":
+            bad["total"] = "private-marker"
+        elif reason == "changed_total":
+            bad["total"] = 910203
+        elif reason == "invalid_offset":
+            bad["offset"] = 910203
+        elif reason == "invalid_count":
+            bad["jobPostings"].append(_posting(22))
+        elif reason == "invalid_path":
+            bad["jobPostings"][1]["externalPath"] = "/job/../private-marker"
+        elif reason == "invalid_title":
+            bad["jobPostings"][1]["title"] = ["private-marker"]
+        else:
+            bad["jobPostings"][1] = "private-marker"
+        return httpx.Response(200, json=bad, request=httpx.Request("POST", ep.url))
+
+    monkeypatch.setattr(wd, "public_address", AsyncMock(return_value="192.0.2.1"))
+    monkeypatch.setattr(wd, "_post", page)
+    policy = _policy()
+    result, jobs, ok = asyncio.run(wd.fetch_board({**BOARD, "india_applied_facets": {}}, policy, asyncio.Semaphore(1)))
+    attempts = 3 if reason == "request_timeout" else 2
+    assert offsets == [0] + [20] * attempts
+    assert not ok and result["truncated"] and [j["external_job_id"] for j in jobs] == [f"R{i}" for i in range(20)]
+    stats = policy.metrics()["workday"]
+    assert (stats["boards_ok"], stats["boards_err"], stats["last_good_at"]) == (0, 1, None)
+    assert (stats["retries"], stats["parse_errors"]) == (attempts - 1, 0 if reason == "request_timeout" else 2)
+    assert caplog.text.count("outcome=retry") == attempts - 1 and caplog.text.count("outcome=terminal") == 1
+    assert caplog.text.count(f"window=global offset=20 stage={stage} reason={reason} validated=20") == attempts
+    assert all(s not in caplog.text for s in ("private-marker", "910203", "myworkdayjobs", "192.0.2.1", "Software Engineer"))
+
+
+def test_workday_retries_log_the_current_rule_without_exposing_the_rejected_value(monkeypatch, caplog):
+    pages = [_response(1, [{"title": "private-marker"}]), _response(1, [{"externalPath": "/job/private-marker_R1"}])]
+    for response in pages:
+        with pytest.raises(ValueError, match="^Invalid ATS payload$"):
+            scanner.parse_jobs_from_response("workday", BOARD, response.json(), 200, strict=True)
+    monkeypatch.setattr(wd, "public_address", AsyncMock(return_value="192.0.2.1"))
+    monkeypatch.setattr(wd, "_post", AsyncMock(side_effect=pages))
+    _, jobs, ok = asyncio.run(wd.fetch_board(BOARD, _policy(), asyncio.Semaphore(1)))
+    assert not ok and not jobs
+    assert "outcome=retry attempt=1 window=global offset=0 stage=rows reason=invalid_path" in caplog.text
+    assert "outcome=terminal attempt=2 window=global offset=0 stage=rows reason=invalid_title" in caplog.text
+    assert "private-marker" not in caplog.text
+
+
+def test_retry_cannot_authorize_closure_even_when_totals_match(monkeypatch):
+    board = {**BOARD, "india_applied_facets": {}}
+    requests = AsyncMock(side_effect=[_response(21, [_posting(i) for i in range(20)]),
+                                      _response(21, [{"title": "Missing path"}]), _response(0, [_posting(20)])])
+    monkeypatch.setattr(wd, "public_address", AsyncMock(return_value="192.0.2.1"))
+    monkeypatch.setattr(wd, "_post", requests)
+    policy = _policy()
+    result, jobs, ok = asyncio.run(wd.fetch_board(board, policy, asyncio.Semaphore(1)))
+    assert ok and result["truncated"] and len(jobs) == 21
+    assert [call.args[2]["offset"] for call in requests.await_args_list] == [0, 20, 20]
+    stats = policy.metrics()["workday"]
+    assert stats["retries"] == stats["parse_errors"] == 1 and not stats["boards_err"]
+
+
+@pytest.mark.parametrize("total,rows", [(None, []), (10, []), (1, [{}]), (1, [{"title": "No URL"}])])
+def test_unusable_workday_sample_is_not_an_empty_success(monkeypatch, total, rows):
+    monkeypatch.setattr(wd, "public_address", AsyncMock(return_value="192.0.2.1"))
+    monkeypatch.setattr(wd, "_post", AsyncMock(return_value=_response(total, rows)))
+    policy = _policy()
+    result, jobs, ok = asyncio.run(wd.fetch_board({**BOARD, "india_applied_facets": {}}, policy, asyncio.Semaphore(1)))
+    assert not ok and not result["truncated"] and not jobs and policy.metrics()["workday"]["boards_err"] == 1
+
+
+@pytest.mark.parametrize("challenge", [True, False])
+def test_late_workday_challenge_and_rate_limit_do_not_bypass_policy(monkeypatch, caplog, challenge):
+    offsets = []
+
+    async def page(ep, address, body):
+        offsets.append(body["offset"])
+        if not body["offset"]:
+            return _response(21, [_posting(i) for i in range(20)])
+        if challenge:
+            return _response(0, [], 200, **{"cf-mitigated": "challenge"})
+        return _response(0, [], 429, **{"Retry-After": "4"})
+
+    monkeypatch.setattr(wd, "public_address", AsyncMock(return_value="192.0.2.1"))
+    monkeypatch.setattr(wd, "_post", page)
+    policy = _policy()
+    _, jobs, ok = asyncio.run(wd.fetch_board(BOARD, policy, asyncio.Semaphore(1)))
+    assert not ok and not jobs and offsets == [0] + [20] * (1 if challenge else 3)
+    stats = policy.metrics()["workday"]
+    assert stats["boards_err"] == 1 and stats["cooldown_tripped"] == challenge
+    assert ("reason=challenge" if challenge else "reason=rate_limited") in caplog.text
+    assert caplog.text.count("outcome=terminal") == 1
+    assert [c.args[0] for c in policy.sleep.await_args_list if c.args[0] >= 1] == ([] if challenge else [4, 4])
+
+
 @pytest.mark.parametrize("facet_stub", [False, True])
 def test_workday_stubs_preserve_jobs_and_raw_page_offsets(monkeypatch, facet_stub):
     board = next(b for b in BOARDS if b["name"] == "Salesforce")
@@ -601,6 +761,65 @@ def test_unchanged_workday_observations_survive_a_partial_restore(empty_db, live
         feed = ET.fromstring(client.get("/api/feed.xml", params={"company": BOARD["name"]}).content)
         assert [(item.findtext("link"), item.findtext("category")) for item in feed.findall("./channel/item")] == [
             (items[0]["url"], "FRESH"), (items[1]["url"], "UNCONFIRMED")]
+
+
+def test_exhausted_workday_prefix_is_an_error_but_observations_survive_recovery(empty_db, live_env, tmp_path, monkeypatch):
+    board = {**BOARD, "india_applied_facets": {}}
+    cluster = wd.parse_workday_cxs_url(board["url"]).wd_cluster
+    peer = next(b for b in BOARDS if wd.parse_workday_cxs_url(b["url"]).wd_cluster != cluster)
+    catalog = tmp_path / "catalog.json"
+    catalog.write_text(json.dumps({"boards": [board, peer], "allowed_hosts": [httpx.URL(b["url"]).host for b in (board, peer)]}))
+    monkeypatch.setenv("GHOSTLESS_HISTORY_DATABASE_URL", empty_db._url)
+    monkeypatch.setattr(wd, "public_address", AsyncMock(return_value="192.0.2.1"))
+    old, current, later = [history._stamp(REF_NOW - timedelta(hours=h)) for h in (12, 6, 0)]
+    jobs = [_posting(i, "Pune", "Posted Today") for i in range(21)]
+    prior = [jobs[0], _posting(99, "Pune", "Posted Today")]
+    broken = True
+
+    async def page(ep, address, body):
+        if ep.tenant == peer["slug"]:
+            return _response(1, [_posting(1)])
+        if not body["offset"]:
+            return _response(21, jobs[:20])
+        if broken:
+            raise TimeoutError
+        return _response(0, jobs[20:])
+
+    monkeypatch.setattr(wd, "_post", page)
+    with TestClient(app) as client:
+        durable = history.get_history_db()
+        monkeypatch.setattr(live, "utc_now", lambda: old)
+        batch = [(board, scanner.parse_jobs_from_response("workday", board, {"jobPostings": prior}, 200, strict=True), True)]
+        live._persist_batch_results(batch)
+        history.sync_board_batch_to_history(durable, batch, now=REF_NOW)
+        monkeypatch.setattr(live, "utc_now", lambda: current)
+        result = asyncio.run(live.refresh_live_index(catalog_path=catalog, policy=_policy()))
+        stats = client.get("/healthz").json()["indexing"]["by_ats"]["workday"]
+        assert (result["boards_ok"], result["boards_err"], result["jobs_indexed"]) == (1, 1, 21)
+        assert (stats["boards_ok"], stats["boards_err"], stats["retries"]) == (1, 1, 2)
+        assert seo.get_seo_snapshot().companies[seo.canonical_slug(peer["name"])].health_ok
+        with durable.read_tx() as tx:
+            state = tx.one("SELECT health_ok, truncated, last_ok_at FROM board_crawl_state WHERE company_name=?", (board["name"],))
+            assert state == {"health_ok": 0, "truncated": 1, "last_ok_at": old}
+            assert not tx.one("SELECT 1 FROM job_observations WHERE disappeared_at IS NOT NULL")
+        monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "restored.db"))
+        live.initialize_public_index([board, peer])
+        history.hydrate_sqlite_from_history(durable, now=REF_NOW)
+        params = {"company": board["name"], "sort": "freshest"}
+        rows = client.get("/api/jobs", params=params).json()["items"]
+        assert [job["last_seen_at"] for job in rows] == [current] * 20 + [old]
+        assert all(job["source_truncated"] and not job["first_published_at"] for job in rows)
+        rss = ET.fromstring(client.get("/api/feed.xml", params=params).content)
+        assert [item.text for item in rss.findall("./channel/item/category")] == ["FRESH"] * 20 + ["UNCONFIRMED"]
+        broken = False
+        monkeypatch.setattr(live, "utc_now", lambda: later)
+        for expected_new in (1, 0):
+            result = asyncio.run(live.refresh_live_index(catalog_path=catalog, policy=_policy()))
+            assert not result["boards_err"] and result["new_jobs"] == expected_new
+            rows = client.get("/api/jobs", params=params).json()["items"]
+            assert len(rows) == len({j["job_hash"] for j in rows}) == 21
+            assert all(j["source_health_ok"] and j["last_seen_at"] == later for j in rows)
+            assert not any(j["url"].endswith("_R99") for j in rows)
 
 
 @pytest.mark.parametrize(

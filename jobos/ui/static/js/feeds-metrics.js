@@ -107,7 +107,10 @@ export function workdayReference(job) {
 export function earlierListing(job) {
   if (S.view === 'tracker' && S.mode === 'live_index') return 'saved';
   if (job.source_fail_streak > 0 || (!job.source_truncated && job.source_health_ok === 0)) return 'failed';
-  if (job.source_truncated && (job.last_seen_at !== job.source_last_checked_at || atsTime(job.last_seen_at) === null)) return 'missed';
+  if (job.source_window_unknown || (job.ats_type === 'workday' && job.source_truncated &&
+      job.source_retained == null && job.last_seen_at === job.source_last_checked_at)) return 'unconfirmed';
+  if (job.source_truncated && (job.source_retained === 1 || job.last_seen_at !== job.source_last_checked_at ||
+      atsTime(job.last_seen_at) === null)) return 'missed';
   return '';
 }
 
@@ -133,6 +136,9 @@ export function sourceCheckNote(job, compact = false) {
   if (previous === 'saved') return compact ? 'Saved copy · check availability' : 'Saved copy. The employer’s page may have changed.';
   if (previous === 'failed') {
     return compact ? 'Source check failed · not known closed' : 'Latest source check failed; availability is unconfirmed, not known closed.';
+  }
+  if (previous === 'unconfirmed') {
+    return compact ? 'Partial check · availability unconfirmed' : 'Unable to confirm this listing in the latest partial check. Availability is unconfirmed.';
   }
   if (previous === 'missed') {
     return compact ? 'Not seen in latest partial check' : 'Not seen in the latest partial check. Availability is unconfirmed, not known closed.';

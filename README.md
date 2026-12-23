@@ -366,6 +366,18 @@ facets per board, deduplicated by requisition. Each Workday cluster runs one
 request at a time. The container installs `curl-cffi` via `requirements-saas.txt`;
 guest installs use HTTPX when it is absent. Both transports pin vetted public
 addresses and reject redirects. A challenge pauses that cluster, not the others.
+Within one scan, a Workday retry resumes at the interrupted page, not page one.
+The budget remains at most three 20-second attempts per board, not per page.
+Only fully validated pages contribute observations; a resumed window never closes
+unseen jobs. In operator logs, `Workday board=` records the catalog tenant,
+`outcome=retry` or `outcome=terminal`, attempt number, global/India window,
+offset, stage, reason and distinct validated count, not response text or URLs.
+`timeout` is an attempt timeout; `request_timeout` is a transport timeout.
+Validation reasons distinguish `invalid_total`, `changed_total`, `invalid_offset`,
+`invalid_count`, `invalid_path`, `invalid_title` and `unexpected_encoding`.
+Other invalid input is classified by stage, without recording the rejected value.
+Count only terminal records as exhausted checks. A terminal error may leave
+usable observations from earlier pages; see the [coverage rules](docs/data-dictionary.md).
 `30+d` is a lower bound, never an inferred publication date.
 The report excludes incomplete and failed checks from company rankings and
 platform comparisons. Company and region cards and public RSS collapse duplicate

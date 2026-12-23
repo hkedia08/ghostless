@@ -27,7 +27,7 @@ from . import cards
 from .db import active_db_path, get_conn, utc_now
 from .ghost_xray import _safe_http_url, compute_company_grade, parse_iso_datetime
 from .http_policy import career_host, script_nonce, trusted_scripts
-from .live_index import LIVE_INDEX_STATE, RETAINED_SQL, company_summaries, flagged_split
+from .live_index import LIVE_INDEX_STATE, RETAINED_SQL, WINDOW_UNKNOWN_SQL, company_summaries, flagged_split
 from .scanner import (
     EUROPE_LOC_RE, INDIA_LOC_RE, REMOTE_LOC_RE, SOFTWARE_ROLE, US_ONLY_RE, is_tech_student,
     listing_identity, normalize_location,
@@ -150,6 +150,7 @@ class JobCard:
     _observed: str = ""
     _retained: str = ""
     _career_url: str = ""
+    _window_unknown: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -278,8 +279,13 @@ class InternshipSeoRecord:
     hirers: tuple[CampusFeed, ...]
 
     @property
+    def window_unknown(self) -> bool:
+        return any(j._window_unknown for j in self.jobs)
+
+    @property
     def recent_breakdown(self) -> str:
-        return f"{self.observed_recent:,} seen in the latest check, {self.fresh_count - self.observed_recent:,} unconfirmed"
+        verb = "confirmed" if self.window_unknown else "seen"
+        return f"{self.observed_recent:,} {verb} in the latest check, {self.fresh_count - self.observed_recent:,} unconfirmed"
 
     def percent(self, count: int) -> str:
         return f"{100 * count / self.total_open:.1f}%" if self.total_open else "N/A"
@@ -433,7 +439,7 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
             SELECT j.company_name, j.title, j.location, j.region, j.work_mode, j.salary_text, j.ats_type, j.url,
                    j.freshness_tier, j.days_open, j.date_known, j.first_published_at, j.updated_at, j.posted_at,
                    j.last_seen_at, j.external_job_id, j.repost_count, j.age_floor_since, c.truncated, c.fail_streak,
-                   {RETAINED_SQL} AS retained
+                   {WINDOW_UNKNOWN_SQL} AS window_unknown, {RETAINED_SQL} AS retained
             FROM jobs j JOIN companies c ON c.name=j.company_name WHERE j.status='NEW' AND j.is_synthetic=0
             ORDER BY retained, date_known DESC, CASE freshness_tier WHEN 'FRESH' THEN 0 WHEN 'ACTIVE' THEN 1 WHEN 'AGING' THEN 2
                      WHEN 'GHOST' THEN 3 ELSE 4 END, days_open ASC NULLS LAST, tech_priority(title) DESC,
@@ -463,8 +469,12 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
             seen = parse_timestamp(job["last_seen_at"], now) if workday or job["retained"] else None
             retained = ""
             if job["retained"]:
-                retained = ("Not seen in the latest partial check" if job["truncated"] and not job["fail_streak"]
-                            else "Latest source check failed")
+                if job["window_unknown"]:
+                    retained = "Unable to confirm this listing in the latest partial check"
+                elif job["truncated"] and not job["fail_streak"]:
+                    retained = "Not seen in the latest partial check"
+                else:
+                    retained = "Latest source check failed"
             card = JobCard(job["title"], job["company_name"], loc, url, tier,
                            job["days_open"] if job["date_known"] else None, gap, job["work_mode"] or "",
                            job["salary_text"] or "", job["ats_type"] or "", bool(job["age_floor_since"]),
@@ -472,7 +482,8 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
                            _updated=upd.date().isoformat() if upd and upd != pub else "",
                            _workday_label=job["posted_at"] if workday else "",
                            _observed=seen.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC") if seen else "",
-                           _retained=retained, _career_url=careers.get(job["company_name"], ""))
+                           _retained=retained, _career_url=careers.get(job["company_name"], ""),
+                           _window_unknown=bool(job["window_unknown"]))
             ext_index.add(card, job, slug, boards[job["company_name"]])
             if len(examples) < 3 and card.days_open is not None and card.company_name in healthy:
                 label = ""
@@ -1029,7 +1040,8 @@ def internships(request: Request):
     if not snap:
         return _cached(request, HTMLResponse(public_page(path, title, description, "<p>Public index unavailable.</p>", noindex=True)))
     s = snap.internships
-    stats = "".join([stat("Student roles", f"{s.total_open:,}"), stat("Seen in latest check · ≤7d", f"{s.observed_recent:,}", "fresh"),
+    verb = "Confirmed" if s.window_unknown else "Seen"
+    stats = "".join([stat("Student roles", f"{s.total_open:,}"), stat(f"{verb} in latest check · ≤7d", f"{s.observed_recent:,}", "fresh"),
                      stat("Older or refreshed", s.percent(s.ghost_count), "bad"), stat("New grads flagged", s.graduate_rate, "warn")])
     summary = (f"{s.fresh_count:,} of {s.total_open:,} internship and new-grad roles had an unflagged age signal "
                f"of ≤7 days when last seen: {s.recent_breakdown}.")
@@ -1040,7 +1052,8 @@ def internships(request: Request):
     earlier = "".join(_job_listing(j) for j in s.jobs if j._retained)
     roles = f"<h2>Seen in the latest check · age signal ≤7d</h2>{observed}" if observed else ""
     if earlier:
-        roles += f"<h2>Earlier listings · availability unconfirmed</h2>{earlier}"
+        heading = "Listings" if s.window_unknown else "Earlier listings"
+        roles += f"<h2>{heading} · availability unconfirmed</h2>{earlier}"
     if not roles:
         roles = "<p>No recent campus listings yet. Check back after the next refresh.</p>"
     body = f"""<p>{escape(summary)}</p><dl class="stats">{stats}</dl>
@@ -1144,7 +1157,7 @@ def _job_listing(job: JobCard, shared_career: str = "") -> str:
     tone, age, evidence = _listing_signal(job)
     if job._retained:
         if tone != "unknown":
-            tone, age = "unknown", "EARLIER LISTING"
+            tone, age = "unknown", "UNCONFIRMED" if job._window_unknown else "EARLIER LISTING"
         evidence = f"{job._retained}. Availability unconfirmed. {evidence}"
         if job._observed and job._observed not in evidence:
             evidence += f" Last seen {job._observed}."

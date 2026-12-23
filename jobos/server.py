@@ -54,6 +54,7 @@ from .http_policy import STATIC_DIR, asset_version, client_ip, require_origin, s
 from .live_index import (
     LIVE_INDEX_STATE,
     RETAINED_SQL,
+    WINDOW_UNKNOWN_SQL,
     live_index_background_loop,
     query_ghost_index,
     initialize_public_index,
@@ -829,6 +830,7 @@ def api_rss_feed(
             f"""
             SELECT j.job_hash, j.company_name, j.title, j.location, j.region, j.ats_type, j.url,
                    j.first_published_at, j.age_floor_since, j.last_seen_at, {RETAINED_SQL} AS retained,
+                   {WINDOW_UNKNOWN_SQL} AS window_unknown,
                    j.days_open, j.freshness_tier, j.repost_count, j.ghost_reason,
                    j.fit_score, j.work_mode, j.salary_text, j.department
             FROM jobs j
@@ -897,7 +899,8 @@ def api_rss_feed(
         if r["salary_text"]:
             desc_bits.append(f"Comp: {r['salary_text']}")
         if r["retained"]:
-            desc_bits.append("Earlier observation only. Check the original listing with the employer; not known closed.")
+            reason = "Latest observation unconfirmed." if r["window_unknown"] else "Earlier observation only."
+            desc_bits.append(f"{reason} Check the original listing with the employer; not known closed.")
         if r["ghost_reason"]:
             desc_bits.append(f"Signal: {r['ghost_reason']}")
         item_title = f"[{tier_label} · {days}] {r['company_name']}: {r['title']}"
@@ -1155,7 +1158,7 @@ def _query_job_rows(
     return rows, total
 
 
-_JOB_COLUMNS = scout.SNAPSHOT_COLUMNS
+_JOB_COLUMNS = f"{scout.SNAPSHOT_COLUMNS}, {RETAINED_SQL} AS source_retained, {WINDOW_UNKNOWN_SQL} AS source_window_unknown"
 
 
 @app.get("/api/scout/snapshot")

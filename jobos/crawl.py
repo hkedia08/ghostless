@@ -25,6 +25,10 @@ class Oversized(ValueError):
     """A response larger than the board limit must not be downloaded again."""
 
 
+class EmptySample(ValueError):
+    """A bounded sample with no usable evidence is not an authoritative empty board."""
+
+
 def retry_after(value: str | None, now: datetime) -> float | None:
     if not value:
         return None
@@ -78,7 +82,7 @@ class CrawlPolicy:
         return {key: state.report() for key, state in self.providers.items()}
 
     async def fetch(self, provider: str, board: str, attempt: Callable[[int], Awaitable[list]],
-                    *, cluster: str = "") -> list | None:
+                    *, cluster: str = "", on_failure: Callable[[str, str], None] | None = None) -> list | None:
         state = self.providers.setdefault(provider, Provider())
         circuit = self.circuits[cluster] if cluster else state
         start = self.clock()
@@ -87,12 +91,14 @@ class CrawlPolicy:
             state.boards_err += 1
             return None
         transient = False
-        reason = "unavailable"
+        reason = code = "unavailable"
         try:
             for index in range(MAX_ATTEMPTS):
                 if index:
                     if circuit.until > self.clock():
                         break
+                    if on_failure:
+                        on_failure("retry", code)
                     state.retries += 1
                 delay = None
                 try:
@@ -101,20 +107,26 @@ class CrawlPolicy:
                     status = exc.response.status_code
                     reason = f"HTTP {status}"
                     if cluster and exc.response.headers.get("cf-mitigated", "").lower() == "challenge":
+                        code = "challenge"
                         circuit.until = self.clock() + 900
                         break
                     transient = status == 429 or 500 <= status < 600
+                    code = "rate_limited" if status == 429 else "server_error" if transient else "rejected"
                     if not transient:
                         break
                     delay = retry_after(exc.response.headers.get("Retry-After"), self.utc())
                 except (httpx.TransportError, TimeoutError) as exc:
                     transient = True
                     reason = type(exc).__name__
+                    code = "request_timeout" if isinstance(exc, httpx.TimeoutException) else "transport_error"
+                    if isinstance(exc, TimeoutError):
+                        code = "timeout"
                 except (ValueError, TypeError, OverflowError, RecursionError) as exc:
                     transient = False
                     state.parse_errors += 1
                     reason = type(exc).__name__
-                    if isinstance(exc, Oversized) or index:
+                    code = "oversized" if isinstance(exc, Oversized) else "invalid"
+                    if isinstance(exc, (Oversized, EmptySample)) or index:
                         break
                 else:
                     state.boards_ok += 1
@@ -135,5 +147,8 @@ class CrawlPolicy:
                 circuit.until = now + COOLDOWN
                 circuit.failures = 0
         state.until = max(state.until, circuit.until)
-        logger.warning("ATS board %s failed (%s)", board, reason)
+        if on_failure:
+            on_failure("terminal", code)
+        else:
+            logger.warning("ATS board %s failed (%s)", board, reason)
         return None

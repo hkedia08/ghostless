@@ -65,8 +65,8 @@ function newerObservation(entry, job) {
   const seen = atsTime(job.last_seen_at);
   if (previous === null || seen === null || seen <= previous || seen !== atsTime(job.source_last_checked_at) ||
       job.source_fail_streak > 0 || !(job.source_health_ok === 1 || job.source_truncated === 1)) return false;
-  const {href, reference} = listingLinks(job);
-  return !!href && (job.ats_type !== 'workday' || (!!reference && reference === workdayReference(saved)));
+  const {href, reference, review} = listingLinks(job);
+  return !review && !!href && (job.ats_type !== 'workday' || (!!reference && reference === workdayReference(saved)));
 }
 
 // Reuse public rows already returned to Openings. Recheck inside one lock; don't reorder or resave the user's entries.

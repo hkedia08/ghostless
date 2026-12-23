@@ -51,8 +51,11 @@ PUBLIC_PROVIDERS = ("greenhouse", "ashby", "lever", "smartrecruiters", "workday"
 # Failure preserves the preceding truncation flag. Neither case authorizes closing unseen jobs.
 RETAINED_SQL = """CASE WHEN c.fail_streak > 0 THEN 1
     WHEN c.truncated = 1 THEN CASE WHEN j.last_seen_at = c.last_checked_at
+        AND (c.ats_type <> 'workday' OR j.window_seen = 1)
         AND julianday(j.last_seen_at) <= julianday('now') THEN 0 ELSE 1 END
     ELSE c.health_ok IS NOT 1 END"""
+WINDOW_UNKNOWN_SQL = """c.ats_type='workday' AND c.truncated=1 AND c.fail_streak=0 AND c.jobs_found>0
+    AND j.window_seen IS NULL AND j.last_seen_at=c.last_checked_at"""
 MAX_BOARD_BYTES = 15 * 1024 * 1024
 logger = logging.getLogger(__name__)
 
@@ -232,8 +235,11 @@ def _persist_batch_results(
         for board, raw_jobs, ok in batch_results:
             cname = str(board["name"]).strip()
             ats_type = str(board["ats_type"]).strip().lower()
-            if not ok:
+            if ok:
+                ok_boards += 1
+            else:
                 err_boards += 1
+            if not ok and not workday_cxs.verified_prefix(board, raw_jobs):
                 checked = None if ats_type == "workday" and board.get("_skipped") else now
                 cur.execute(
                     "UPDATE companies SET health_ok=0, fail_streak=fail_streak+1, "
@@ -242,10 +248,9 @@ def _persist_batch_results(
                 )
                 continue
 
-            ok_boards += 1
             comp_matched = 0
             previous = {r["job_hash"]: r for r in cur.execute(
-                "SELECT job_hash, status, external_job_id, first_seen_at, first_published_at, updated_at, repost_count, age_floor_since"
+                "SELECT job_hash, status, external_job_id, first_seen_at, last_seen_at, first_published_at, updated_at, repost_count, age_floor_since"
                 " FROM jobs WHERE company_name = ?", (cname,))}
             by_external = {r["external_job_id"]: r["job_hash"] for r in previous.values() if r["external_job_id"]}
             unseen = {key for key, row in previous.items() if row["status"] == "NEW"}
@@ -403,6 +408,11 @@ def _persist_batch_results(
                 (not truncated, truncated, now, comp_matched, cname),
             )
             if truncated:
+                if ats_type == "workday":
+                    # Timestamps are evidence of age, not unique check IDs.
+                    cur.executemany("UPDATE jobs SET window_seen=1 WHERE job_hash=?", ((key,) for key in processed))
+                    cur.executemany("UPDATE jobs SET window_seen=0 WHERE job_hash=?",
+                                    ((key,) for key in unseen if previous[key]["last_seen_at"] == now))
                 continue
             # Consecutive refreshes can share a second. Membership, not a timestamp tie, decides closure.
             cur.executemany(

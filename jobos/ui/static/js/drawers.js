@@ -127,7 +127,7 @@ export function openJobDetail(jobHash, trigger, guestRow = null) {
       ${isExampleJob(j) ? '' : listingTimeline(j.first_published_at, j.updated_at)}
       ${observationHistory(j)}
       <div class="xray-grid">
-        <div class="xray-cell"><div class="k">${prior ? 'Earlier age signal' : 'ATS Age Signal'}</div><div class="v">${hasAtsDate(j) && listingAge(j) !== null ? listingAge(j) + (j.age_clamped ? '+ days' : ' days') : 'Unknown'}</div></div>
+        <div class="xray-cell"><div class="k">${prior === 'unconfirmed' ? 'Last recorded age signal' : prior ? 'Earlier age signal' : 'ATS Age Signal'}</div><div class="v">${hasAtsDate(j) && listingAge(j) !== null ? listingAge(j) + (j.age_clamped ? '+ days' : ' days') : 'Unknown'}</div></div>
         <div class="xray-cell"><div class="k">Update Signals</div><div class="v">${j.repost_count || 0}x</div></div>
       </div>
       <p class="listing-evidence">ATS date signals, not proof of fake jobs. An update can provide an age signal when publication is unknown. Update signals can also be edits, not reposts.</p>

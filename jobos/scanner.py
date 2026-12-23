@@ -592,7 +592,7 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str | dict, status_
                 parsed = workday_cxs.parse_workday_posted_on(j.get("postedOn"))
                 jobs.append(
                     {
-                        "title": j.get("title", ""),
+                        "title": workday_cxs.listing_title(j.get("title")) if strict else j.get("title", ""),
                         "location": j.get("locationsText", ""),
                         "url": ep.career_url + ext_path,
                         "external_job_id": ext_path.removesuffix("/apply").rsplit("/", 1)[-1].rsplit("_", 1)[-1],
