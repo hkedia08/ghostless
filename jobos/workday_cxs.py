@@ -275,6 +275,28 @@ async def _post(ep: WorkdayEndpoint, address: str, body: dict) -> httpx.Response
             return await _read_page(ep.url, response.status_code, response.headers, response.aiter_bytes())
 
 
+def reported_total(page: object) -> int | None:
+    if not isinstance(page, dict) or not isinstance(page.get("jobPostings"), list):
+        raise _Rejected("invalid_envelope", "Invalid Workday page")
+    reported = page.get("total")
+    if reported is not None and (type(reported) is not int or reported < 0):
+        raise _Rejected("invalid_total", "Invalid Workday total")
+    return reported
+
+
+def checked_page_size(page: dict, expected_offset: int, total: int | None) -> int:
+    offset = page.get("offset", expected_offset)
+    if type(offset) is not int or offset != expected_offset:
+        raise _Rejected("invalid_offset", "Workday offset changed during pagination")
+    # CXS can return zero instead of repeating the first page's total.
+    if offset and page.get("total") not in (None, 0, total):
+        raise _Rejected("changed_total", "Workday total changed during pagination")
+    count = len(page["jobPostings"])
+    if count > WORKDAY_MAX_PAGE_SIZE or (total is not None and offset + count > total):
+        raise _Rejected("invalid_count", "Inconsistent Workday page")
+    return count
+
+
 @dataclass
 class _Window:
     """One board, one scan. A retry starts at the first page not yet validated."""
@@ -293,30 +315,16 @@ class _Window:
         from .scanner import parse_jobs_from_response
 
         self.stage = "http"
-        if response.headers.get("cf-mitigated", "").lower() == "challenge":
-            raise httpx.HTTPStatusError("Workday challenge", request=response.request, response=response)
-        response.raise_for_status()
-        if response.status_code != 200:
-            raise ValueError("Incomplete Workday response")
+        if response.status_code != 200 or response.headers.get("cf-mitigated", "").lower() == "challenge":
+            raise httpx.HTTPStatusError("Workday page unavailable", request=response.request, response=response)
         self.stage = "json"
         page = response.json()
         self.stage = "envelope"
-        if not isinstance(page, dict) or not isinstance(page.get("jobPostings"), list):
-            raise _Rejected("invalid_envelope", "Invalid Workday page")
-        reported = page.get("total")
-        if reported is not None and (type(reported) is not int or reported < 0):
-            raise _Rejected("invalid_total", "Invalid Workday total")
+        reported = reported_total(page)
         self.stage = "pagination"
-        offset = page.get("offset", self.offset)
-        if type(offset) is not int or offset != self.offset:
-            raise _Rejected("invalid_offset", "Workday offset changed during pagination")
-        # CXS can return zero instead of repeating the first page's total.
+        offset = self.offset
         total = self.total if offset else reported
-        if offset and reported not in (None, 0, total):
-            raise _Rejected("changed_total", "Workday total changed during pagination")
-        count = len(page["jobPostings"])
-        if count > WORKDAY_MAX_PAGE_SIZE or (total is not None and offset + count > total):
-            raise _Rejected("invalid_count", "Inconsistent Workday page")
+        count = checked_page_size(page, offset, total)
         self.stage = "rows"
         jobs = parse_jobs_from_response("workday", board, page, 200, strict=True)
         if not offset and not self.india:

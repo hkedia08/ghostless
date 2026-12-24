@@ -5,15 +5,17 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import sqlite3
 import statistics
+import tempfile
 import time
 from collections import defaultdict
 from contextlib import closing
 from datetime import datetime, UTC, timedelta
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 import httpx
@@ -39,6 +41,9 @@ from .scanner import (
     score_public_job,
     smartrecruiters_window,
 )
+
+if TYPE_CHECKING:
+    from .inventory import Owner
 
 PUBLIC_INDEX_PATH = ROOT_DIR / "feeds" / "public_index.json"
 if not PUBLIC_INDEX_PATH.exists():
@@ -71,6 +76,7 @@ LIVE_INDEX_STATE: dict[str, Any] = {
     "last_duration_sec": None,
     "last_error": None,
     "by_ats": {name: Provider().report() for name in PUBLIC_PROVIDERS},
+    "inventory": {"revision": 0, "last_successful_check_at": None, "synchronized": False},
 }
 
 def load_public_catalog(catalog_path: Path | None = None) -> list[dict[str, Any]]:
@@ -104,12 +110,13 @@ def public_ats_hosts() -> tuple[str, ...]:
     return tuple(sorted({urlsplit(b["url"]).hostname for b in load_public_catalog()}))
 
 
-def ensure_catalog_companies(boards: list[dict[str, Any]]) -> int:
+def ensure_catalog_companies(boards: list[dict[str, Any]], *, connection: sqlite3.Connection | None = None) -> int:
     """Upsert catalog companies into SQLite so directory & stats are populated immediately."""
     from .seo import canonical_slug
 
-    init_db()
-    conn = get_conn()
+    if connection is None:
+        init_db()
+    conn = connection or get_conn()
     now = utc_now()
     try:
         for b in boards:
@@ -156,9 +163,11 @@ def ensure_catalog_companies(boards: list[dict[str, Any]]) -> int:
                 conn.execute("INSERT INTO company_slug_aliases VALUES (?, ?, ?) ON CONFLICT(alias)"
                              " DO UPDATE SET company_slug=excluded.company_slug, source=excluded.source",
                              (raw_slug, slug, ats_type))
-        conn.commit()
+        if connection is None:
+            conn.commit()
     finally:
-        conn.close()
+        if connection is None:
+            conn.close()
     return len(boards)
 
 
@@ -183,9 +192,11 @@ async def _fetch_single_board(
         raise ValueError("Mismatched ATS endpoint")
     cfg = {"type": ats_type, "slug": board.get("slug", ""), "url": url}
     truncated = False
+    attempted = False
 
     async def attempt(index: int) -> list:
-        nonlocal truncated
+        nonlocal attempted, truncated
+        attempted = True
         remaining = MAX_BOARD_BYTES
 
         async def read_page(page_url: str) -> str:
@@ -211,21 +222,24 @@ async def _fetch_single_board(
 
     async with sem:
         jobs = await (policy or CrawlPolicy()).fetch(ats_type, board["name"], attempt)
-        if truncated:
+        if not attempted:
+            board = {**board, "_skipped": True}
+        elif truncated:
             board = {**board, "truncated": True}
         return board, jobs or [], jobs is not None
 
 
 def _persist_batch_results(
     batch_results: list[tuple[dict[str, Any], list[dict[str, Any]], bool]],
+    *, connection: sqlite3.Connection | None = None, checked_at: str | None = None,
 ) -> tuple[int, int, int, int]:
     """Write a batch of crawled ATS boards to SQLite with Ghost X-Ray tracking."""
     from .history import make_title_location_hash
     from .seo import canonical_slug
 
-    now = utc_now()
+    now = checked_at or utc_now()
     ref_now = datetime.now(UTC)
-    conn = get_conn()
+    conn = connection or get_conn()
     cur = conn.cursor()
     ok_boards = 0
     err_boards = 0
@@ -239,8 +253,10 @@ def _persist_batch_results(
                 ok_boards += 1
             else:
                 err_boards += 1
+            # A retained observation is still in inventory, not new in this run.
+            cur.execute("UPDATE jobs SET is_new_this_run=0 WHERE company_name=? AND is_new_this_run=1", (cname,))
             if not ok and not workday_cxs.verified_prefix(board, raw_jobs):
-                checked = None if ats_type == "workday" and board.get("_skipped") else now
+                checked = None if board.get("_skipped") else now
                 cur.execute(
                     "UPDATE companies SET health_ok=0, fail_streak=fail_streak+1, "
                     "last_checked_at=COALESCE(?, last_checked_at) WHERE name=?",
@@ -255,7 +271,6 @@ def _persist_batch_results(
             by_external = {r["external_job_id"]: r["job_hash"] for r in previous.values() if r["external_job_id"]}
             unseen = {key for key, row in previous.items() if row["status"] == "NEW"}
             processed = set()
-            cur.execute("UPDATE jobs SET is_new_this_run=0 WHERE company_name=? AND is_new_this_run=1", (cname,))
             for j in raw_jobs:
                 title = str(j.get("title") or "").strip()
                 url = _safe_http_url(j.get("url"))
@@ -369,7 +384,7 @@ def _persist_batch_results(
                             repost_count=?, freshness_tier=?, ghost_reason=?,
                             fit_score=?, fit_label=?, apply_lane=?, work_mode=?,
                             fit_reasons=?, salary_text=?, department=?, description_snippet=?,
-                            status='NEW', is_new_this_run=0, title=?, url=?, external_job_id=?, title_location_hash=?, age_floor_since=?
+                            status='NEW', inventory_visible=1, is_new_this_run=0, title=?, url=?, external_job_id=?, title_location_hash=?, age_floor_since=?
                         WHERE job_hash=?
                         """,
                         (
@@ -420,12 +435,11 @@ def _persist_batch_results(
                 ((key,) for key in unseen),
             )
 
-        conn.commit()
-    except sqlite3.Error:
-        conn.rollback()
-        raise
+        if connection is None:
+            conn.commit()
     finally:
-        conn.close()
+        if connection is None:
+            conn.close()
     return (ok_boards, err_boards, jobs_upserted, new_jobs)
 
 
@@ -455,20 +469,32 @@ async def refresh_live_index(
     client: httpx.AsyncClient | None = None,
     policy: CrawlPolicy | None = None,
     priority_boards: frozenset[str] = frozenset(),
+    owner: Owner | None = None,
 ) -> dict[str, Any]:
     """Crawl curated public ATS boards with bounded concurrency and SSRF allowlisting."""
-    from . import history
+    from . import history, inventory
 
     durable = history.get_history_db()
+    if durable and owner is None:
+        async with inventory.claim(durable) as lease:
+            if lease is None:
+                raise inventory.OwnershipLost("A public refresh owner is already active")
+            return await refresh_live_index(concurrency=concurrency, catalog_path=catalog_path, max_boards=max_boards,
+                                            client=client, policy=policy, priority_boards=priority_boards, owner=lease)
+    if owner is not None and owner.db is not durable:
+        raise inventory.OwnershipLost
     boards = load_public_catalog(catalog_path)
     if priority_boards:
         boards.sort(key=lambda board: board["name"] not in priority_boards)
     if max_boards is not None:
         boards = boards[: max(0, max_boards)]
 
-    await asyncio.to_thread(ensure_catalog_companies, boards)
+    if owner is None:
+        await asyncio.to_thread(ensure_catalog_companies, boards)
+        await asyncio.to_thread(_prune_closed)
+    else:
+        await inventory.blocking(owner.check)
     await asyncio.to_thread(_order_workday_boards, boards, priority_boards)
-    await asyncio.to_thread(_prune_closed)
     t0 = time.time()
     started = utc_now()
     bounded = max(1, min(12, int(concurrency)))
@@ -510,6 +536,8 @@ async def refresh_live_index(
     total_err = 0
     total_jobs = 0
     total_new = 0
+    pending = tempfile.SpooledTemporaryFile(max_size=4 * 1024 * 1024, mode="w+t", encoding="utf-8") if owner else None
+    published = False
 
     try:
         batch_size = 12
@@ -526,25 +554,26 @@ async def refresh_live_index(
                     policy.providers.setdefault(board["ats_type"].lower(), Provider()).boards_err += 1
                     result = (board, [], False)
                 batch_res.append(result)
-            try:
-                ok_b, err_b, upserted, new_j = await asyncio.to_thread(_persist_batch_results, batch_res)
-            except sqlite3.Error:
-                # The batch transaction rolled back. Do not publish uncommitted successes.
-                for board, _, ok in batch_res:
-                    if ok:
-                        provider = board["ats_type"].lower()
-                        state = policy.providers[provider]
-                        state.boards_ok -= 1
-                        state.boards_err += 1
-                        state.last_good_at = LIVE_INDEX_STATE["by_ats"].get(provider, {}).get("last_good_at")
-                LIVE_INDEX_STATE.update(boards_err=total_err + len(batch), boards_done=idx + len(batch))
-                raise
-            if durable:
+            if owner and pending:
+                # Bound memory without exposing in-flight batches or holding a SQL transaction
+                # across network I/O. Preserve the check time, not the eventual commit time.
+                await inventory.blocking(_stage_batch, owner, pending, utc_now(), batch_res)
+                ok_b = sum(ok for _, _, ok in batch_res)
+                err_b, upserted, new_j = len(batch_res) - ok_b, 0, 0
+            else:
                 try:
-                    await asyncio.to_thread(history.sync_board_batch_to_history, durable, batch_res)
-                except history.database_errors() as exc:
-                    logger.warning("History sync unavailable; serving local observations (%s)", type(exc).__name__)
-                    durable = None
+                    ok_b, err_b, upserted, new_j = await asyncio.to_thread(_persist_batch_results, batch_res)
+                except sqlite3.Error:
+                    # The batch transaction rolled back. Do not publish uncommitted successes.
+                    for board, _, ok in batch_res:
+                        if ok:
+                            provider = board["ats_type"].lower()
+                            state = policy.providers[provider]
+                            state.boards_ok -= 1
+                            state.boards_err += 1
+                            state.last_good_at = LIVE_INDEX_STATE["by_ats"].get(provider, {}).get("last_good_at")
+                    LIVE_INDEX_STATE.update(boards_err=total_err + len(batch), boards_done=idx + len(batch))
+                    raise
             LIVE_INDEX_STATE["by_ats"] = policy.metrics()
             total_ok += ok_b
             total_err += err_b
@@ -556,18 +585,28 @@ async def refresh_live_index(
             LIVE_INDEX_STATE["live_jobs_indexed"] = total_jobs
         from .seo import rebuild_seo_snapshot
 
-        await asyncio.to_thread(_finish_crawl, started, t0, len(boards), total_ok, total_err, total_new)
-        if durable:
+        if owner and pending:
             try:
-                await asyncio.to_thread(history.compute_and_store_daily_metrics, durable)
+                total_jobs, total_new = await inventory.blocking(
+                    _publish, owner, pending, boards, started, t0, total_ok, total_err)
+                LIVE_INDEX_STATE["live_jobs_indexed"] = total_jobs
+                published = True
             except history.database_errors() as exc:
-                logger.warning("Daily observation rollup unavailable (%s)", type(exc).__name__)
-        await asyncio.to_thread(rebuild_seo_snapshot)
+                inventory.unavailable()
+                LIVE_INDEX_STATE["last_error"] = "publication_failed"
+                logger.warning("Publication failed; retaining the previous inventory (%s)", type(exc).__name__)
+        else:
+            await asyncio.to_thread(_finish_crawl, started, t0, len(boards), total_ok, total_err, total_new)
+            await asyncio.to_thread(rebuild_seo_snapshot)
+            published = True
     except Exception as exc:
+        inventory.unavailable()
         LIVE_INDEX_STATE["last_error"] = "refresh_failed"
         logger.error("Live index refresh failed (%s)", type(exc).__name__)
         raise
     finally:
+        if pending:
+            pending.close()
         LIVE_INDEX_STATE["by_ats"] = policy.metrics()
         if own_client and client is not None:
             await client.aclose()
@@ -578,6 +617,7 @@ async def refresh_live_index(
         LIVE_INDEX_STATE["last_duration_sec"] = duration
 
     return {
+        "published": published,
         "boards_total": len(boards),
         "by_ats": policy.metrics(),
         "boards_ok": total_ok,
@@ -589,18 +629,57 @@ async def refresh_live_index(
     }
 
 
-def _prune_closed():
-    conn = get_conn()
+def _stage_batch(owner, pending, checked_at, results):
+    owner.check()
+    pending.write(json.dumps((checked_at, results), separators=(",", ":")) + "\n")
+
+
+def _publish(owner, pending, boards, started, t0, total_ok, total_err):
+    from . import history, inventory, seo
+
+    if not boards:
+        raise ValueError("Cannot publish an empty catalog")
+    total_jobs = total_new = 0
+    with inventory._local_writer, closing(get_conn()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        ensure_catalog_companies(boards, connection=conn)
+        _prune_closed(conn)
+        with owner.transaction() as tx:
+            pending.seek(0)
+            for line in pending:
+                checked_at, batch = json.loads(line)
+                _, _, jobs, _ = _persist_batch_results(batch, connection=conn, checked_at=checked_at)
+                total_jobs += jobs
+                history.sync_board_batch_to_history(owner.db, batch, conn, tx)
+            oldest = history.limit_retained(conn, datetime.now(UTC))
+            total_new = conn.execute(
+                "SELECT COUNT(*) FROM jobs WHERE status='NEW' AND is_synthetic=0 AND inventory_visible=1"
+                " AND is_new_this_run=1 AND company_name IN (" + ",".join("?" for _ in boards) + ")",
+                [b["name"] for b in boards]).fetchone()[0]
+            _finish_crawl(started, t0, len(boards), total_ok, total_err, total_new, conn)
+            history.compute_and_store_daily_metrics(owner.db, conn, tx)
+            snap = seo.build_seo_snapshot(conn)
+            version = inventory.publish(tx)
+            version["oldest_incomplete_at"] = oldest
+        # If this local commit fails after the durable commit, the next poll can still adopt it.
+        seo.publish_snapshot(conn, snap, version)
+    return total_jobs, total_new
+
+
+def _prune_closed(connection=None):
+    conn = connection or get_conn()
     try:
         cutoff = (datetime.now(UTC) - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
         conn.execute("DELETE FROM jobs WHERE status='CLOSED' AND last_seen_at < ?", (cutoff,))
-        conn.commit()
+        if connection is None:
+            conn.commit()
     finally:
-        conn.close()
+        if connection is None:
+            conn.close()
 
 
-def _finish_crawl(started, t0, count, total_ok, total_err, total_new):
-    conn = get_conn()
+def _finish_crawl(started, t0, count, total_ok, total_err, total_new, connection=None):
+    conn = connection or get_conn()
     try:
         active_total = conn.execute(f"SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND {visible_jobs_sql()}").fetchone()[0]
         hot_total = conn.execute(f"SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND fit_score >= 75 AND {visible_jobs_sql()}").fetchone()[0]
@@ -613,9 +692,11 @@ def _finish_crawl(started, t0, count, total_ok, total_err, total_new):
             """,
             (started, utc_now(), round(time.time() - t0, 2), count, total_ok, total_err, active_total, total_new, hot_total),
         )
-        conn.commit()
+        if connection is None:
+            conn.commit()
     finally:
-        conn.close()
+        if connection is None:
+            conn.close()
 
 
 def initial_crawl_delay(interval_hours: float, snapshot_age: float | None, *, catalog_complete: bool = True) -> float:
@@ -626,20 +707,49 @@ def initial_crawl_delay(interval_hours: float, snapshot_age: float | None, *, ca
 
 async def live_index_background_loop(interval_hours: float = DEFAULT_REFRESH_INTERVAL_HOURS, *, snapshot_age=None,
                                      missing_boards: frozenset[str] = frozenset()) -> None:
-    """Non-blocking background ATS refresh loop (starts on boot, refreshes every 6h)."""
+    """Followers only install published revisions; a single lease gates both kinds of scheduled work."""
+    from . import history, inventory, saas
+
+    db = history.get_history_db()
+    if not db:
+        inventory.unavailable()
+        LIVE_INDEX_STATE.update(running=False, last_error="history_unavailable")
+        return
     sleep_sec = max(300.0, float(interval_hours) * 3600.0)
+    loop = asyncio.get_running_loop()
+    next_scan = loop.time() + initial_crawl_delay(interval_hours, snapshot_age, catalog_complete=not missing_boards)
+    interval = timedelta(minutes=max(5.0, float(os.getenv("SAAS_INBOX_CHECK_MINUTES", "30") or "30")))
+    next_check = loop.time() + float(os.getenv("SAAS_INBOX_FIRST_DELAY_SECONDS", "60") or "60")
     try:
-        await asyncio.sleep(initial_crawl_delay(interval_hours, snapshot_age, catalog_complete=not missing_boards))
         while True:
             try:
-                await refresh_live_index(concurrency=DEFAULT_CONCURRENCY, priority_boards=missing_boards)
-                missing_boards = frozenset()
+                async with inventory.claim(db) as owner:
+                    while owner:
+                        revision = await inventory.blocking(owner.revision)
+                        if revision != LIVE_INDEX_STATE["inventory"]["revision"]:
+                            break  # A predecessor published between the last poll and acquisition.
+                        await inventory.blocking(inventory.expire_local)
+                        if loop.time() >= next_scan:
+                            result = await refresh_live_index(priority_boards=missing_boards, owner=owner)
+                            if result["published"]:
+                                missing_boards = frozenset()
+                            next_scan = loop.time() + sleep_sec
+                        if saas.RUNTIME.ready and saas.RUNTIME.db is db and loop.time() >= next_check:
+                            await inventory.blocking(inventory.notify, owner, interval, LIVE_INDEX_STATE)
+                            next_check = loop.time() + interval.total_seconds()
+                        await asyncio.sleep(min(inventory.POLL_SECONDS, max(0, next_scan - loop.time())))
+                age = await inventory.blocking(inventory.follow, db)
+                if age is not None:
+                    LIVE_INDEX_STATE["running"] = False
+                    missing_boards = frozenset()
+                    next_scan = loop.time() + initial_crawl_delay(interval_hours, age)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                inventory.unavailable()
                 LIVE_INDEX_STATE.update(running=False, last_error="refresh_failed")
-                logger.warning("Background index refresh failed (%s); retrying next cycle", type(exc).__name__)
-            await asyncio.sleep(sleep_sec)
+                logger.warning("Index coordination interrupted (%s); rechecking ownership", type(exc).__name__)
+            await asyncio.sleep(inventory.POLL_SECONDS)
     except asyncio.CancelledError:
         return
     finally:
@@ -658,7 +768,7 @@ def flagged_split(total: int, ghost_count: int, stale: int) -> dict[str, int | f
 
 
 def company_summaries(conn, *, public: bool = False) -> list[dict[str, Any]]:
-    visible = "j.is_synthetic=0" if public else visible_jobs_sql("j")
+    visible = "j.is_synthetic=0 AND j.inventory_visible=1" if public else visible_jobs_sql("j")
     rows = conn.execute(
         f"""SELECT j.company_name, j.days_open, j.date_known, j.freshness_tier, j.repost_count, j.age_floor_since,
                    c.tier, c.ats_type, c.domain, c.career_url, c.comp_band

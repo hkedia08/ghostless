@@ -216,7 +216,7 @@ def manual_check_allowed(scout_row: dict[str, Any]) -> bool:
 
 
 def run_due_checks(db: Database, *, interval: timedelta, batch: int = DEFAULT_BATCH,
-                   index_last_finished_at: str | None = None, dispatch=None) -> dict[str, int]:
+                   index_last_finished_at: str | None = None, dispatch=None, check_owner=None) -> dict[str, int]:
     """Check up to ``batch`` enabled scouts (oldest check first) whose owners keep the inbox on."""
     summary = {"checked": 0, "failed": 0, "skipped_index": 0}
     cutoff = iso_now(-interval / 2)
@@ -239,6 +239,8 @@ def run_due_checks(db: Database, *, interval: timedelta, batch: int = DEFAULT_BA
         return summary
     digests = defaultdict(list)
     for row in due:
+        if check_owner:
+            check_owner()
         try:
             check_scout(db, row["account_id"], row["id"], snapshot, digests=digests)
             summary["checked"] += 1
@@ -248,6 +250,8 @@ def run_due_checks(db: Database, *, interval: timedelta, batch: int = DEFAULT_BA
             _record_failure(db, row["account_id"], row["id"], row["version"])
     if db.email:
         for account_id, jobs in digests.items():
+            if check_owner:
+                check_owner()
             (dispatch or email.digest)(db, account_id, jobs)
     return summary
 

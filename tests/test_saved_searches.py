@@ -1944,7 +1944,7 @@ def test_empty_live_index_retry_preserves_search_and_tracker(browser_app, monkey
     playwright.expect(page.get_by_label("Company filter")).to_have_value("Databricks")
     assert page.evaluate(f"localStorage.getItem('{SEARCH_KEY}')") == saved
     assert page.evaluate(f"localStorage.getItem('{TRACKER_KEY}')") == tracker
-    page.route("**/api/stats/live", lambda route: route.fulfill(status=503, json={"detail": "Unavailable"}))
+    page.route("**/api/stats/live**", lambda route: route.fulfill(status=503, json={"detail": "Unavailable"}))
     page.evaluate("async () => (await import('/static/js/job-actions.js')).retryLiveJobs()")
     assert page.evaluate("async () => (await import('/static/js/core.js')).S.liveMetrics.active_jobs") == 1
     playwright.expect(page.locator("#resultMeta")).to_contain_text("1 matching roles")
@@ -2272,7 +2272,9 @@ def test_initial_jobs_do_not_wait_for_metrics_or_company_filters(browser_app):
     page.route("**/api/companies?has_jobs=true&**", lambda route: pending.append(route))
     open_app(page)
     playwright.expect(page.locator("#main .role-btn").first).to_be_visible()
-    assert len(pending) == 3
+    assert sorted(route.request.url.split("/api/")[1] for route in pending) == [
+        "companies?has_jobs=true&page_size=500&picker=true", "stats/live?summary=true",
+    ]
     if page.evaluate("async () => (await import('/static/js/core.js')).S.mode") == "demo":
         playwright.expect(page.locator("#heroStrip")).to_contain_text("illustrative")
         playwright.expect(page.locator("#main .card").first).to_contain_text("EXAMPLE")

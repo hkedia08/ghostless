@@ -349,6 +349,30 @@ class Tx:
         return dict(row) if row is not None else None
 
 
+# Six overlapping web processes, plus one four-slot worker, leave 7 of 35 slots free.
+PG_POOL_MAX = 4
+PG_POOL_WAIT_SECONDS = 1.0
+
+
+def pool_errors() -> tuple[type[Exception], ...]:
+    """Do not import the optional Postgres driver on a guest-only install."""
+    try:
+        from psycopg_pool import PoolClosed, PoolTimeout, TooManyRequests
+    except ImportError:
+        return ()
+    return PoolClosed, PoolTimeout, TooManyRequests
+
+
+def _reset_postgres(conn: Any) -> None:
+    # A session advisory lock survives rollback. Never lend a leader's lock
+    # to another borrower. psycopg_pool discards the connection if reset fails.
+    conn.autocommit = True
+    try:
+        conn.execute("SELECT pg_catalog.pg_advisory_unlock_all()")
+    finally:
+        conn.autocommit = False
+
+
 class Database:
     def __init__(self, url: str, *, public_origin: str = "", history_only: bool = False):
         from . import billing, email
@@ -366,10 +390,10 @@ class Database:
             from psycopg_pool import ConnectionPool
 
             self.pool = ConnectionPool(
-                url, min_size=1 if history_only else 2, max_size=6 if history_only else 12,
-                timeout=10, max_lifetime=1800, max_idle=300,
-                check=ConnectionPool.check_connection, open=True,
-                kwargs={"row_factory": dict_row, "connect_timeout": 10,
+                url, min_size=1, max_size=PG_POOL_MAX, max_waiting=32,
+                timeout=PG_POOL_WAIT_SECONDS, max_lifetime=1800, max_idle=300,
+                check=ConnectionPool.check_connection, reset=_reset_postgres, open=True,
+                kwargs={"row_factory": dict_row, "connect_timeout": 4,
                         "options": "-c statement_timeout=10000 -c lock_timeout=3000 -c idle_in_transaction_session_timeout=15000"},
             )
         else:
@@ -396,10 +420,10 @@ class Database:
         return self.tx(read_only=True)
 
     @contextmanager
-    def tx(self, *, read_only: bool = False) -> Iterator[Tx]:
+    def tx(self, *, read_only: bool = False, pool_timeout: float | None = None) -> Iterator[Tx]:
         """One short read/write transaction; commits on success, rolls back on any error."""
         if self.pool:
-            with self.pool.connection() as conn, conn.transaction():
+            with self.pool.connection(timeout=pool_timeout) as conn, conn.transaction():
                 if read_only:
                     conn.execute("SET TRANSACTION READ ONLY")
                 yield Tx(conn, True)
@@ -423,7 +447,8 @@ class Database:
                 conn.execute("PRAGMA journal_mode=WAL")
             finally:
                 conn.close()
-        with self.tx() as tx:
+        # Permit a cold connection on startup without lengthening request queues.
+        with self.tx(pool_timeout=10) as tx:
             if self.postgres:
                 # Serialize concurrent replicas applying the same migrations.
                 tx.run("SELECT pg_advisory_xact_lock(?)", (7262_0001,))

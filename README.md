@@ -89,6 +89,9 @@ Ghostless serves `/pricing`, `/privacy` and `/terms` without sign-in. Billing (S
 4. Select **Save this search** to reopen the same criteria after a reload and fetch current matches. If there are no matches in an available index, shorten the query, keep the query and clear filters, or clear the query and retain filters. If the live index itself is empty, the UI instead shows **Indexing company listings** or **Live listings unavailable**, with **Check again** to refetch without losing your criteria or saved data. No examples substitute for unavailable listings. Empty index results do not mean there are no jobs in that city.
 
 Regional **Search & filter** links show all eligible roles, not one per company.
+**Save this search** stores the criteria in this browser, not a role or an
+email subscription. You can save while results load. Choose **Reopen** to
+fetch current matches; from Tracker, use **View saved searches in Openings**.
 Use **Tracker** in the public header to return to your saved roles on this browser,
 including from Internships. Select **Saved** again to remove a role from Saved.
 Sign-in links appear only when accounts are configured. Without a public snapshot,
@@ -198,13 +201,20 @@ the local index. Remote PostgreSQL needs TLS and the `saas` extra. Use persisten
 storage for hosted deployments. Demo mode writes no history.
 
 Only complete board checks can mark a disappearance. Changed listings sync each
-crawl, unchanged records at least once per day. An empty SQLite index can restore
-up to 72 hours of recent board state. A snapshot under four hours old defers the
+crawl, unchanged records at least once per day. Live replicas need the **same**
+history database and catalog, and separate local SQLite indexes. One process
+owns scheduled ingestion and notifications. Parsed batches stay private until
+the full refresh, public observations, rollups and revision commit together.
+Followers check for a new revision every 15 seconds, even with a warm index.
+A failed publication leaves the last committed inventory available.
+The 72-hour restore limit also applies to retained observations on warm readers;
+leaving that window is not a closure. A snapshot under four hours old defers the
 next crawl only if every catalog board has a restored check. Otherwise the
 crawler starts after five seconds, prioritizing missing boards while restored
 listings stay available. With the scheduler enabled and no listings to restore, reports show
 `503` with `Cache-Control: no-store` during that delay and the first crawl.
 An unavailable history database does not replace local results.
+For a hosted upgrade or rollback, follow the [writer drain and pool gates](docs/accounts.md#live-replica-transition).
 See [observation definitions and sample gates](docs/data-dictionary.md).
 
 `/companies` and `/check` accept a company name or HTTPS careers link. Only
@@ -228,11 +238,40 @@ return 404 if the token is missing or shorter than 32 characters. Both endpoints
 share a limit of 10 requests per minute per IP per process, including authorized
 requests. Never put a token in a URL. Restrict access to operators.
 
-Cookieless funnel totals flush every 20 seconds. Visitor counts are approximate
-daily network/browser buckets, not people. The daily key rotates in UTC, hashes
-expire after today and yesterday, and fixed-vocabulary query categories after 30
-days. Reports never store free-text searches or raw network addresses. Event ratios
-are aggregate counts, not user journeys. Cached reads and bots affect coverage.
+`metrics-report` and the private metrics endpoint read persisted, cookieless
+daily rollups, flushed every 20 seconds. The window includes today (partial)
+in UTC. JSON `coverage.by_metric` uses `daily_series` keys and shows the first,
+last and number of days **with events** inside that window, not collection
+start dates or proof of uninterrupted coverage. Absent days and zero totals may
+mean no data: instrumentation starts differ, caches bypass the app, filters miss
+some automation and pending batches can be lost. Never backfill or add the
+older, cumulative `/api/stats/live` event counters to these totals.
+`moat_health` and `top_company_requests` are not windowed. `last_crawl_at` is
+the latest board check attempt, not successful publication or proof of freshness.
+
+- `daily_visitor_buckets_sum` (legacy alias `unique_visitors_sum`) adds each
+  day's approximate network/browser buckets. A shared bucket can merge visitors;
+  one person can count repeatedly. Keys rotate at UTC midnight and hashes are
+  retained for today and yesterday only. These are **not unique people**.
+- `searches` counts first-page `/api/jobs` requests with nonblank `q`, including
+  repeat reads, not empty-query filters or later pages. The older `searches`
+  counter also includes later pages and accepted `search` pings. Only fixed
+  categories appear in top searches, for at most 30 days; no raw queries or
+  network addresses are stored in analytics.
+- `filter_search_events` counts accepted pings for explicit Openings submits
+  and selected filter controls, including quick filters. Typing can trigger
+  searches without pings; a filter can ping without a query. Do not add these
+  counts. `saved_search_events` counts pings after saving a new browser-local
+  search, not guest tracker saves, current saved items or [opt-in Workspace
+  activity](docs/accounts.md). Neither counter includes historical pings from
+  before it joined the daily rollups.
+- Only same-event outcomes support percentages: `zero_result_rate_pct` for
+  searches and `company_request_found_pct` for requests returning `found`
+  (including cached outcomes). No denominator means `null`. The legacy
+  `funnel_conversion_pct` keys for visitor-to-search, search-to-Apply and alert
+  confirmation are now `null`; `company_request_probe_hit_rate` remains an alias
+  for the found share, not a measure of fresh probes. No journeys are linked,
+  so these totals cannot measure conversion or retention.
 
 For HTTP failures, search the application logs for `http_errors`. Each process
 emits one warning per nonempty status (404, 405 or any 5xx) every 20 seconds
@@ -244,8 +283,9 @@ families include `static`, `unmatched_api`, `receipt`, `auth_disabled`,
 values or visitor classifications. They cannot explain past traffic, responses
 served upstream, or visits to external job sites. An abrupt stop loses the pending batch.
 
-`direct_apply_clicks` counts employer listing link activations, **not** completed
-applications or confirmed visits. Openings, company pages, regional job hubs,
+`direct_apply_clicks` counts accepted employer listing link pings, **not** completed
+applications or confirmed visits. `direct_apply_by_surface` groups them by the
+reported surface. Openings, company pages, regional job hubs,
 internships and receipts use the same counter. Regional hubs use the existing
 `unknown` surface. Middle-clicks now count alongside primary clicks and Enter;
 earlier totals omit them. Context-menu opens, disabled JavaScript, blocked or
@@ -302,9 +342,47 @@ the extension keeps at most 10,000 active rate-limit keys, separate from account
 | `GET /companies/{slug}`, `GET /jobs/{region}` | Public employer and regional pages. Regions: `india`, `us`, `europe`, `remote`. |
 | `GET /api/companies/{slug}`, `GET /api/jobs/hubs/{region}` | Read-only JSON from the same crawl snapshot. |
 | `GET /sitemap.xml` | Canonical public pages, healthy active employers and hubs with at least five eligible roles. |
-| `GET /livez`, `GET /readyz` | Database-free liveness and cached SQLite readiness. Use these for container probes. |
+| `GET /livez`, `GET /readyz` | Process liveness (startup/restart) and serving readiness (traffic), respectively. |
 | `GET /og-image.png`, `GET /og-image.svg` | 1200×630 raster preview and legacy vector image |
 | `GET /robots.txt` | Crawler rules and canonical sitemap location |
+
+### Health and rollout checks
+
+The Openings UI uses `GET /api/stats/live?summary=true` for local counts and
+crawl progress without loading event totals. It polls only during indexing,
+after five seconds with no results or 15 seconds with results, and pauses in
+hidden tabs. `GET /api/companies?has_jobs=true&page_size=500&picker=true`
+projects the company name, career URL and current count. The default API
+responses still include full details.
+
+- Use **`/livez` only** for startup and restart probes. It never checks storage,
+  contacts an employer, or waits for a crawl. Restarting a warming replica can
+  prevent its first publication.
+- `/readyz` returns **503** for unreadable SQLite, explicitly enabled accounts
+  that failed initialization (including an incompatible schema), or no published
+  live inventory. An empty local workspace and intentionally disabled accounts
+  are valid. Successful SQLite checks are cached for at most ten seconds; the
+  snapshot and refresh state are reassessed on every request.
+- `/healthz` adds counts and provider diagnostics. Its HTTP 200 during empty
+  startup means diagnostics are available, **not** that the index is ready.
+  Storage or configured account failures return 503. Check `ready` for traffic,
+  and require `ok` for a healthy rollout. Do not bypass the schema guard: keep
+  the compatible build serving and correct the configuration or build.
+
+Both reports distinguish `warming`, `unavailable`, `healthy`, `refreshing` and
+`degraded`. With a usable last snapshot, failed checks, missing history, an
+unknown or unsynchronized revision, or stale evidence keep `ready: true` but
+set `ok: false`. Inspect `issues` and `refreshing`; do not evict the last good
+replica. `index_state` remains the legacy row-availability indicator.
+Freshness requires both `indexing.inventory.last_successful_check_at` and a
+successful complete source check covering active listings. Neither an attempt
+nor a local rebuild resets age. Missing or future timestamps are unknown;
+the stale threshold is two refresh intervals (12 hours by default, 10 minutes
+minimum, 72 hours maximum). Verify recovery on the next synchronized refresh.
+`warnings` lists source failures separately from `launch_blockers`. One failed
+board can leave a usable, synchronized inventory degraded; it never counts as
+a successful source check. Compare `indexing.inventory.revision` across
+replicas, not the local crawl counters or the time a snapshot was reloaded.
 
 In live-index mode, cookie-free requests without Authorization to `/api/jobs`,
 `/api/companies`, `/api/ghost-index` and `/api/feed.xml` use ETags and allow

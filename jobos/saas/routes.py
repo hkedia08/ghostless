@@ -97,6 +97,8 @@ class Runtime:
                 with self.lock:
                     for (_, name), count in self.pending.items():
                         totals[name] = totals.get(name, 0) + count
+        # Publication bookkeeping shares the daily table, but is not a guest event.
+        totals.pop("inventory_publications", None)
         return totals
 
     def throttle(self, action: str, key: str, limit: int):

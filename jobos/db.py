@@ -72,10 +72,11 @@ def synthetic_jobs_sql(alias: str = "") -> str:
 
 
 def visible_jobs_sql(alias: str = "") -> str:
-    """Synthetic jobs are visible only in explicitly selected demo mode."""
+    """Keep demo jobs and expired, unverified public evidence out of normal reads."""
     if os.environ.get("JOBOS_DEMO") == "1" and os.environ.get("JOBOS_LIVE_INDEX") != "1":
         return "1=1"
-    return f"{alias + '.' if alias else ''}is_synthetic = 0"
+    prefix = alias + "." if alias else ""
+    return f"{prefix}is_synthetic = 0 AND {prefix}inventory_visible = 1"
 
 
 def get_conn() -> sqlite3.Connection:
@@ -258,6 +259,7 @@ def init_db() -> None:
         ("description_snippet", "TEXT DEFAULT ''"),
         ("external_job_id", "TEXT NOT NULL DEFAULT ''"),
         ("window_seen", "INTEGER"),
+        ("inventory_visible", "INTEGER NOT NULL DEFAULT 1"),
         ("age_floor_since", "TEXT NOT NULL DEFAULT ''"),
         ("title_location_hash", "TEXT NOT NULL DEFAULT ''"),
         ("reappearance_count", "INTEGER NOT NULL DEFAULT 0"),

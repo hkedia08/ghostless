@@ -15,6 +15,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from . import config as saas_config
 from .routes import NO_STORE, RUNTIME, router
+from .storage import pool_errors
 
 logger = logging.getLogger(__name__)
 
@@ -22,9 +23,16 @@ _PRIVATE_PREFIXES = ("/auth/", "/api/account", "/api/me/", "/api/billing/", "/ap
                      "/api/admin/", "/api/company-requests")
 
 
+def close_runtime() -> None:
+    db = RUNTIME.db
+    RUNTIME.config = RUNTIME.db = RUNTIME.provider = None
+    if db is not None:
+        db.close()
+
+
 def init_runtime() -> None:
     """(Re)load configuration and open the account database. Never raises."""
-    RUNTIME.config = RUNTIME.db = RUNTIME.provider = None
+    close_runtime()
     RUNTIME.reset_limits()
     cfg, problems = saas_config.load()
     RUNTIME.problems = problems
@@ -37,9 +45,12 @@ def init_runtime() -> None:
         from .oidc import Provider
         from .storage import Database
 
+        provider = Provider(cfg)
         db = Database(cfg.database_url, public_origin=cfg.public_origin)
         version = db.migrate()
     except ImportError as exc:
+        if db:
+            db.close()
         RUNTIME.problems = ["account dependencies are not installed (pip install 'ghostless[saas]')"]
         logger.warning("Accounts disabled: %s (%s)", RUNTIME.problems[0], exc.name)
         return
@@ -49,7 +60,7 @@ def init_runtime() -> None:
         RUNTIME.problems = ["account database is unavailable"]
         logger.error("Accounts disabled: account database is unavailable (%s)", type(exc).__name__)
         return
-    RUNTIME.config, RUNTIME.db, RUNTIME.provider = cfg, db, Provider(cfg)
+    RUNTIME.config, RUNTIME.db, RUNTIME.provider = cfg, db, provider
     logger.info("Accounts enabled (%s database, schema v%s)", db.kind, version)
 
 
@@ -107,7 +118,12 @@ def install(app: FastAPI) -> None:
 
     @app.middleware("http")
     async def _private_no_store(request: Request, call_next):
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        except pool_errors() as exc:
+            logger.warning("Database pool unavailable (%s)", type(exc).__name__)
+            return JSONResponse({"detail": "Database temporarily unavailable. Try again shortly."},
+                                status_code=503, headers={**NO_STORE, "Retry-After": "1"})
         if request.url.path.startswith(_PRIVATE_PREFIXES):
             for key, value in NO_STORE.items():
                 response.headers[key] = value

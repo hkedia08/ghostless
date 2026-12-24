@@ -8,6 +8,7 @@ concurrency contract there (CI does this with a throwaway Postgres service conta
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -15,6 +16,7 @@ import re
 import sys
 import threading
 import time
+from contextlib import ExitStack
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -34,6 +36,7 @@ from jobos.saas.storage import Database  # noqa: E402
 from jobos.server import app  # noqa: E402
 from oidc_test_provider import RunningProvider  # noqa: E402
 from storage_fixtures import empty_db as empty_db  # noqa: E402
+from storage_fixtures import live_env as live_env  # noqa: E402
 
 ORIGIN = "https://testserver"
 CLIENT_ID = "ghostless-test"
@@ -226,7 +229,8 @@ def test_missing_account_libraries_keep_accounts_disabled(env, monkeypatch, capl
         assert account(client)["enabled"] is False
         assert client.get("/auth/login", follow_redirects=False).status_code == 404
         assert client.get("/auth/callback?state=x&code=y", follow_redirects=False).status_code == 404
-        assert client.get("/healthz").status_code == 200
+        assert client.get("/livez").status_code == 200
+        assert client.get("/readyz").status_code == client.get("/healthz").status_code == 503
     assert "account dependencies are not installed" in caplog.text
 
 
@@ -976,6 +980,7 @@ def test_body_size_limit_export_throttle_and_disappearing_account(server, provid
 
 
 def test_account_routes_pool_and_atomic_manual_checks(env, db, provider, monkeypatch):
+    from jobos import inventory
     from jobos.saas import routes
 
     monkeypatch.setenv("SAAS_DATABASE_URL", db._url)
@@ -990,9 +995,15 @@ def test_account_routes_pool_and_atomic_manual_checks(env, db, provider, monkeyp
         me = account(signed)
         url = f"/api/me/scouts/{created['id']}/check"
         headers = {"Origin": ORIGIN, "X-CSRF-Token": me["csrf_token"]}
-        assert _race(30, lambda i: signed.get("/api/account" if i % 2 else "/api/me/scouts").status_code) == [200]*30
-        if db.postgres:
-            assert RUNTIME.db.pool.get_stats()["pool_size"] <= 12
+        with ExitStack() as held:
+            if db.postgres:
+                lease = held.enter_context(inventory._claim(RUNTIME.db))
+                assert lease is not None
+                lease.check()
+            assert _race(30, lambda i: signed.get("/api/account" if i % 2 else "/api/me/scouts").status_code) == [200]*30
+            if db.postgres:
+                lease.check()
+                assert RUNTIME.db.pool.get_stats()["pool_size"] <= 4
         barrier = threading.Barrier(3)
 
         def overlap(*args, **kwargs):
@@ -1010,6 +1021,68 @@ def test_account_routes_pool_and_atomic_manual_checks(env, db, provider, monkeyp
         assert signed.get(url.replace("/check", "/matches")).status_code == 503
         pool = RUNTIME.db.pool
     assert not pool or pool.closed
+
+
+def test_shared_pool_saturation_and_session_lock_cleanup(env, empty_db, monkeypatch):
+    from jobos import analytics, history
+
+    monkeypatch.setenv("SAAS_DATABASE_URL", empty_db._url)
+    with browser() as client:
+        db = RUNTIME.db
+        assert RUNTIME.ready and history.get_history_db() is db and analytics.buffer.db is db
+        if db.postgres:
+            pool = db.pool
+            assert pool.max_size == 4
+            with ExitStack() as held:
+                # Pin three readers, then force the next checkout onto the former leader session.
+                for _ in range(3):
+                    held.enter_context(db.read_tx())
+                with pytest.raises(asyncio.CancelledError), pool.connection() as lease:
+                    lease.autocommit = True
+                    pid = lease.info.backend_pid
+                    assert lease.execute("SELECT pg_try_advisory_lock(1234567) AS ok").fetchone()["ok"]
+                    client.cookies.set(SESSION_COOKIE, "synthetic")
+                    response = client.get("/api/account")
+                    assert response.status_code == 503 and response.headers["retry-after"] == "1"
+                    assert response.headers["cache-control"] == "no-store" and "pool" not in response.text
+                    assert client.get("/api/jobs").status_code == 200
+                    raise asyncio.CancelledError
+                with pool.connection() as reused:
+                    assert reused.info.backend_pid == pid and not reused.autocommit
+                    assert not reused.execute("SELECT 1 FROM pg_locks WHERE locktype='advisory' AND pid=pg_backend_pid()").fetchone()
+                    assert reused.execute("SELECT pg_try_advisory_lock(1234567) AS ok").fetchone()["ok"]
+
+                    def fail_reset(*args, **kwargs):
+                        raise OSError("synthetic reset failure")
+
+                    monkeypatch.setattr(reused, "execute", fail_reset)
+                with pool.connection(timeout=5) as replacement:
+                    assert reused.closed and replacement.info.backend_pid != pid
+                    assert replacement.execute("SELECT pg_try_advisory_lock(1234567) AS ok").fetchone()["ok"]
+            assert client.get("/api/account").json()["authenticated"] is False
+        else:
+            assert db.pool is None and client.get("/api/account").json()["enabled"]
+    assert history.get_history_db() is None and analytics.buffer.db is None and not RUNTIME.ready
+    assert db.pool is None or db.pool.closed
+
+
+def test_history_pool_closes_on_startup_failure(live_env, empty_db, monkeypatch):
+    from jobos import history, seo
+
+    monkeypatch.setenv("GHOSTLESS_HISTORY_DATABASE_URL", empty_db._url)
+    opened = []
+
+    def fail_snapshot():
+        opened.append(history.get_history_db())
+        raise RuntimeError("synthetic snapshot failure")
+
+    monkeypatch.setattr(seo, "rebuild_seo_snapshot", fail_snapshot)
+    with pytest.raises(RuntimeError, match="synthetic snapshot failure"), browser():
+        pytest.fail("startup should not complete")
+    [db] = opened
+    assert db is not None and history.get_history_db() is None
+    if db.postgres:
+        assert db.pool.max_size == 4 and db.pool.closed
 
 
 def test_saved_scout_checks_older_than_browser_window(server, provider):

@@ -9,7 +9,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, UTC
 import httpx
 from .bootstrap import career_host, pinned_request
-from .crawl import CrawlPolicy
+from .crawl import CrawlPolicy, EmptySample
 from .db import get_conn, utc_now
 from .ghost_xray import _safe_http_url, compute_ghost_xray
 from .scout_ai import PlannerError
@@ -114,7 +114,12 @@ def search_match(term: str, title: str, *fields: str) -> bool:
     alias = _ALIAS_PATTERNS.get(term)
     if alias:
         return any(alias.search(field or "") for field in (title, *fields))
-    return any(term in (field or "").lower() for field in (title, *fields))
+    if term in (title or "").lower():
+        return True
+    for field in fields:
+        if term in (field or "").lower():
+            return True
+    return False
 
 
 REMOTE_LOC_RE = re.compile(
@@ -450,6 +455,12 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str | dict, status_
         if ats_type != "google_xml":
             data = text if isinstance(text, dict) else json.loads(text)
         if ats_type == "greenhouse":
+            if strict:
+                meta = data.get("meta", {})
+                if data.get("error") or data.get("errors") or not isinstance(meta, dict):
+                    raise ValueError("Invalid Greenhouse collection")
+                if "total" in meta and (type(meta["total"]) is not int or meta["total"] != len(data["jobs"])):
+                    raise ValueError("Inconsistent Greenhouse total")
             for j in data.get("jobs", []):
                 loc = (j.get("location") or {}).get("name", "")
                 # Prefer first_published (true original date) over updated_at (repost date) to catch ghost reposts
@@ -759,11 +770,12 @@ async def fetch_feed(
         body = cfg.get("body")
         if body is None and ats_type == "workable":
             body = {"query": "", "location": [], "department": [], "worktype": [], "remote": []}
-        jobs = []
+        by_id = {}
         total = None
         for page in range(5 if paged else 1):
             if paged:
-                body = {**(body or {"appliedFacets": {}, "searchText": ""}), "limit": 20, "offset": page * 20}
+                size = workday_cxs.WORKDAY_MAX_PAGE_SIZE
+                body = {**(body or {"appliedFacets": {}, "searchText": ""}), "limit": size, "offset": page * size}
             try:
                 if method == "POST":
                     r = await pinned_request(client, "POST", url, json=body, timeout=14.0)
@@ -776,24 +788,24 @@ async def fetch_feed(
             if not paged:
                 return parse_jobs_from_response(ats_type, cfg, r.text, r.status_code, strict=True)
             payload = r.json()
-            page_jobs = parse_jobs_from_response(ats_type, cfg, payload, r.status_code, strict=True)
-            jobs.extend(page_jobs)
-            raw_count = len(payload["jobPostings"])
-            if raw_count != len(page_jobs):
-                complete = False
+            reported = workday_cxs.reported_total(payload)
             if not page:
-                total = payload.get("total")
-                if type(total) is not int or total < 0:
-                    complete = False
-                    return jobs
-            if total == body["offset"] + raw_count:
-                return jobs
-            if raw_count < 20:
+                total = reported
+            raw_count = workday_cxs.checked_page_size(payload, body["offset"], total)
+            page_jobs = parse_jobs_from_response(ats_type, cfg, payload, r.status_code, strict=True)
+            by_id.update((job["external_job_id"], job) for job in page_jobs)
+            if total is None or total == body["offset"] + raw_count:
+                # Stubs and repeated IDs consume page slots but cannot establish full coverage.
+                complete = total == len(by_id)
+                break
+            if raw_count < size:
                 raise ValueError("Incomplete Workday feed")
-        # Keep the original five-page sample, but don't expire roles outside the window.
-        complete = False
-        logger.warning("Workday scan window reached for %s; retaining unseen roles", company["name"])
-        return jobs
+        else:
+            complete = False
+            logger.warning("Workday scan window reached for %s; retaining unseen roles", company["name"])
+        if not by_id and total != 0:
+            raise EmptySample("No usable Workday observations")
+        return list(by_id.values())
 
     async with hsem, global_sem:
         jobs = await (policy or CrawlPolicy()).fetch(host, company["name"], attempt, cluster=cluster)

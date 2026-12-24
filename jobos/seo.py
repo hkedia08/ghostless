@@ -6,7 +6,9 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import statistics
+import threading
 from collections import Counter, defaultdict
 from collections.abc import Mapping
 from contextlib import closing
@@ -343,11 +345,13 @@ class SeoSnapshot:
 
 
 _SNAPSHOT: SeoSnapshot | None = None
+_PUBLISH = threading.Lock()
 
 
 def get_seo_snapshot() -> SeoSnapshot | None:
-    snap = _SNAPSHOT
-    return snap if snap and snap.database == active_db_path() else None
+    with _PUBLISH:
+        snap = _SNAPSHOT
+        return snap if snap and snap.database == active_db_path() else None
 
 
 def _report(companies: list[CompanySeoRecord], ages: dict[str, list[int]], close_stats: dict) -> Report:
@@ -404,10 +408,27 @@ def in_region(job, region: str) -> bool:
 
 
 def rebuild_seo_snapshot() -> SeoSnapshot:
+    with closing(get_conn()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        snap = build_seo_snapshot(conn)
+        publish_snapshot(conn, snap)
+        return snap
+
+
+def publish_snapshot(conn: sqlite3.Connection, snap: SeoSnapshot, inventory: dict | None = None) -> None:
+    global _SNAPSHOT
+    with _PUBLISH:
+        conn.commit()
+        _SNAPSHOT = snap
+        if inventory is not None:
+            LIVE_INDEX_STATE["inventory"] = inventory
+
+
+def build_seo_snapshot(connection: sqlite3.Connection) -> SeoSnapshot:
+    """Build against the caller's uncommitted index. Never expose a failed or partial build."""
     from .checker import parse_job_url
     from .ext_api import ExtLookupIndex
 
-    global _SNAPSHOT
     by_company = defaultdict(dict)
     by_region = defaultdict(dict)
     counts = defaultdict(Counter)
@@ -419,8 +440,7 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
     student_jobs = {}
     greenhouse_links = {}
     examples = {}
-    with closing(get_conn()) as conn, conn:
-        conn.execute("BEGIN IMMEDIATE")
+    with closing(connection.cursor()) as conn:
         rows = conn.execute("SELECT name, slug, tier, domain, ats_type, ats_slug, career_url, health_ok, last_checked_at, truncated, fail_streak"
                             " FROM companies ORDER BY tier, name").fetchall()
         aliases = {r[0].lower(): r[1] for r in conn.execute("SELECT alias, company_slug FROM company_slug_aliases")}
@@ -433,14 +453,15 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
         healthy = {r["name"] for r in rows if r["health_ok"] == 1 and not r["truncated"]}
         history = {r["company_slug"]: dict(r) for r in conn.execute("SELECT * FROM company_history_cache")}
         close_stats = dict(conn.execute("SELECT ats_type,median_days FROM history_close_stats"))
-        summaries = {r["company_name"]: r for r in company_summaries(conn, public=True)}
+        summaries = {r["company_name"]: r for r in company_summaries(connection, public=True)}
         now = datetime.now(UTC)
         for job in conn.execute(f"""
             SELECT j.company_name, j.title, j.location, j.region, j.work_mode, j.salary_text, j.ats_type, j.url,
                    j.freshness_tier, j.days_open, j.date_known, j.first_published_at, j.updated_at, j.posted_at,
                    j.last_seen_at, j.external_job_id, j.repost_count, j.age_floor_since, c.truncated, c.fail_streak,
                    {WINDOW_UNKNOWN_SQL} AS window_unknown, {RETAINED_SQL} AS retained
-            FROM jobs j JOIN companies c ON c.name=j.company_name WHERE j.status='NEW' AND j.is_synthetic=0
+            FROM jobs j JOIN companies c ON c.name=j.company_name
+            WHERE j.status='NEW' AND j.is_synthetic=0 AND j.inventory_visible=1
             ORDER BY retained, date_known DESC, CASE freshness_tier WHEN 'FRESH' THEN 0 WHEN 'ACTIVE' THEN 1 WHEN 'AGING' THEN 2
                      WHEN 'GHOST' THEN 3 ELSE 4 END, days_open ASC NULLS LAST, tech_priority(title) DESC,
                      (NULLIF(first_published_at, '') IS NOT NULL) DESC, fit_score DESC, job_hash"""):
@@ -573,7 +594,6 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
                        MappingProxyType(companies), MappingProxyType(aliases), MappingProxyType(regions),
                        report, tuple(freshest[:10]), tuple(longest[:10]), _student_stats(list(student_jobs.values())),
                        MappingProxyType(greenhouse_links), MappingProxyType(examples), ext_index)
-    _SNAPSHOT = snap
     return snap
 
 

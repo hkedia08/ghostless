@@ -166,6 +166,66 @@ def test_daily_dedup_rotation_and_retention(empty_db, monkeypatch):
         assert len(tx.all("SELECT * FROM funnel_daily_visitors")) == 2
 
 
+def test_rollup_window_distinguishes_missing_days_and_unlinked_outcomes(empty_db, monkeypatch):
+    db = empty_db
+    db.migrate()
+    now = datetime(2026, 5, 1, 12, tzinfo=UTC)
+    monkeypatch.setattr(analytics, "datetime", Mock(now=Mock(return_value=now)))
+    with db.tx() as tx:
+        tx.run("INSERT INTO public_daily_events VALUES ('2026-04-01','applies',70),"
+               "('2026-05-01','server_only_publication',1)")
+        tx.run("INSERT INTO funnel_daily_rollups VALUES "
+               "('2026-04-01','unique_visitors','all',2), ('2026-05-01','unique_visitors','all',1),"
+               "('2026-04-01','alert_requested','region',1), ('2026-05-01','alert_confirmed','region',2),"
+               "('2026-05-01','company_request','found',1), ('2026-05-01','company_request','not_found',3),"
+               "('2026-04-01','search','all',4), ('2026-04-01','search_zero','all',1),"
+               "('2026-05-02','search','all',99)")
+        tx.run("INSERT INTO funnel_query_daily VALUES ('2026-04-01','Data roles',1,0),"
+               "('2026-05-02','Data roles',99,0)")
+    report = analytics.query_admin_metrics(db, 31)
+    summary, coverage = report["summary"], report["coverage"]
+    assert summary["daily_visitor_buckets_sum"] == summary["unique_visitors_sum"] == 3
+    assert coverage["days_with_rollups"] == 2
+    assert coverage["by_metric"]["company_request"]["days_with_events"] == 1
+    assert coverage["by_metric"]["unique_visitors"] == {
+        "first_day": "2026-04-01", "last_day": "2026-05-01", "days_with_events": 2}
+    assert summary["direct_apply_clicks"] == 0 and "direct_apply" not in coverage["by_metric"]
+    assert "server_only_publication" not in json.dumps(report)
+    assert summary["zero_result_rate_pct"] == summary["company_request_found_pct"] == 25
+    assert coverage["search_categories_start_day"] == "2026-04-02" and report["top_searches"] == []
+    assert report["funnel_conversion_pct"]["alert_confirm_rate"] is None
+    today = analytics.query_admin_metrics(db, 1)["summary"]
+    assert today["alert_confirmed"] == 2 and today["alert_requested"] == 0
+    assert today["searches"] == 0 and today["zero_result_rate_pct"] is None
+
+
+def test_public_pings_are_not_search_conversions(live_env, monkeypatch):
+    monkeypatch.setenv("GHOSTLESS_ADMIN_TOKEN", ADMIN_TOKEN)
+    with TestClient(app, base_url="https://testserver", headers=ORIGIN) as client:
+        assert client.post("/api/events", json={"event": "server_only_publication"}).status_code == 400
+        for agent in ("", "HeadlessChrome", "Googlebot", "python-requests/2"):
+            headers = {"User-Agent": agent}
+            assert client.get("/api/jobs?q=private-marker", headers=headers).status_code == 200
+            for event in ("filter_search", "saved_search", "apply"):
+                assert not client.post("/api/events", json={"event": event}, headers=headers).json()["counted"]
+        for params in ({"loc": "india"}, {"q": "private-marker"}, {"q": "private-marker", "page": 2}):
+            assert client.get("/api/jobs", params=params).status_code == 200
+        for event in ("filter_search", "filter_search", "saved_search"):
+            assert client.post("/api/events", json={"event": event}).json()["counted"]
+        for surface in ("openings", "company_page", "unknown", "openings", "check"):
+            assert client.post("/api/events", json={"event": "apply", "surface": surface}).json()["counted"]
+        assert client.get("/api/stats/live").json()["events"]["searches"] == 2
+        analytics.buffer.flush()
+        report = client.get("/api/admin/metrics", headers={"Authorization": "Bearer " + ADMIN_TOKEN}).json()
+        summary = report["summary"]
+        assert summary["searches"] == summary["saved_search_events"] == 1
+        assert summary["filter_search_events"] == 2 and summary["direct_apply_clicks"] == 5
+        assert report["direct_apply_by_surface"] == {"openings": 2, "company_page": 1, "unknown": 1, "check": 1}
+        assert report["funnel_conversion_pct"]["search_to_direct_apply"] is None
+        assert report["funnel_conversion_pct"]["visitor_to_search"] is None
+        assert "private-marker" not in json.dumps(report) and not client.cookies
+
+
 def test_admin_dark_by_default_and_bearer_only(live_env, monkeypatch):
     headers = {"Authorization": "Bearer " + ADMIN_TOKEN}
     with TestClient(app) as client:

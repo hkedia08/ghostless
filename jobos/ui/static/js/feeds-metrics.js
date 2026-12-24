@@ -4,6 +4,7 @@ import { renderMain } from './results.js';
 import { atsTime, dateLabel, updateGap } from './timeline.js';
 
 let pollTimer = null;
+let pendingMetrics = null;
 
 /* ---- URLs & Helpers ---- */
 export function referrerUrl(company, location) {
@@ -231,16 +232,29 @@ export function indexGrade(company, generatedAt) {
 }
 
 /* ---- Data Loading ---- */
-export async function loadLiveMetrics() {
-  const responses = await Promise.all([
-    fetch('/api/stats/live'),
-    fetch('/api/stats'),
-  ]);
-  if (responses.some(response => !response.ok)) throw new Error('Index status request failed');
-  const [liveRes, statsRes] = await Promise.all(responses.map(response => response.json()));
+export function loadLiveMetrics({poll = false} = {}) {
+  // A local or demo status write must read counts taken after the write.
+  if (pendingMetrics && S.mode !== 'live_index') {
+    return pendingMetrics.catch(() => {}).then(() => loadLiveMetrics());
+  }
+  if (!pendingMetrics) {
+    clearTimeout(pollTimer);
+    pendingMetrics = refreshLiveMetrics(poll).finally(() => { pendingMetrics = null; });
+  }
+  return pendingMetrics;
+}
+
+async function refreshLiveMetrics(poll) {
+  const previous = S.liveMetrics;
+  const response = await fetch('/api/stats/live?summary=true', {cache: 'no-store'});
+  if (!response.ok) throw new Error('Index status request failed');
+  const liveRes = await response.json();
+  if (poll && document.hidden) {
+    await new Promise(resolve => document.addEventListener('visibilitychange', resolve, {once: true}));
+  }
   S.liveMetrics = liveRes;
-  S.stats = statsRes;
-  S.mode = liveRes.mode || statsRes.mode || 'live_index';
+  S.stats = liveRes;
+  S.mode = liveRes.mode || S.mode;
 
   document.getElementById('cnt-jobs').textContent = (liveRes.active_jobs ?? 0).toLocaleString();
   document.getElementById('cnt-comps').textContent = (liveRes.companies ?? 0).toLocaleString();
@@ -254,48 +268,48 @@ export async function loadLiveMetrics() {
     if (idx.running) {
       dot.classList.add('warming');
       note.textContent = `Indexing live ATS… ${idx.boards_done || 0}/${idx.boards_total || liveRes.companies}`;
-      scheduleWarmupPoll();
     } else {
       dot.classList.remove('warming');
       const liveCount = liveRes.companies_indexed || liveRes.companies;
       note.textContent = liveRes.active_jobs
         ? `Index · ${liveCount} ATS · ${liveRes.active_jobs.toLocaleString()} listings`
         : 'Live listings unavailable';
-      clearInterval(pollTimer); pollTimer = null;
     }
   } else if (S.mode === 'demo') {
     dot.classList.remove('warming');
     note.textContent = `Demo Sandbox · ${liveRes.companies} ATS`;
   } else {
     dot.classList.remove('warming');
-    note.textContent = `Local Radar · ${statsRes.api_companies || liveRes.companies} APIs`;
+    note.textContent = `Local Radar · ${liveRes.api_companies ?? liveRes.companies} APIs`;
   }
 
   renderHero();
+  // A completed crawl can replace listings without changing the total.
+  if (poll && (!idx.running || liveRes.active_jobs !== previous.active_jobs || liveRes.index_state !== previous.index_state)) {
+    await loadCompanyOptions();
+    if (S.view === 'jobs' || S.view === 'ghost-index') await renderMain();
+  }
+  if (S.mode === 'live_index' && idx.running && !document.hidden) {
+    pollTimer = setTimeout(pollWarmup, liveRes.active_jobs ? 15000 : 5000);
+  }
 }
 
-function scheduleWarmupPoll() {
-  if (pollTimer) return;
-  pollTimer = setInterval(async () => {
-    const prevJobs = S.liveMetrics?.active_jobs || 0;
-    const prevState = S.liveMetrics?.index_state;
-    try {
-      await loadLiveMetrics();
-      if ((S.liveMetrics?.active_jobs || 0) !== prevJobs || S.liveMetrics?.index_state !== prevState) {
-        await loadCompanyOptions();
-        if (S.view === 'jobs' || S.view === 'ghost-index') await renderMain();
-      }
-    } catch {
-      clearInterval(pollTimer); pollTimer = null;
-      document.getElementById('liveNote').textContent = 'Index status unavailable';
-      toast('Index status could not be refreshed. Check again to retry.');
-    }
-  }, 3500);
+function pollWarmup() {
+  clearTimeout(pollTimer);
+  if (document.hidden || pendingMetrics || S.mode !== 'live_index' || !S.liveMetrics?.indexing?.running) return;
+  loadLiveMetrics({poll: true}).catch(() => {
+    document.getElementById('liveNote').textContent = 'Index status unavailable';
+    toast('Index status could not be refreshed. Check again to retry.');
+  });
 }
+
+document.addEventListener('visibilitychange', pollWarmup);
 
 export async function loadCompanyOptions() {
   try {
-    const response = await fetch('/api/companies?has_jobs=true&page_size=500');
+    const response = await fetch('/api/companies?has_jobs=true&page_size=500&picker=true', {
+      cache: S.liveMetrics ? 'no-cache' : 'default',
+    });
     if (!response.ok) throw new Error('Company filters request failed');
     const res = await response.json();
     S.companyOptions = (res.items || []).map(c => ({ name: c.name, jobs: c.jobs_found }));

@@ -83,6 +83,38 @@ These signals do not establish work authorization, residence or remote eligibili
 
 ## Operational scope
 
+### Published live inventory
+
+`indexing.inventory.revision` is the sum of the server-only daily
+`inventory_publications` counts, not a timestamp, visitor or search count.
+It changes once per committed public inventory transaction, including a
+completed cycle with failed feeds. It is not accepted by the event endpoint
+or included in public event totals or funnel ratios. Do not trim those rows.
+Revision zero means no coordinated publication has been observed. Readers
+sample the revision and membership in the same durable transaction; their
+local SQLite cache generation is process-local and not comparable across hosts.
+
+`synchronized` describes the last applied and checked snapshot, not instantaneous
+global consistency. It is false for legacy data, failed synchronization, unresolved
+tied membership, no recent complete success or pending retention expiry.
+`last_successful_check_at` is the latest successful, complete current board check,
+not the most recent attempt or the publication time. `failed_boards` counts
+board states with a failure streak; it is not a count of retry attempts.
+`oldest_incomplete_at` is the oldest observation still visible on an incomplete
+or failed source. While that timestamp is beyond 72 hours, the previous view
+is flagged unsynchronized until a local expiry pass rebuilds it. This local
+cutoff can advance without a new durable revision.
+
+`jobs.inventory_visible` is local SQLite display eligibility, **not** a shared
+schema or status change. On coordinated live indexes, failed or partial
+observations older than the 72-hour restore window stay in history but no
+longer appear in normal listings, counts, company pages, RSS, Scout or alerts.
+Expiry never sets `disappeared_at`. A later positive observation restores the
+role without inventing a new first-seen date, closure or reappearance.
+A missing board, a cooldown skip, or a Greenhouse collection with an error
+or inconsistent total is not an authoritative empty feed. Only an attempted
+check advances the board's attempt time.
+
 ### Historical observations
 
 `external_job_id` is scoped to ATS and canonical company slug. Missing provider IDs

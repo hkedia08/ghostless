@@ -72,7 +72,65 @@ The CLI disables Uvicorn proxy-header rewriting. Set `TRUSTED_PROXY_HOPS` to the
 Every plan has an in-app inbox and JSON export. Pro exports use a separate four-slot worker limit, so they do not wait behind the two Free export slots. Existing records remain readable, editable, exportable and removable after a downgrade; new records are blocked at the limit. Limits are enforced inside the account write transaction, not by the browser.
 If a downgrade leaves excess Scouts, only the oldest enabled Scouts up to the limit can run. Pause an older Scout to free a slot without deleting it.
 
-Back up the dedicated account DB first. Startup applies schema v7 transactionally on SQLite or PostgreSQL. Version 5 backfills mailbox quota keys and consolidates mixed-case board discoveries. Version 6 adds independent public history, aggregate analytics and board request tables, not linked to accounts. Version 7 records when a Workday age lower bound was first observed. It does not merge subscriptions or change delivery addresses. PostgreSQL uses a shared 2–12 connection pool per process; allow headroom for migrations and concurrent replicas. Do not run an older build against the upgraded database. Keep settings consistent across replicas and restart after changes.
+Back up the dedicated account DB first. Startup applies schema v7 transactionally on SQLite or PostgreSQL. Version 5 backfills mailbox quota keys and consolidates mixed-case board discoveries. Version 6 adds independent public history, aggregate analytics and board request tables, not linked to accounts. Version 7 records when a Workday age lower bound was first observed. It does not merge subscriptions or change delivery addresses. Do not run an older build against the upgraded database. Keep settings consistent across replicas and restart after changes.
+
+**PostgreSQL capacity.** Each process opens one pool (1–4 connections). History
+borrows the account pool when enabled; a standalone history process has the same
+cap. Count processes, not containers: three replicas with one web worker each
+use at most 12 slots, or 24 with two overlapping revisions. On a server with
+35 ordinary slots this leaves 11, or 7 after one additional four-slot process.
+Budget one slot **inside** the four for a scheduler lease even between refreshes,
+leaving three for other work on the elected process. CLI processes and other
+clients also consume slots.
+Recalculate before increasing replicas or workers. This is a per-process bound,
+not a server-wide quota. During the first rollout, count legacy pools at their
+old 12-slot cap; drain or constrain old workers before allowing full overlap.
+
+Up to 32 callers can wait for a checkout for one second (ten seconds during
+migration). Exhausted, closed or over-queued pools return a non-cacheable 503
+with `Retry-After: 1` for requests that need a database connection. Check state
+before retrying writes. These are acquisition limits, not end-to-end deadlines.
+Use a direct or session-affine database connection for session advisory locks.
+Keep the lease out of transaction while idle. Release it before pool shutdown,
+including on cancellation: closing a pool does not revoke checked-out loans.
+Explicitly unlock before returning a lease; pool reset also clears session locks
+before reuse or discards the connection on failure. SQLite does not use this pool.
+
+### Live replica transition
+
+The public inventory protocol uses the existing shared **v7** database. It
+requires no new account migration, worker role or external service. PostgreSQL
+must be session-affine: one process holds a session advisory lock on one
+existing pool connection. Competing processes follow the published inventory.
+An interrupted refresh cannot commit through a replacement session. With
+SQLite this only works for processes sharing a history file and a filesystem
+that enforces its sibling `.ingest.lock` file. Independent local files do
+**not** coordinate. Never remove a lock file while processes are running.
+
+Do not overlap an old scheduler with an elected writer. A single-active-revision
+rollout can start new processes before removing old ones; zero traffic does
+not mean a worker has stopped. A separate **capacity** gate applies before
+each transition. In a 35-slot budget, two old 12-slot processes plus three
+new four-slot processes already need 36; three of each need 48. Check the
+maximum overlap including autoscaling, other clients and migrations. Do not
+proceed without headroom, even when the current connection count is low.
+
+1. Before upgrading, confirm a usable v7 backup, matching catalog, last-good
+   guest reads and configured account readiness. Start a **reader-only bridge**
+   with `JOBOS_DISABLE_SCHEDULER=1`, pointing at the same history database.
+   It cannot crawl or send scheduled notifications. A marker-zero legacy
+   snapshot can serve last-good reads, but must not report synchronized.
+2. Verify old **processes** and their in-flight checks/deliveries have drained,
+   not just traffic. Only then allow the new schedulers. Verify a single
+   writer, a new revision, converged search/company/RSS views, account access
+   and probe state. Do not promote on an empty or stale index.
+3. For rollback, first run the reader-only bridge and drain **all** new
+   writers and deliveries. Verify the lease was released and headroom for the
+   old pools. Only then enable **one** legacy scheduler. The pre-coordination
+   binary ignores the lease, marker and local visibility flag. Use separate
+   disposable local mirrors; never rewind the shared database to roll back
+   code. Legacy writes invalidate revision guarantees: after draining them,
+   require a fresh coordinated publication before trusting synchronization.
 
 To sell Pro, configure accounts, set `BILLING_ENABLED=1` and choose **one** `BILLING_PROVIDER`:
 
@@ -156,7 +214,7 @@ Account request bodies are limited to 64 KiB. Login and export rate limits are p
 - "Seen" markers for listings still in the live index are refreshed and never expire, so long-running listings are not announced again as new. Markers for listings absent from the index expire after 120 days.
 - Criteria are stored in the compact `a,b` form, the same 160-character limit that RSS links use.
 - In addition to the plan limits above: 2,000-character notes, 500 kept read inbox items, 10 feedback messages per day (1,000 characters).
-- The check runs inside the web process every `SAAS_INBOX_CHECK_MINUTES`. With several replicas each runs the loop; per-account inserts are idempotent, but a single replica (or one dedicated worker) is recommended.
+- In live mode only the elected owner runs scheduled Scout and guest alert checks every `SAAS_INBOX_CHECK_MINUTES`, outside ingestion and only on an applied, synchronized revision. Account and recipient deduplication still applies. This is not an exactly-once guarantee for a message already in flight to a provider. Non-live Workspace checks remain process-local.
 
 ## Metrics and feedback
 

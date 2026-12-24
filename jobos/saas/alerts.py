@@ -157,7 +157,8 @@ def _fresh_jobs() -> list[dict]:
                    j.first_published_at,j.department,j.description_snippet,c.domain,c.slug,
                    j.last_seen_at,c.health_ok AS source_health_ok,c.last_checked_at AS source_last_checked_at
             FROM jobs j JOIN companies c ON c.name=j.company_name
-            WHERE j.status='NEW' AND j.is_synthetic=0 AND j.date_known=1 AND j.freshness_tier IN ('FRESH','ACTIVE')
+            WHERE j.status='NEW' AND j.is_synthetic=0 AND j.inventory_visible=1
+              AND j.date_known=1 AND j.freshness_tier IN ('FRESH','ACTIVE')
               AND j.days_open<=3 AND c.health_ok=1
             ORDER BY j.first_published_at DESC,j.fit_score DESC,j.job_hash
         """):
@@ -257,7 +258,7 @@ def _deliver(db: Database, key: str, jobs: list[dict], *, initial: str = "") -> 
     return True
 
 
-def dispatch(db: Database) -> None:
+def dispatch(db: Database, *, check_owner=None) -> None:
     if not db.email:
         return
     with db.tx() as tx:
@@ -269,6 +270,8 @@ def dispatch(db: Database) -> None:
     if recipients:
         jobs = _fresh_jobs()
         for recipient in recipients:
+            if check_owner:
+                check_owner()
             _deliver(db, recipient["email_hash"], jobs)
 
 

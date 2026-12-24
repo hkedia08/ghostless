@@ -50,6 +50,7 @@ from .db import (
     visible_jobs_sql,
 )
 from .ghost_xray import _safe_http_url, parse_iso_datetime
+from .health import assess as assess_health
 from .http_policy import STATIC_DIR, asset_version, client_ip, require_origin, script_nonce, trusted_scripts
 from .live_index import (
     LIVE_INDEX_STATE,
@@ -60,7 +61,7 @@ from .live_index import (
     initialize_public_index,
 )
 from .scanner import fetch_feed, listing_identity, make_job_hash, normalize_location, run_full_scan, score_job, search_terms
-from . import __version__, admin_routes, analytics, cards, checker, company_requests, ext_api, history, saas, scout, scout_ai, seo
+from . import __version__, admin_routes, analytics, cards, checker, company_requests, ext_api, history, inventory, saas, scout, scout_ai, seo
 from .saas.billing import monthly_prices
 from .seo import _public_base_url
 
@@ -169,9 +170,9 @@ def _resolve_demo_session(cookie_sid: str | None) -> tuple[str, Path, bool]:
 
 
 async def _flush_counters():
-    await asyncio.to_thread(flush_events)
-    await asyncio.to_thread(saas.RUNTIME.flush_events)
-    await asyncio.to_thread(analytics.buffer.flush)
+    await inventory.blocking(flush_events)
+    await inventory.blocking(saas.RUNTIME.flush_events)
+    await inventory.blocking(analytics.buffer.flush)
 
 
 async def _flush_loop():
@@ -182,9 +183,25 @@ async def _flush_loop():
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
+    # Startup can fail after either pool opens, before the background tasks exist.
+    try:
+        async with _running_app(_app):
+            yield
+    finally:
+        try:
+            analytics.start(None)
+        finally:
+            try:
+                await inventory.blocking(history.close_history_db)
+            finally:
+                await inventory.blocking(saas.close_runtime)
+
+
+@asynccontextmanager
+async def _running_app(_app: FastAPI):
     _public_base_url()
     await asyncio.to_thread(init_db)
-    await asyncio.to_thread(saas.init_runtime)
+    await inventory.blocking(saas.init_runtime)
     _cached_metrics.cache_clear()
     _cached_jobs.cache_clear()
     _ready.cache_clear()
@@ -194,25 +211,23 @@ async def _lifespan(_app: FastAPI):
     _app.state.request_locks = [asyncio.Lock() for _ in range(32)]
     scheduler_task = None
     inbox_task = None
-    db = None if _is_demo() else await asyncio.to_thread(history.open_history_db, saas.RUNTIME.db)
-    await asyncio.to_thread(analytics.start, db)
+    db = None if _is_demo() else await inventory.blocking(history.open_history_db, saas.RUNTIME.db)
+    await inventory.blocking(analytics.start, db)
     if _is_live_index():
         await asyncio.to_thread(initialize_public_index)
-        age = None
-        if db:
-            try:
-                age = await asyncio.to_thread(history.hydrate_sqlite_from_history, db)
-            except history.database_errors() as exc:
-                logger.warning("Snapshot restore unavailable; using live crawl (%s)", type(exc).__name__)
+        LIVE_INDEX_STATE["inventory"] = {"revision": 0, "last_successful_check_at": None, "synchronized": False}
+        age = await inventory.blocking(inventory.follow, db, startup=True) if db else None
         LIVE_INDEX_STATE.update(hydrated_from_history=age is not None, hydrated_at=utc_now() if age is not None else None)
-        snap = await asyncio.to_thread(seo.rebuild_seo_snapshot)
-        if os.environ.get("JOBOS_DISABLE_SCHEDULER") != "1":
+        snap = seo.get_seo_snapshot() if age is not None else await asyncio.to_thread(seo.rebuild_seo_snapshot)
+        if os.environ.get("JOBOS_DISABLE_SCHEDULER") != "1" and (os.getenv("SAAS_ENABLED", "").strip() != "1" or saas.RUNTIME.ready):
             interval_h = float(os.environ.get("JOBOS_REFRESH_HOURS", "6") or "6")
             # The initial delay is part of warmup, not a cacheable empty crawl.
             LIVE_INDEX_STATE["running"] = age is None and not snap.total_jobs
             missing = frozenset(c.name for c in snap.companies.values() if not c.last_checked_at) if age is not None else frozenset()
             scheduler_task = asyncio.create_task(live_index_background_loop(
                 interval_hours=interval_h, snapshot_age=age, missing_boards=missing))
+        elif db and (db is saas.RUNTIME.db or os.getenv("GHOSTLESS_HISTORY_DATABASE_URL") or os.getenv("DATABASE_URL")):
+            scheduler_task = asyncio.create_task(inventory.reader_loop(db))
     elif _is_demo():
         _ensure_demo_template()
         from .demo_seed import seed_demo_db
@@ -225,7 +240,7 @@ async def _lifespan(_app: FastAPI):
     else:
         if os.environ.get("JOBOS_DISABLE_SCHEDULER") != "1":
             scheduler_task = asyncio.create_task(_daily_scheduler_loop())
-    if os.environ.get("JOBOS_DISABLE_SCHEDULER") != "1":
+    if not _is_live_index() and os.environ.get("JOBOS_DISABLE_SCHEDULER") != "1":
         inbox_task = saas.start_background(LIVE_INDEX_STATE)
     flush_task = asyncio.create_task(_flush_loop())
     try:
@@ -240,10 +255,6 @@ async def _lifespan(_app: FastAPI):
             except asyncio.CancelledError:
                 pass
         await _flush_counters()
-        analytics.start(None)
-        await asyncio.to_thread(history.close_history_db)
-        if saas.RUNTIME.db:
-            await asyncio.to_thread(saas.RUNTIME.db.close)
 
 
 app = FastAPI(title="Ghostless API", version=__version__, lifespan=_lifespan)
@@ -387,6 +398,9 @@ async def _daily_scheduler_loop():
             await asyncio.sleep(1800)
 
 
+_SEARCH_PREDICATE = "search_match(?, j.title, j.company_name, j.location, c.domain, j.department)"
+
+
 def _build_jobs_where(
     *,
     q: str = "",
@@ -442,7 +456,7 @@ def _build_jobs_where(
         where.append("j.company_name = ?")
         params.append(company)
     for term in search_terms(q):
-        where.append("search_match(?, j.title, j.company_name, j.location, c.domain, j.department)")
+        where.append(_SEARCH_PREDICATE)
         params.append(term)
 
     loc_norm = (loc or "").strip().lower()
@@ -489,24 +503,40 @@ def _cached_metrics(path: Path, mode: str, generation: int) -> dict:
 
 
 def _public_index_state() -> dict:
-    return {**LIVE_INDEX_STATE, "last_error": "refresh_failed" if LIVE_INDEX_STATE.get("last_error") else None}
+    state = {**LIVE_INDEX_STATE, "last_error": "refresh_failed" if LIVE_INDEX_STATE.get("last_error") else None}
+    version = state["inventory"]
+    if inventory.expired(version):
+        state["inventory"] = {**version, "synchronized": False}
+    return state
 
 
-def _collect_live_metrics() -> dict:
+def _collect_live_metrics(*, summary: bool = False) -> dict:
+    mode = _runtime_mode()
+    details = {}
     with closing(get_conn()) as conn:
         generation, dirty = conn.execute("SELECT generation, dirty FROM index_cache WHERE id=1").fetchone()
-    counts = _query_metrics() if dirty else _cached_metrics(active_db_path(), _runtime_mode(), generation)
+        if summary and mode == "local":
+            details["api_companies"] = conn.execute(
+                "SELECT COUNT(*) FROM companies WHERE ats_type != 'portal_only'"
+            ).fetchone()[0]
+    counts = _query_metrics() if dirty else _cached_metrics(active_db_path(), mode, generation)
     active_jobs = counts["active_jobs"]
-    return {
+    metrics = {
         "ok": True,
-        "mode": _runtime_mode(),
+        "mode": mode,
         **counts,
         "index_state": _inventory_state(active_jobs),
         "live_jobs": active_jobs,
         "scan_running": SCAN_STATE["running"] or bool(LIVE_INDEX_STATE.get("running")),
-        "indexing": _public_index_state(),
-        "events": saas.RUNTIME.event_totals(),
+        **details,
     }
+    if summary:
+        # Openings needs progress, not a synchronous read of the event store.
+        metrics["indexing"] = {key: LIVE_INDEX_STATE.get(key) for key in ("running", "boards_done", "boards_total")}
+    else:
+        metrics["indexing"] = _public_index_state()
+        metrics["events"] = saas.RUNTIME.event_totals()
+    return metrics
 
 
 def _inventory_state(active_jobs: int) -> str:
@@ -691,34 +721,52 @@ def serve_og_image():
 
 @app.get("/livez")
 async def livez():
-    return {"ok": True}
+    return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
 
 
 @lru_cache(maxsize=8)
-def _ready(path: Path, window: int) -> bool:
-    try:
-        with closing(get_conn()) as conn:
-            conn.execute("SELECT 1 FROM jobs LIMIT 1").fetchone()
-        return True
-    except sqlite3.Error:
-        return False
+def _ready(path: Path, window: int, published: bool) -> bool:
+    # A cold probe must not cache a miss across the first publication.
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.25)) as conn:
+        if not conn.execute("SELECT generation, dirty FROM index_cache WHERE id=1").fetchone():
+            raise sqlite3.DatabaseError("Missing index metadata")
+        if published:
+            return conn.execute("SELECT 1 FROM jobs INDEXED BY idx_jobs_open_seen "
+                                "WHERE status='NEW' AND is_synthetic=0 AND inventory_visible=1 LIMIT 1").fetchone() is not None
+        conn.execute("SELECT 1 FROM jobs LIMIT 1").fetchone()
+    return True
 
 
 @app.get("/readyz")
 def readyz():
-    if not _ready(active_db_path(), int(time.monotonic() // 10)):
-        raise HTTPException(503, "Index storage unavailable")
-    return {"ok": True}
+    live = _is_live_index()
+    snap = seo.get_seo_snapshot() if live else None
+    try:
+        has_rows = _ready(active_db_path(), int(time.monotonic() // 10), bool(snap and snap.total_jobs))
+    except (sqlite3.Error, OSError):
+        report = assess_health({}, live=live, storage=False)
+    else:
+        report = assess_health(_public_index_state(), live=live, storage=True, has_rows=has_rows)
+    return JSONResponse(report, status_code=200 if report["ready"] else 503, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/healthz")
 def api_healthz():
-    return _collect_live_metrics()
+    try:
+        metrics = _collect_live_metrics()
+    except (sqlite3.Error, OSError):
+        report = assess_health({}, live=_is_live_index(), storage=False)
+        return JSONResponse(report, status_code=503, headers={"Cache-Control": "no-store"})
+    report = assess_health(metrics["indexing"], live=_is_live_index(), storage=True, has_rows=bool(metrics["active_jobs"]))
+    # Keep cold-start diagnostics available even before the first published inventory.
+    return JSONResponse({**metrics, **report}, status_code=503 if report["accounts"] == "unavailable" else 200,
+                        headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/stats/live")
-def api_stats_live():
-    return _collect_live_metrics()
+def api_stats_live(response: Response, summary: bool = False):
+    response.headers["Cache-Control"] = "private, no-store"
+    return _collect_live_metrics(summary=summary)
 
 
 @app.post("/api/events")
@@ -734,7 +782,7 @@ def api_track_event(body: EventPing, request: Request):
     saas.RUNTIME.record_event(col)
     if col == "applies":
         analytics.buffer.record("direct_apply", body.surface)
-    elif col in {"share_card", "copy_summary"}:
+    elif col in {"share_card", "copy_summary", "filter_search", "saved_search"}:
         analytics.buffer.record(col)
     return {"ok": True, "counted": True}
 
@@ -960,14 +1008,12 @@ def api_export_csv(
         "company_name", "tier", "title", "location", "region", "work_mode", "fit_score", "fit_label",
         "apply_lane", "days_open", "freshness_tier", "repost_count", "posted_at", "url",
     )
-    conn = get_conn()
-    try:
+    with closing(get_conn()) as conn:
+        conn.execute("BEGIN")
         rows, total = _query_job_rows(
             conn, cols=", ".join(f"j.{column}" for column in columns), where_sql=where_sql, params=params,
             sort=sort, one_per_company=one_per_company and not company, limit=limit,
         )
-    finally:
-        conn.close()
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(
@@ -1051,7 +1097,8 @@ def api_update_preferences(body: PreferencesUpdate):
 
 
 @app.get("/api/stats")
-def api_stats():
+def api_stats(response: Response):
+    response.headers["Cache-Control"] = "private, no-store"
     conn = get_conn()
     cur = conn.cursor()
     stats = get_stats()
@@ -1101,36 +1148,30 @@ def api_stats():
 def _query_job_rows(
     conn: sqlite3.Connection, *, cols: str, where_sql: str, params: list, sort: str,
     one_per_company: bool, limit: int, offset: int = 0,
-) -> tuple[list[sqlite3.Row], int]:
+) -> tuple[list[dict], int]:
     """Keep opening pages and filtered exports on identical ordering and grouping."""
+    source = f"FROM jobs j JOIN companies c ON c.name = j.company_name WHERE {where_sql}"
+    key = "j.rowid"
     if one_per_company:
         rank_order = (
             "j.days_open ASC NULLS LAST, tech_priority(j.title) DESC, j.repost_count ASC, j.fit_score DESC, j.job_hash"
             if sort in ("freshest", "newest")
             else "j.fit_score DESC, j.days_open ASC NULLS LAST, j.job_hash"
         )
-        outer_order = (
+        order_sql = (
             "days_open ASC NULLS LAST, tech_priority(title) DESC, fit_score DESC, company_name ASC"
             if sort in ("freshest", "newest")
             else "fit_score DESC, days_open ASC, company_name ASC"
         )
-        cte = f"""
-            WITH ranked AS (
-                SELECT {cols},
+        source = f"""
+            FROM (
+                SELECT j.rowid AS job_id, j.title, j.days_open, j.fit_score, j.company_name,
                        ROW_NUMBER() OVER (PARTITION BY j.company_name ORDER BY {RETAINED_SQL}, {rank_order}) AS rn
-                FROM jobs j
-                JOIN companies c ON c.name = j.company_name
-                WHERE {where_sql}
-            )
+                {source}
+            ) WHERE rn = 1
         """
-        total = conn.execute(
-            f"SELECT COUNT(DISTINCT j.company_name) FROM jobs j JOIN companies c ON c.name = j.company_name WHERE {where_sql}",
-            params,
-        ).fetchone()[0]
-        rows = conn.execute(
-            cte + f"SELECT * FROM ranked WHERE rn = 1 ORDER BY {outer_order} LIMIT ? OFFSET ?",
-            params + [limit, offset],
-        ).fetchall()
+        key = "job_id"
+        cols += ", 1 AS rn"  # Existing grouped JSON includes the winning rank.
     else:
         order_sql = {
             "freshest": "j.days_open ASC NULLS LAST, tech_priority(j.title) DESC, j.repost_count ASC, j.fit_score DESC, j.company_name ASC, j.job_hash",
@@ -1140,21 +1181,37 @@ def _query_job_rows(
         }.get(sort, "j.fit_score DESC, j.days_open ASC")
         if sort != "company":
             order_sql = f"{RETAINED_SQL}, {order_sql}"
-        total = conn.execute(
-            f"SELECT COUNT(*) FROM jobs j JOIN companies c ON c.name = j.company_name WHERE {where_sql}",
-            params,
-        ).fetchone()[0]
-        rows = conn.execute(
-            f"""
-            SELECT {cols}
-            FROM jobs j
-            JOIN companies c ON c.name = j.company_name
-            WHERE {where_sql}
-            ORDER BY {order_sql}
-            LIMIT ? OFFSET ?
-            """,
-            params + [limit, offset],
-        ).fetchall()
+        # Plain browsing has no text callbacks or grouping to amortize a full window sort.
+        if _SEARCH_PREDICATE not in where_sql:
+            total = conn.execute(f"SELECT COUNT(*) {source}", params).fetchone()[0]
+            rows = conn.execute(f"SELECT {cols} {source} ORDER BY {order_sql} LIMIT ? OFFSET ?",
+                                params + [limit, offset])
+            return [dict(row) for row in rows], total
+
+    # Count and page the same narrow set. The left join preserves the total even
+    # past the last page, without running all search predicates a second time.
+    records = conn.execute(
+        f"""
+        WITH matches AS (
+            SELECT {key} AS job_id, ROW_NUMBER() OVER (ORDER BY {order_sql}) AS position
+            {source}
+        )
+        SELECT {cols}, tally.total AS matched_total
+        FROM (SELECT COUNT(*) AS total FROM matches) tally
+        LEFT JOIN matches m ON m.position > ? AND m.position <= ? + ?
+        LEFT JOIN jobs j ON j.rowid = m.job_id
+        LEFT JOIN companies c ON c.name = j.company_name
+        ORDER BY m.position
+        """,
+        params + [offset, offset, limit],
+    ).fetchall()
+    total = records[0]["matched_total"]
+    rows = []
+    if limit and offset < total:
+        for record in records:
+            row = dict(record)
+            del row["matched_total"]
+            rows.append(row)
     return rows, total
 
 
@@ -1290,6 +1347,7 @@ def api_scout_feed(
 
 def _jobs_body(where_sql: str, params: tuple, sort: str, grouped: bool, page: int, page_size: int) -> tuple[bytes, int]:
     with closing(get_conn()) as conn:
+        conn.execute("BEGIN")
         rows, total = _query_job_rows(
             conn, cols=_JOB_COLUMNS, where_sql=where_sql, params=list(params), sort=sort,
             one_per_company=grouped, limit=page_size, offset=(page - 1) * page_size,
@@ -1300,7 +1358,7 @@ def _jobs_body(where_sql: str, params: tuple, sort: str, grouped: bool, page: in
     return JSONResponse({
         "mode": _runtime_mode(), "index_state": _inventory_state(active),
         "total": total, "page": page, "page_size": page_size,
-        "items": [{**dict(r), "url": _safe_http_url(r["url"]), "location": normalize_location(r["location"])}
+        "items": [{**r, "url": _safe_http_url(r["url"]), "location": normalize_location(r["location"])}
                   for r in rows],
     }).body, total
 
@@ -1409,9 +1467,15 @@ def api_companies(
     has_jobs: bool = False,
     page: int = Query(1, ge=1),
     page_size: int = Query(60, ge=10, le=500),
+    picker: bool = False,
 ):
     conn = get_conn()
+    conn.execute("BEGIN")
     cur = conn.cursor()
+    if picker and request.state.cacheable_index:
+        request.state.cacheable_index = not LIVE_INDEX_STATE["running"] and not cur.execute(
+            "SELECT dirty FROM index_cache WHERE id=1"
+        ).fetchone()[0]
     inventory = f"""
         WITH company_inventory AS (
             SELECT c.*, COALESCE(j.open_jobs, 0) AS visible_jobs_found
@@ -1444,13 +1508,15 @@ def api_companies(
         params.extend([like, like, like])
 
     where_sql = " AND ".join(where)
-    total = cur.execute(f"{inventory} SELECT COUNT(*) FROM company_inventory WHERE {where_sql}", params).fetchone()[0]
+    fields = "name, career_url" if picker else (
+        "name, tier, domain, comp_band, market, career_url, ats_type, regions, "
+        "conns, recs, tracker_status, health_ok, fail_streak, last_checked_at"
+    )
     offset = (page - 1) * page_size
     rows = cur.execute(
         f"""
         {inventory}
-        SELECT name, tier, domain, comp_band, market, career_url, ats_type, regions,
-               conns, recs, tracker_status, health_ok, fail_streak, last_checked_at, visible_jobs_found AS jobs_found
+        SELECT {fields}, visible_jobs_found AS jobs_found
         FROM company_inventory
         WHERE {where_sql}
         ORDER BY visible_jobs_found DESC, conns DESC, name ASC
@@ -1458,6 +1524,10 @@ def api_companies(
     """,
         params + [page_size, offset],
     ).fetchall()
+    # A complete first page already gives the total without grouping every job twice.
+    total = len(rows)
+    if offset or total == page_size:
+        total = cur.execute(f"{inventory} SELECT COUNT(*) FROM company_inventory WHERE {where_sql}", params).fetchone()[0]
     conn.close()
     return _index_response(request, JSONResponse({
         "total": total, "page": page, "page_size": page_size,

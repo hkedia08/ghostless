@@ -1,5 +1,5 @@
 import { ICON, S, esc, safeUrl } from './core.js';
-import { getLocalStatus, refreshTrackedListings, rememberOpeningsEntry, searchFilters } from './storage.js';
+import { getLocalStatus, refreshTrackedListings, rememberOpeningsEntry, searchFilters, updateEmptySearchHint } from './storage.js';
 import { companyPath, freshRolesButton, medianLabel, spotlightStrip, statusVersion } from './job-actions.js';
 import {
   atsLabel, freshnessBadge, gradeClass, hasAtsDate, indexGrade, isExampleJob, listingLinks, locationLabel, monogram,
@@ -7,7 +7,7 @@ import {
 } from './feeds-metrics.js';
 import { W, renderWorkspace } from './workspace.js';
 import { renderScoutResults } from './career-scout.js';
-import { pendingEdit, presets, renderDock, renderHero, updateFilterSummary } from './search-ui.js';
+import { pendingEdit, presets, renderDock, renderHero, updateFilterSummary, validSearchLength } from './search-ui.js';
 import { computeMatchesForJobs, readiness } from './resume-matcher.js';
 import { initInspector } from './inspector.js';
 
@@ -32,7 +32,8 @@ function loadOpenings(params) {
 
 export function saveButton(status) {
   const saved = status === 'SAVED';
-  return `<button class="pill-btn ${saved?'matched':''}" data-action="save" data-set-status="${saved?'NEW':'SAVED'}" title="${saved?'Remove from Saved':'Save role'}" aria-pressed="${saved}">
+  return `<button class="pill-btn ${saved?'matched':''}" data-action="save" data-set-status="${saved?'NEW':'SAVED'}" title="${saved?'Remove from Saved':'Save role'}" aria-pressed="${saved}"
+    aria-description="${saved ? 'Remove this role from Tracker' : 'Save this role to Tracker'}">
     ${ICON.bookmark} ${saved?'Saved':'Save'}
   </button>`;
 }
@@ -105,6 +106,7 @@ export function renderJobCard(j, matchInfo, proof = '') {
 export async function renderMain(preferredHash) {
   const m = document.getElementById('main');
   const request = ++renderRequest;
+  m.removeAttribute('aria-busy');
   if (S.view === 'workspace') {
     await renderWorkspace(m, request);
     return;
@@ -122,13 +124,14 @@ export async function renderMain(preferredHash) {
 
   if (S.view === 'jobs') {
     const loadingMeta = document.getElementById('resultMeta');
-    if (Array.from(S.q).length > 160 || S.q.trim().split(/\s+/).length > 10) {
+    if (!validSearchLength(S.q)) {
       S.loadedJobs = [];
       if (loadingMeta) loadingMeta.textContent = 'Shorten your search';
       m.innerHTML = '<div class="empty" role="alert">Use at most 160 characters and 10 search terms.</div>';
       return;
     }
-    m.innerHTML = '<div class="empty" role="status">Loading current matching jobs...</div>';
+    m.setAttribute('aria-busy', 'true');
+    m.innerHTML = '<div class="empty">Checking current matches…<p class="saved-search-note">You can still edit or save this search.</p></div>';
     if (loadingMeta) loadingMeta.textContent = 'Loading openings...';
     const apiSort = S.sort === 'match' ? 'freshest' : S.sort;
     const groupingOverride = S.groupingOverride;
@@ -151,6 +154,8 @@ export async function renderMain(preferredHash) {
       if (rm) rm.textContent = 'Openings unavailable';
       m.innerHTML = '<div class="empty" role="alert">Could not load current jobs. Your search and filters are still here.<br><button class="pill-btn" style="margin-top:12px" data-command="retry">Retry jobs</button></div>';
       return;
+    } finally {
+      if (request === renderRequest) m.removeAttribute('aria-busy');
     }
     if (request !== renderRequest) return;
     if (res.mode === 'live_index') rememberOpeningsEntry({...filters, groupingOverride}, res.items[0]);
@@ -197,14 +202,18 @@ export async function renderMain(preferredHash) {
         if (rm) rm.textContent = indexing ? 'Waiting for indexed listings' : 'No live listings available';
         return;
       }
-      m.innerHTML = `<div class="empty" role="status">No roles match these filters.<p>Try fewer words or another city. Every search word must match. This only covers indexed listings, not every job available.</p>
+      m.innerHTML = `<div class="empty" role="status"><strong>No roles match these filters.</strong>
+        <p>Try fewer words or another city. Every search word must match.</p>
+        <p class="saved-search-note" id="emptySearchHint"></p>
         <div class="card-actions" style="justify-content:center;flex-wrap:wrap">
           ${S.company || S.loc || S.freshness || S.one_per_company ? '<button class="pill-btn" data-command="broaden">Keep query, clear filters</button>' : ''}
           ${S.q ? '<button class="pill-btn" data-command="clear-query">Clear query, keep filters</button>' : ''}
           ${S.q || S.company || S.loc ? '<button class="pill-btn" data-search-alert>Email me new ≤72h matches</button>' : ''}
           ${S.mode === 'live_index' ? '<a class="pill-btn" href="/companies#request-board">Request a missing company</a>' : ''}
           <button class="pill-btn" data-command="reset">Reset Filters</button>${presets}
-        </div></div>`;
+        </div>
+        <p class="saved-search-note">This only covers indexed listings, not every job available.</p></div>`;
+      updateEmptySearchHint();
       return;
     }
 

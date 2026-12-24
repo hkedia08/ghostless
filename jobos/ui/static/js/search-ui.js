@@ -33,6 +33,7 @@ export function renderHero() {
       <div>
         <h1 class="hero-title">Your Private Tracker</h1>
         <p class="hero-sub">Your next steps, all in one place. Roles and notes stay on this browser.</p>
+        ${S.savedSearches.length ? '<button class="text-action" data-command="home">View saved searches in Openings</button>' : ''}
       </div>`;
   } else if (S.view === 'companies') {
     el.innerHTML = `
@@ -52,6 +53,7 @@ export function renderHero() {
 }
 
 export function switchView(v) {
+  const showSearches = S.view === 'tracker' && document.activeElement?.matches('[data-command="home"]');
   cancelPendingSearch();
   if (v !== 'scout') { invalidateScout(); stopSetup?.(); }
   S.view = v;
@@ -70,6 +72,7 @@ export function switchView(v) {
   renderHero();
   renderDock();
   renderMain();
+  if (showSearches) document.querySelector('#savedSearches .restore-search')?.focus();
 }
 
 export function cancelPendingSearch() {
@@ -87,6 +90,10 @@ export function debouncedRender() {
     S.page = 1;
     renderMain();
   }, 180);
+}
+
+export function validSearchLength(query) {
+  return Array.from(query).length <= 160 && query.trim().split(/\s+/).length <= 10;
 }
 
 export function updateFilterSummary() {
@@ -218,15 +225,26 @@ export function renderDock() {
             <button type="button" class="chip" data-quick="one_per_company" data-value="group">1 per company</button>
           </div>
         </div>
-        <button type="button" class="pill-btn save-search" data-command="save-search" aria-label="Save this search" title="Save this search">${ICON.bookmark}<span>Save this search</span></button>
+        <button type="button" class="pill-btn save-search" data-command="save-search" aria-controls="savedSearches"
+          aria-description="Keep the query and filters in this browser. Use Save on a role to add it to Tracker."
+          title="Save this search">${ICON.search}<span>Save this search</span></button>
         <button type="button" class="pill-btn alert-toggle" aria-label="Email alerts" aria-controls="searchAlert" aria-expanded="false">Alerts</button>
         </div>
+        <span class="saved-search-note" id="savedSearchStatus" role="status"></span>
         <section id="savedSearches" aria-label="Saved searches"></section>
       </div>`;
+    const query = document.getElementById('searchInput');
+    const save = dock.querySelector('.save-search');
+    function syncSaveSearch() {
+      document.getElementById('savedSearchStatus').textContent = '';
+      save.disabled = /^https?:\/\//i.test(query.value.trim()) || !validSearchLength(query.value);
+    }
+    dock.querySelector('.filter-shell').addEventListener('input', syncSaveSearch);
+    syncSaveSearch();
     renderSavedSearches();
     updateResumeButton();
     sb.innerHTML = `
-      <span id="resultMeta" class="tnum">Loading openings…</span>
+      <span id="resultMeta" class="tnum" role="status">Loading openings…</span>
       <span class="active-criteria" id="activeCriteria"></span>
       <span class="search-examples">Try <button class="text-action" data-command="try-city" aria-label="Try engineer Hyderabad">engineer Hyderabad ↗</button></span>
       ${S.mode === 'live_index' ? '<button class="text-action" id="watchScout" aria-label="Career scout" data-command="scout">Career scout →</button>' : ''}`;

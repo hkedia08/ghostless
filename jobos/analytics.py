@@ -238,16 +238,21 @@ def query_admin_metrics(db: Database, days: int = 14) -> dict:
     from .live_index import LIVE_INDEX_STATE
 
     days = max(1, min(90, days))
-    first = (datetime.now(UTC) - timedelta(days=days - 1)).date().isoformat()
+    generated = datetime.now(UTC)
+    today = generated.date()
+    first = (today - timedelta(days=days - 1)).isoformat()
+    last = today.isoformat()
+    topic_first = max(first, (today - timedelta(days=29)).isoformat())
     with db.read_tx() as tx:
-        rows = tx.all("SELECT * FROM funnel_daily_rollups WHERE day>=? ORDER BY day", (first,))
+        rows = tx.all("SELECT * FROM funnel_daily_rollups WHERE day BETWEEN ? AND ? ORDER BY day", (first, last))
         topics = tx.all("SELECT query_norm AS query,SUM(searches) AS searches,SUM(zero_results) AS zero_results"
-                        " FROM funnel_query_daily WHERE day>=? GROUP BY query_norm ORDER BY searches DESC, query_norm", (first,))
+                        " FROM funnel_query_daily WHERE day BETWEEN ? AND ? GROUP BY query_norm"
+                        " ORDER BY searches DESC, query_norm", (topic_first, last))
         boards = tx.one("SELECT COUNT(*) AS boards_tracked, MAX(last_checked_at) AS last_crawl_at FROM board_crawl_state")
         health = tx.one("SELECT COUNT(*) AS total_observations, COUNT(disappeared_at) AS closed_observations,"
                         " COUNT(superseded_by_external_id) AS silent_reposts_caught,"
                         " COALESCE(SUM(reappearance_count),0) AS same_id_reappearances FROM job_observations")
-    totals, checks = Counter(), Counter()
+    totals, checks, surfaces = Counter(), Counter(), Counter()
     found = 0
     daily = defaultdict(Counter)
     for r in rows:
@@ -256,28 +261,54 @@ def query_admin_metrics(db: Database, days: int = 14) -> dict:
         daily[r["day"]][metric] += n
         if metric == "check_url":
             checks[r["dimension"]] += n
+        elif metric == "direct_apply":
+            surface = r["dimension"]
+            surfaces[surface if surface in {"openings", "company_page", "check", "internships"} else "unknown"] += n
         elif metric == "company_request" and r["dimension"] == "found":
             found += n
-    summary = dict(unique_visitors_sum=totals["unique_visitors"], page_views=totals["page_view"],
+
+    # Only outcomes of the same event have a denominator. No events are joined to visitors or to each other.
+    def share(n, total):
+        return round(100 * n / total, 1) if total else None
+
+    summary = dict(daily_visitor_buckets_sum=totals["unique_visitors"], unique_visitors_sum=totals["unique_visitors"],
+                   page_views=totals["page_view"],
                    searches=totals["search"], zero_result_searches=totals["search_zero"],
-                   zero_result_rate_pct=round(100*totals["search_zero"]/max(1, totals["search"]), 1),
+                   zero_result_rate_pct=share(totals["search_zero"], totals["search"]),
+                   filter_search_events=totals["filter_search"], saved_search_events=totals["saved_search"],
                    check_url_submits=totals["check_url"], direct_apply_clicks=totals["direct_apply"],
                    alert_requested=totals["alert_requested"], alert_confirmed=totals["alert_confirmed"],
                    rss_hits=totals["rss_hit"], extension_lookups=totals["extension_lookup"],
-                   company_requests=totals["company_request"])
+                   company_requests=totals["company_request"], company_requests_found=found,
+                   company_request_found_pct=share(found, totals["company_request"]))
     health.update(boards, active_observations=health["total_observations"]-health["closed_observations"],
                   hydrated_on_boot=LIVE_INDEX_STATE.get("hydrated_from_history", False))
     zero = sorted((t for t in topics if t["zero_results"]), key=lambda t: -t["zero_results"])
 
-    def ratio(n, d):
-        return round(100 * n / d, 1) if d else None
-
-    rates = {"visitor_to_search": ratio(totals["search"], totals["unique_visitors"]),
-             "search_to_direct_apply": ratio(totals["direct_apply"], totals["search"]),
-             "alert_confirm_rate": ratio(totals["alert_confirmed"], totals["alert_requested"]),
-             "company_request_probe_hit_rate": ratio(found, totals["company_request"])}
-    return dict(window_days=days, generated_at=datetime.now(UTC).isoformat(), summary=summary,
-                funnel_conversion_pct=rates,
+    by_metric = {}
+    for metric in sorted(totals):
+        observed = [day for day, counts in daily.items() if counts[metric]]
+        if observed:
+            by_metric[metric] = dict(first_day=observed[0], last_day=observed[-1], days_with_events=len(observed))
+    coverage = dict(start_day=first, end_day=last, days_with_rollups=len(daily),
+                    search_categories_start_day=topic_first, by_metric=by_metric)
+    scope = {
+        "window": "Persisted UTC rollups only, including today's partial data. Not cumulative public counters.",
+        "coverage": "Event days do not prove complete collection. Caches, automation filters and lost pings affect counts.",
+        "unique_visitors_sum": "unique_visitors_sum aliases daily_visitor_buckets_sum: daily network/browser buckets, not unique people.",
+        "journeys": "Unlinked events cannot measure conversion, retention or completed applications.",
+        "searches": "First-page /api/jobs requests with a nonblank query, not distinct searches.",
+        "filter_search_events": "Pings for search submissions and selected filter controls; may overlap searches.",
+        "saved_search_events": "Browser saved-search pings, not local role saves or opt-in Workspace actions.",
+        "direct_apply_clicks": "Apply link pings by reported surface, not confirmed visits.",
+        "alerts": "Guest confirmation sends and first successful confirmation POSTs, counted on their own days.",
+        "company_request_probe_hit_rate": "Legacy alias of company_request_found_pct, including cached outcomes.",
+        "snapshots": "moat_health and top_company_requests are not windowed. last_crawl_at is an attempt, not publication.",
+    }
+    rates = {"visitor_to_search": None, "search_to_direct_apply": None, "alert_confirm_rate": None,
+             "company_request_probe_hit_rate": summary["company_request_found_pct"]}
+    return dict(window_days=days, generated_at=generated.isoformat(), summary=summary,
+                coverage=coverage, scope=scope, funnel_conversion_pct=rates, direct_apply_by_surface=surfaces,
                 daily_series=[dict(day=d, **values) for d, values in daily.items()],
                 top_searches=topics[:20], top_zero_result_searches=zero[:20], check_url_by_ats=checks,
                 top_company_requests=ranked_requests(db, 10), moat_health=health)

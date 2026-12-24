@@ -1004,11 +1004,18 @@ def test_age_median_includes_old_dates_not_unknowns_and_csv_is_safe(live_index):
 
 
 def test_probes_do_not_scan_index_and_funnel_is_cookieless(live_index, monkeypatch):
+    from types import SimpleNamespace
+
     from jobos import server
 
+    board = load_public_catalog()[0]
+    _persist_batch_results([(board, [{"title": "Software Engineer", "url": "https://example.test/jobs/1"}], True)])
+    seo.rebuild_seo_snapshot()
+    monkeypatch.setattr(server, "time", SimpleNamespace(monotonic=lambda: 100.0))
     assert live_index.get("/readyz").status_code == 200
     with monkeypatch.context() as scoped:
         scoped.setattr(server, "get_conn", lambda: pytest.fail("probe opened database"))
+        scoped.setattr(server.sqlite3, "connect", lambda *a, **kw: pytest.fail("probe opened database"))
         assert live_index.get("/livez").status_code == live_index.get("/readyz").status_code == 200
     events = ["filter_search", "scout_check", "saved_search", "signin_click", "pricing_view", "checkout_click", "seo_landing_cta"]
     for event in events:

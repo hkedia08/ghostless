@@ -114,8 +114,13 @@ def main():
                 if args.cmd == "metrics-report":
                     report = analytics.query_admin_metrics(db, args.days)
                     if not args.json:
+                        coverage = report["coverage"]
+                        print(f"UTC {coverage['start_day']} to {coverage['end_day']}: "
+                              f"{coverage['days_with_rollups']}/{report['window_days']} days with persisted rollups.")
+                        for key in ("window", "coverage", "unique_visitors_sum", "journeys"):
+                            print(report["scope"][key])
                         for key, value in report["summary"].items():
-                            print(f"{key}: {value}")
+                            print(f"{key}: {value if value is not None else 'not available'}")
                         return
                 else:
                     report = company_requests.ranked_requests(db, args.top, export=args.export_catalog_json)

@@ -10,13 +10,13 @@ import re
 import sqlite3
 import statistics
 from collections import Counter, defaultdict
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 
 from .db import active_db_path, get_conn
 from .ghost_xray import _safe_http_url, compute_ghost_xray, parse_iso_datetime
 from .saas.config import _valid_database_url
-from .saas.storage import Database, Tx
+from .saas.storage import Database, Tx, pool_errors
 from .scanner import normalize_location
 from .workday_cxs import parse_workday_posted_on, verified_prefix
 
@@ -50,7 +50,7 @@ def history_url(*, cli: bool = False) -> str:
 
 
 def database_errors() -> tuple[type[Exception], ...]:
-    errors = (sqlite3.Error, OSError, TimeoutError)
+    errors = (sqlite3.Error, OSError, TimeoutError, *pool_errors())
     try:
         from psycopg import Error
     except ImportError:
@@ -140,16 +140,26 @@ def _merge(job: dict, old: dict, pred: dict | None, now: datetime) -> tuple[dict
     return row, evidence
 
 
-def sync_board_batch_to_history(db: Database, batch: list, *, now: datetime | None = None) -> int:
-    """Persist a committed crawl batch. Serialize board transitions across replicas."""
+@contextmanager
+def _mirror(connection: sqlite3.Connection | None):
+    if connection is not None:
+        yield connection
+    else:
+        with closing(get_conn()) as conn, conn:
+            conn.execute("BEGIN")
+            yield conn
+
+
+def sync_board_batch_to_history(db: Database, batch: list, connection: sqlite3.Connection | None = None,
+                                transaction: Tx | None = None, *, now: datetime | None = None) -> int:
+    """Persist one batch, optionally as part of a single multi-board publication."""
     if not batch:
         return 0
     now = now or datetime.now(UTC)
     names = {b["name"]: (ok, bool(b.get("truncated")), verified_prefix(b, rows)) for b, rows, ok in batch}
     slots = ",".join("?" for _ in names)
     jobs = defaultdict(dict)
-    with closing(get_conn()) as conn, conn:
-        conn.execute("BEGIN")
+    with _mirror(connection) as conn:
         boards = [dict(r) for r in conn.execute(
             f"SELECT ats_type,slug AS company_slug,name AS company_name,ats_slug,last_checked_at,"
             f"health_ok,truncated,fail_streak,jobs_found FROM companies WHERE name IN ({slots})", tuple(names))]
@@ -162,8 +172,8 @@ def sync_board_batch_to_history(db: Database, batch: list, *, now: datetime | No
     if not slugs:
         return 0
     where = "company_slug IN (" + ",".join("?" for _ in slugs) + ")"
-    changes, mirrors, states = {}, [], []
-    with db.tx() as tx:
+    changes, mirrors, states, known = {}, [], [], []
+    with nullcontext(transaction) if transaction is not None else db.tx() as tx:
         tx.advisory_lock(_LOCK)
         prior = {(r["ats_type"], r["company_slug"]): r for r in tx.all("SELECT * FROM board_crawl_state WHERE " + where, slugs)}
         existing = defaultdict(dict)
@@ -188,6 +198,8 @@ def sync_board_batch_to_history(db: Database, batch: list, *, now: datetime | No
             checked = parse_iso_datetime(stamp)
             before = prior.get(key, {})
             if not checked or before.get("last_checked_at", "") > stamp:
+                if transaction is not None and before:
+                    raise ValueError("Cannot publish an older board check")
                 continue
             complete = ok and not truncated and board["health_ok"] and not board["truncated"]
             if not complete:
@@ -217,6 +229,9 @@ def sync_board_batch_to_history(db: Database, batch: list, *, now: datetime | No
                     pred["superseded_by_external_id"] = ext
                     changes[key, pred["external_job_id"]] = pred
                 row, evidence = _merge(job, old, pred, checked)
+                if old and job["is_new_this_run"]:
+                    # A cold owner might never have mirrored this retained observation.
+                    known.append((job["job_hash"],))
                 # Only a complete board can stand in for an unchanged listing's heartbeat on restore.
                 if (not old or old["last_seen_at"] <= _stamp(checked - timedelta(days=1))
                         or any(old[k] != value for k, value in row.items() if not complete or k != "last_seen_at")):
@@ -225,9 +240,10 @@ def sync_board_batch_to_history(db: Database, batch: list, *, now: datetime | No
                     mirrors.append((*[evidence[k] for k in _MIRROR], job["job_hash"]))
         _upsert(tx, "board_crawl_state", states, ("ats_type", "company_slug"))
         _upsert(tx, "job_observations", list(changes.values()), ("ats_type", "company_slug", "external_job_id"))
-    if mirrors:
-        with closing(get_conn()) as conn, conn:
+    if mirrors or known:
+        with _mirror(connection) as conn:
             conn.executemany("UPDATE jobs SET " + ",".join(f"{k}=?" for k in _MIRROR) + " WHERE job_hash=?", mirrors)
+            conn.executemany("UPDATE jobs SET is_new_this_run=0 WHERE job_hash=?", known)
     return len(changes)
 
 
@@ -271,10 +287,11 @@ def _closes(tx: Tx, now: datetime) -> list[dict]:
                   (_stamp(now - timedelta(days=90)), _stamp(now)))
 
 
-def compute_and_store_daily_metrics(db: Database, *, now: datetime | None = None) -> None:
+def compute_and_store_daily_metrics(db: Database, connection: sqlite3.Connection | None = None,
+                                    transaction: Tx | None = None, *, now: datetime | None = None) -> None:
     now = now or datetime.now(UTC)
     week = _stamp(now - timedelta(days=7))
-    with db.tx() as tx:
+    with nullcontext(transaction) if transaction is not None else db.tx() as tx:
         tx.advisory_lock(_LOCK)
         boards = tx.all("SELECT * FROM board_crawl_state WHERE health_ok=1 AND truncated=0 AND last_checked_at BETWEEN ? AND ?",
                         (_stamp(now - timedelta(hours=6)), _stamp(now)))
@@ -311,30 +328,76 @@ def compute_and_store_daily_metrics(db: Database, *, now: datetime | None = None
         _upsert(tx, "company_daily_metrics", metrics, ("day", "company_slug"))
         daily = _daily_rows(tx, now)
         closes = _closes(tx, now)
-    with closing(get_conn()) as conn, conn:
+    with _mirror(connection) as conn:
         _cache_metrics(conn, daily, now, closes)
 
 
-def hydrate_sqlite_from_history(db: Database, *, now: datetime | None = None) -> float | None:
-    """Restore only matching current catalog boards into an empty index. Return snapshot age in seconds."""
+def limit_retained(conn: sqlite3.Connection, now: datetime) -> str | None:
+    """A missed check cannot close a role, but a warm mirror must honor the same 72h limit as a cold one."""
+    retained = ("status='NEW' AND is_synthetic=0 AND inventory_visible=1 AND company_name IN "
+                "(SELECT name FROM companies WHERE health_ok=0 OR truncated=1 OR fail_streak>0)")
+    conn.execute(f"UPDATE jobs SET inventory_visible=0, is_new_this_run=0 WHERE {retained} AND last_seen_at<?",
+                 (_stamp(now - timedelta(hours=72)),))
+    return conn.execute(f"SELECT MIN(last_seen_at) FROM jobs WHERE {retained}").fetchone()[0]
+
+
+def hydrate_sqlite_from_history(db: Database, *, now: datetime | None = None,
+                                follow: bool = False, startup: bool = False) -> float | None:
+    """Restore matching public boards. Only a committed revision can replace a warm index."""
+    from . import inventory, seo
+    from .live_index import LIVE_INDEX_STATE
+
     now = now or datetime.now(UTC)
     with closing(get_conn()) as conn:
-        if conn.execute("SELECT 1 FROM jobs WHERE status='NEW' AND is_synthetic=0 LIMIT 1").fetchone():
+        warm = conn.execute("SELECT 1 FROM jobs WHERE status='NEW' AND is_synthetic=0 LIMIT 1").fetchone()
+        if warm and not follow:
             return None
-        catalog = {(r["ats_type"], r["slug"]): r for r in conn.execute("SELECT name,slug,ats_type,ats_slug,tier FROM companies")}
+        version = None
+        retired = []
         with db.read_tx() as tx:
             if db.postgres:
                 tx.run("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            if follow:
+                version = inventory.current(tx, now=now)
+                previous = LIVE_INDEX_STATE["inventory"]
+                if version["revision"] < previous["revision"]:
+                    raise ValueError("History revision moved backwards")
+                if not version["revision"] and (warm or not startup):
+                    inventory.unavailable()
+                    return None
+                if not startup and version["revision"] == previous["revision"]:
+                    if (version["last_successful_check_at"], version["failed_boards"]) != (
+                            previous["last_successful_check_at"], previous.get("failed_boards")):
+                        raise ValueError("Source state changed without a publication")
+                    if not version["synchronized"]:
+                        inventory.unavailable()
+                    return None
+            catalog = {(r["ats_type"], r["slug"]): r for r in conn.execute(
+                "SELECT name,slug,ats_type,ats_slug,tier,last_checked_at FROM companies")}
             states = {}
+            failed = []
             for b in tx.all("SELECT * FROM board_crawl_state"):
                 key = b["ats_type"], b["company_slug"]
+                if key not in catalog or catalog[key]["ats_slug"] != b["ats_slug"]:
+                    continue
+                if follow and (catalog[key]["last_checked_at"] or "") > b["last_checked_at"]:
+                    raise ValueError("History predates the local board")
                 recent = b["last_checked_at"] if b["truncated"] and b["ats_type"] == "workday" else b["last_ok_at"]
-                if (key in catalog and catalog[key]["ats_slug"] == b["ats_slug"] and recent
-                        and _stamp(now - timedelta(hours=72)) <= recent <= b["last_checked_at"] <= _stamp(now)):
+                if recent and _stamp(now - timedelta(hours=72)) <= recent <= b["last_checked_at"] <= _stamp(now):
                     states[key] = b
-            if not states:
+                elif version and version["revision"] and b["fail_streak"] and b["last_checked_at"] <= _stamp(now):
+                    failed.append(b)
+            if not states and not failed:
+                if follow:
+                    LIVE_INDEX_STATE["inventory"] = {**version, "synchronized": False}
                 return None
             active = tx.all("SELECT * FROM job_observations WHERE disappeared_at IS NULL")
+            if follow and warm:
+                # Absence in a snapshot is not a closure. Only mirror explicit durable
+                # disappearances for this catalog, including an authoritative zero.
+                retired = [(row["job_hash"], row["external_job_id"]) for row in tx.all(
+                    "SELECT job_hash,external_job_id,ats_type,company_slug FROM job_observations WHERE disappeared_at IS NOT NULL")
+                    if (row["ats_type"], row["company_slug"]) in states]
             daily = _daily_rows(tx, now)
             closes = _closes(tx, now)
         # Partial sync writes each positive's timestamp. Count the raw matches before
@@ -362,20 +425,37 @@ def hydrate_sqlite_from_history(db: Database, *, now: datetime | None = None) ->
             r.update(_evidence(r, now), tier=catalog[key]["tier"], company_name=catalog[key]["name"],
                      status="NEW", is_new_this_run=0)
             rows.append(r)
-        if not rows:
+        if version and version["revision"]:
+            sizes = Counter((r["ats_type"], r["company_slug"]) for r in rows)
+            if any(b["health_ok"] and sizes[key] != b["jobs_found"] for key, b in states.items()):
+                raise ValueError("Incomplete durable inventory")
+        if not rows and not (version and version["revision"]):
             return None
         cols = [k for k in _FIELDS if k != "company_slug"] + [*_MIRROR, "tier", "last_seen_at", "status", "is_new_this_run", "window_seen"]
         with conn:
             conn.execute("BEGIN IMMEDIATE")
-            if conn.execute("SELECT 1 FROM jobs WHERE status='NEW' AND is_synthetic=0 LIMIT 1").fetchone():
+            if not warm and conn.execute("SELECT 1 FROM jobs WHERE status='NEW' AND is_synthetic=0 LIMIT 1").fetchone():
                 return None
+            conn.executemany("UPDATE jobs SET status='CLOSED', is_new_this_run=0 WHERE job_hash=?"
+                             " AND external_job_id=? AND status='NEW' AND is_synthetic=0", retired)
             conn.executemany("UPDATE companies SET health_ok=:health_ok, truncated=:truncated, last_checked_at=:last_checked_at,"
                              "jobs_found=:jobs_found,fail_streak=:fail_streak WHERE slug=:company_slug AND ats_type=:ats_type",
-                             states.values())
+                             [*states.values(), *failed])
+            for b in failed:
+                conn.execute("UPDATE jobs SET is_new_this_run=0 WHERE company_name=? AND is_new_this_run=1",
+                             (b["company_name"],))
             conn.executemany(f"INSERT INTO jobs ({','.join(cols)}) VALUES ({','.join(':'+k for k in cols)})"
-                             " ON CONFLICT(job_hash) DO UPDATE SET " + ",".join(f"{k}=excluded.{k}" for k in cols[1:]), rows)
+                             " ON CONFLICT(job_hash) DO UPDATE SET inventory_visible=1,"
+                             + ",".join(f"{k}=excluded.{k}" for k in cols[1:]), rows)
+            if version and version["revision"]:
+                version["oldest_incomplete_at"] = limit_retained(conn, now)
+                if any(r["window_seen"] is None for r in rows):
+                    version["synchronized"] = False
             _cache_metrics(conn, daily, now, closes)
-        last = max(r["last_seen_at"] for r in rows)
+            if version is not None:
+                seo.publish_snapshot(conn, seo.build_seo_snapshot(conn), version)
+                LIVE_INDEX_STATE.update(last_error=None, boards_err=version["failed_boards"])
+        last = max((r["last_seen_at"] for r in rows), default=max(s["last_checked_at"] for s in [*states.values(), *failed]))
         return (now - datetime.fromisoformat(last)).total_seconds()
 
 
