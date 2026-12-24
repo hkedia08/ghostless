@@ -66,6 +66,31 @@ def test_phone_saves_criteria_then_reopens_and_tracks_one_role(browser_app, widt
     assert not any("/api/apply/" in url or "/api/alerts/" in url for url in requests)
 
 
+@pytest.mark.parametrize("browser_app", ["touch"], indirect=True)
+def test_tapping_interns_navigates_without_saving_a_search(browser_app):
+    page, _ = browser_app
+    guest.open_app(page)
+    page.evaluate("""document.documentElement.style.setProperty('--font', 'Verdana, "DejaVu Sans", sans-serif')""")
+    link = page.get_by_role("link", name="Intern / New Grad")
+    for width in (320, 366, 381, 390, 430, 601, 640):
+        page.set_viewport_size({"width": width, "height": 844})
+        for _ in range(2):
+            assert link.evaluate("""el => {
+                const r = el.getBoundingClientRect();
+                const save = document.querySelector('.save-search').getBoundingClientRect();
+                return r.right <= save.left && save.bottom <= document.querySelector('.quick-regions').getBoundingClientRect().top &&
+                    [r.left + 2, r.left + r.width / 2, r.right - 2].every(
+                        x => el.contains(document.elementFromPoint(x, r.top + r.height / 2)));
+            }"""), width
+            page.locator("#filtersPanel > summary").tap()
+
+    page.set_viewport_size({"width": 390, "height": 844})
+    box = link.bounding_box()
+    page.touchscreen.tap(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    expect(page).to_have_url("https://ghostless.test/internships")
+    assert page.evaluate("key => localStorage.getItem(key)", guest.SEARCH_KEY) is None
+
+
 @pytest.mark.parametrize("width", [768, 1366])
 def test_keyboard_saves_while_waiting_and_recovers_from_empty_results(browser_app, width):
     page, _ = browser_app
