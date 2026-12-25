@@ -1,10 +1,12 @@
 import { indexGrade, loadCompanyOptions, loadLiveMetrics, monogram } from './feeds-metrics.js';
 import { S, esc, pingEvent, publicBase, toast } from './core.js';
+import { replaceDiscovery } from './discovery.js';
 import { renderMain } from './results.js';
 import { cancelPendingSearch, renderDock, switchView } from './search-ui.js';
 import { scoutRun } from './career-scout.js';
-import { updateLocalTracker } from './storage.js';
+import { trackerKey, updateLocalTracker } from './storage.js';
 import { openSheet } from './drawers.js';
+import { STAGES, duplicatePosting, isTracked, stageFields } from './tracker-data.js';
 
 export async function retryLiveJobs() {
   try {
@@ -17,8 +19,12 @@ export async function retryLiveJobs() {
 }
 
 export function resetFilters() {
+  cancelPendingSearch();
+  replaceDiscovery();
   S.q = ''; S.loc = ''; S.company = ''; S.freshness = 'no_ghost'; S.groupingOverride = null; S.page = 1;
+  S.sort = 'freshest'; S.filtersOpen = false;
   renderDock(); renderMain();
+  document.querySelector('#filtersPanel > summary')?.focus();
 }
 
 export function tryCitySearch() {
@@ -30,6 +36,7 @@ export function tryCitySearch() {
 }
 
 export function broadenSearch() {
+  replaceDiscovery();
   S.loc = ''; S.company = ''; S.freshness = ''; S.one_per_company = false; S.page = 1;
   cancelPendingSearch();
   renderDock(); renderMain();
@@ -87,18 +94,37 @@ export function statusVersion(entry) {
 }
 
 export async function setGuestStatus(jobHash, status, { job, expected, undoVersion }) {
+  if (!isTracked(status) && !['NEW', 'SKIPPED'].includes(status)) {
+    toast('Unknown tracker status. No changes saved.');
+    return false;
+  }
   const run = S.view === 'scout' ? scoutRun : null;
+  const fromTracker = S.view === 'tracker';
   const freshSave = status === 'SAVED' && !undoVersion && (run || S.view === 'jobs');
-  let previous, conflict = false;
-  const saved = await updateLocalTracker(jobHash, entry => {
+  let previous, before, conflict = false;
+  const saved = await updateLocalTracker(jobHash, (entry, tracker) => {
     if (run && scoutRun !== run) return null;
     if (statusVersion(entry) !== expected) {
       conflict = true;
       return null;
     }
     previous = entry?.status || 'NEW';
+    if (!undoVersion && previous === 'NEW' && (isTracked(status) || status === 'SKIPPED')) {
+      const other = duplicatePosting(tracker, job);
+      if (other) {
+        toast(`Duplicate posting. Already in Tracker: ${STAGES[other.status] || 'Hidden'}.`);
+        return null;
+      }
+    }
+    if (!undoVersion && !fromTracker && isTracked(previous) && previous !== 'SAVED' &&
+        (status === 'SAVED' || status === 'APPLIED')) {
+      toast(`Already tracked: ${STAGES[previous]}. Change the status in Tracker.`);
+      return null;
+    }
+    before = {applicationEvidence: entry?.applicationEvidence, hiddenFrom: entry?.hiddenFrom};
+    const fields = undoVersion && run?.undo?.version === undoVersion ? run.undo.before : stageFields(entry, status);
     return {
-      ...entry, status, statusVersion: crypto.randomUUID(),
+      ...entry, ...fields, status, statusVersion: crypto.randomUUID(),
       job: freshSave ? job : entry?.job || job, updatedAt: Date.now(),
     };
   });
@@ -106,8 +132,9 @@ export async function setGuestStatus(jobHash, status, { job, expected, undoVersi
     if (run && scoutRun === run) run.undo = null;
     toast('Tracker status changed in another tab. Latest status loaded; review it before retrying.');
   } else if (saved) {
-    if (run && scoutRun === run) run.undo = undoVersion ? null : {jobHash, previous, version: saved.statusVersion};
-    toast(status === 'SAVED' ? 'Saved locally in browser' : (status === 'APPLIED' ? 'Marked Applied (browser-local)' : (status === 'SKIPPED' ? 'Hidden from your view' : 'Status cleared')));
+    if (run && scoutRun === run) run.undo = undoVersion ? null : {jobHash, previous, before, version: saved.statusVersion};
+    toast(status === 'SAVED' ? 'Saved locally in browser' : status === 'SKIPPED' ? 'Hidden from your view'
+      : status === 'NEW' ? 'Status cleared' : `Marked ${STAGES[status]} (browser-local)`);
   }
   return !!saved || conflict;
 }
@@ -118,10 +145,11 @@ export async function markJobStatus(jobHash, status, undoVersion) {
   const card = active.closest('[data-job]');
   const action = card?.dataset.job === jobHash ? active.dataset.action || 'more' : null;
   const job = S.loadedJobs.find(j => j.job_hash === jobHash) || (S.tracker[jobHash] && S.tracker[jobHash].job);
-  if (S.mode === 'live_index') {
-    const rendered = document.querySelector(`[data-job="${CSS.escape(jobHash)}"]`);
-    const expected = undoVersion || rendered?.dataset.trackerVersion || statusVersion(S.tracker[jobHash]);
-    if (!await setGuestStatus(jobHash, status, {job, expected, undoVersion})) return;
+  const rendered = document.querySelector(`article[data-job="${CSS.escape(jobHash)}"]`);
+  const key = status === 'SKIPPED' && job && !undoVersion ? trackerKey(job) : jobHash;
+  if (S.mode === 'live_index' || rendered?.hasAttribute('data-journey')) {
+    const expected = undoVersion || rendered?.dataset.trackerVersion || statusVersion(S.tracker[key]);
+    if (!await setGuestStatus(key, status, {job, expected, undoVersion})) return;
   } else {
     await fetch(`/api/jobs/${encodeURIComponent(jobHash)}/status`, {
       method: 'PATCH',
@@ -131,14 +159,15 @@ export async function markJobStatus(jobHash, status, undoVersion) {
     toast(`Moved to ${status}`);
     await loadLiveMetrics();
   }
-  await renderMain(jobHash);
+  await renderMain(jobHash, {reusePage: S.view === 'jobs' && key !== jobHash});
   if (inspectorSave && document.activeElement === document.body) {
     document.querySelector('[data-inspector-save]')?.focus({preventScroll: true});
   }
   if (action && document.activeElement === document.body) {
     const target = document.querySelector(`[data-job="${CSS.escape(jobHash)}"] [data-action="${action}"]`)
+      || document.querySelector(`[data-job="${CSS.escape(jobHash)}"] [data-action="stage"]`)
       || document.querySelector('#main .role-btn') || document.getElementById('main');
-    target.focus({ preventScroll: true });
+    target.focus({ preventScroll: !rendered?.hasAttribute('data-journey') });
   }
 }
 

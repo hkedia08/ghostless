@@ -1,7 +1,9 @@
 import asyncio
 import hashlib
+import html
 import json
 import logging
+import math
 import re
 import time
 import xml.etree.ElementTree as ET
@@ -446,6 +448,159 @@ async def smartrecruiters_window(url: str, cfg: dict, read: Callable[[str], Awai
     return jobs, True
 
 
+SNIPPET_CHARS = 480
+EVIDENCE_CHARS = 300
+EVIDENCE_ITEM_CHARS = 140
+SALARY_LIMIT = 10**15
+_PREFERRED_CUE = re.compile(
+    r"\b(?:preferred|nice[- ]to[- ]haves?|bonus points?|good[- ]to[- ]have|desirable|is a plus|ideally)\b", re.I
+)
+_REQUIREMENT_HEAD = re.compile(
+    r"\b(?:requirements?|required|qualifications?|must[- ]haves?|minimum|basic|what you(?:'|’)?ll need|"
+    r"what we(?:'|’)?re looking for|you (?:have|bring)|about you|who you are)\b",
+    re.I,
+)
+_OTHER_HEAD = re.compile(
+    r"\b(?:responsibilit\w*|what you(?:'|’)?ll do|about (?:the|us)|benefits|perks|compensation|the role|"
+    r"who we are|why join|our team|the team|you will)\b",
+    re.I,
+)
+_REQUIRED_CUE = re.compile(r"\b(?:required|requires?|must|minimum|at least)\b", re.I)
+_YEARS_EXPERIENCE = re.compile(
+    r"\b\d{1,2}(?:\s*(?:-|–|to)\s*\d{1,2})?\s*\+?\s*(?:years?|yrs?)\b(?=[^.;]{0,60}\bexperience\b)"
+    r"|\bexperience\b[^.;]{0,40}?\b\d{1,2}(?:\s*(?:-|–|to)\s*\d{1,2})?\s*\+?\s*(?:years?|yrs?)\b"
+    r"|\b\d{1,2}(?:\s*(?:-|–|to)\s*\d{1,2})?\s*\+?\s*YOE\b",
+    re.I,
+)
+_BULLET = re.compile(r"^(?:[•·▪◦*–—-]|\d{1,2}[.)])\s*")
+_TAG = re.compile(r"<[^>]+>")
+
+
+def _clip(text: str, limit: int) -> str:
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1].rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
+
+
+def _salary_amount(value) -> int | None:
+    """Whole positive amount below 16 digits; bools, nonfinite or oversized numbers are unsupported."""
+    if type(value) is int:
+        return value if 0 < value < SALARY_LIMIT else None
+    if type(value) is float and math.isfinite(value) and value.is_integer() and 0 < value < SALARY_LIMIT:
+        return int(value)
+    return None
+
+
+def _annual_salary(currency, low, high) -> str:
+    """Format one disclosed annual range in major units; anything partial or inconsistent is withheld."""
+    code = str(currency or "").strip().upper()
+    low, high = _salary_amount(low), _salary_amount(high)
+    if not re.fullmatch(r"[A-Z]{3}", code) or low is None or high is None or low > high:
+        return ""
+    return f"{code} {low} per year" if low == high else f"{code} {low}-{high} per year"
+
+
+def _ashby_salary(comp) -> str:
+    if not isinstance(comp, dict):
+        return ""
+    salaries, extras = set(), []
+    parts = comp.get("summaryComponents")
+    for part in parts if isinstance(parts, list) else []:
+        if not isinstance(part, dict):
+            continue
+        kind = str(part.get("compensationType") or "").strip()
+        if kind == "Salary":
+            annual = str(part.get("interval") or "").strip().upper() == "1 YEAR"
+            salaries.add(_annual_salary(part.get("currencyCode"), part.get("minValue"), part.get("maxValue")) if annual else "")
+        elif kind.startswith("Equity"):
+            extras.append("equity")
+        elif kind in ("Bonus", "Commission"):
+            extras.append(kind.lower())
+    if len(salaries) == 1 and "" not in salaries:
+        return " + ".join([salaries.pop(), *dict.fromkeys(extras)])
+    return str(comp.get("compensationTierSummary") or "")[:60]
+
+
+def _lever_salary(salary_range) -> str:
+    if not isinstance(salary_range, dict) or str(salary_range.get("interval") or "").strip().lower() != "per-year-salary":
+        return ""
+    return _annual_salary(salary_range.get("currency"), salary_range.get("min"), salary_range.get("max"))
+
+
+def _section_label(heading: str) -> str | None:
+    if _PREFERRED_CUE.search(heading):
+        return "Preferred"
+    return "Required" if _REQUIREMENT_HEAD.search(heading) else None
+
+
+def _lever_list_blocks(lists) -> list[tuple[str | None, str, bool]]:
+    blocks = []
+    for entry in lists if isinstance(lists, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        items = re.split(r"</li\s*>|<br\s*/?>", str(entry.get("content") or ""), flags=re.I)
+        text = "\n".join(html.unescape(_TAG.sub(" ", item)) for item in items)
+        blocks.append((_section_label(str(entry.get("text") or "")), text, False))
+    return blocks
+
+
+def _requirement_items(blocks) -> list[tuple[str, str]]:
+    """Return disclosed requirement lines, years-of-experience first, with their stated context."""
+    years, other = {}, {}
+    for section, text, detect_headings in blocks:
+        for raw_line in str(text or "").splitlines():
+            line = _BULLET.sub("", raw_line.strip()).strip()
+            if not line:
+                continue
+            if (
+                detect_headings
+                and len(line.split()) <= 8
+                and not line.endswith(".")
+                and not _YEARS_EXPERIENCE.search(line)
+                and (line.endswith(":") or _PREFERRED_CUE.search(line) or _REQUIREMENT_HEAD.search(line) or _OTHER_HEAD.search(line))
+            ):
+                section = _section_label(line)
+                continue
+            for sentence in re.split(r"(?<=[.!?])\s+", line):
+                sentence = sentence.strip().rstrip(".").strip()
+                has_years = bool(_YEARS_EXPERIENCE.search(sentence))
+                if len(sentence) < 3 or not (has_years or section):
+                    continue
+                if _PREFERRED_CUE.search(sentence):
+                    label = "Preferred"
+                else:
+                    label = section or ("Required" if _REQUIRED_CUE.search(sentence) else "Experience")
+                item = _clip(sentence, EVIDENCE_ITEM_CHARS)
+                (years if has_years else other).setdefault(item.lower(), (label, item))
+    return [*years.values(), *other.values()]
+
+
+def _evidence_snippet(description: str, blocks) -> str:
+    """Keep the employer intro, then append disclosed requirements that would otherwise fall past the 480 cap."""
+    full = re.sub(r"\s+", " ", str(description or "")).strip()
+    kept = full[: SNIPPET_CHARS - EVIDENCE_CHARS - 3].lower()
+    groups: dict[str, list[str]] = {}
+    used = 0
+    for label, item in _requirement_items(blocks):
+        if item.rstrip("…").lower() in kept:
+            continue
+        cost = len(item) + 2 + (0 if label in groups else len(label) + 3)
+        if used + cost > EVIDENCE_CHARS:
+            continue
+        groups.setdefault(label, []).append(item)
+        used += cost
+    if not groups:
+        return full[:SNIPPET_CHARS]
+    evidence = _clip(
+        " ".join(f"{label}: {'; '.join(groups[label])}." for label in ("Required", "Preferred", "Experience") if label in groups),
+        EVIDENCE_CHARS,
+    )
+    if not full:
+        return evidence
+    return f"{_clip(full, SNIPPET_CHARS - len(evidence) - 3)} | {evidence}"[:SNIPPET_CHARS]
+
+
 def parse_jobs_from_response(ats_type: str, cfg: dict, text: str | dict, status_code: int, *, strict: bool = False) -> list[dict]:
     if status_code != 200 or not text:
         if strict:
@@ -492,14 +647,11 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str | dict, status_
                     loc = loc.get("name", "")
                 if j.get("isRemote"):
                     loc = normalize_location(loc, "Remote")
-                comp_summary = ""
-                comp = j.get("compensation") or {}
-                if isinstance(comp, dict) and comp.get("compensationTierSummary"):
-                    comp_summary = str(comp.get("compensationTierSummary"))[:60]
+                comp_summary = _ashby_salary(j.get("compensation"))
                 first_pub = str(j.get("publishedAt") or "").strip()
                 upd_at = str(j.get("updatedAt") or first_pub).strip()
                 dept = str(j.get("department") or j.get("team") or "").strip()
-                desc_plain = re.sub(r"\s+", " ", str(j.get("descriptionPlain") or "")).strip()[:480]
+                desc_plain = _evidence_snippet(j.get("descriptionPlain"), [(None, j.get("descriptionPlain"), True)])
                 jobs.append(
                     {
                         "title": j.get("title", ""),
@@ -539,7 +691,10 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str | dict, status_
                         else first_pub
                     )
                     dept = str(cats.get("team") or cats.get("department") or "").strip()
-                    desc_plain = re.sub(r"\s+", " ", str(j.get("descriptionPlain") or "")).strip()[:480]
+                    desc_plain = _evidence_snippet(
+                        j.get("descriptionPlain"),
+                        [(None, j.get("descriptionPlain"), True), *_lever_list_blocks(j.get("lists"))],
+                    )
                     jobs.append(
                         {
                             "title": j.get("text", ""),
@@ -549,6 +704,7 @@ def parse_jobs_from_response(ats_type: str, cfg: dict, text: str | dict, status_
                             "posted_at": first_pub[:10],
                             "first_published_at": first_pub,
                             "updated_at": upd_at,
+                            "salary_text": _lever_salary(j.get("salaryRange")),
                             "department": dept,
                             "description_snippet": desc_plain,
                         }

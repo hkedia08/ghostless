@@ -205,6 +205,34 @@ main.wrap { flex: 1; min-width: 0; max-width: 100%; overflow-x: clip; }
   display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
   margin-top: 9px;
 }
+.match-summary {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 3px 7px; min-height: 44px;
+  max-width: 100%; padding: 5px 0; border: 0; background: none; color: var(--text);
+  font: 500 12px/1.5 var(--font); text-align: left; overflow-wrap: anywhere; cursor: pointer;
+}
+.match-summary span:last-child { color: var(--text-2); text-decoration: underline; text-underline-offset: 3px; }
+.match-evidence, .match-rank { min-width: 0; overflow-wrap: anywhere; font-size: 13px; line-height: 1.55; color: var(--text-2); }
+.match-evidence h3, .match-evidence dt, .match-evidence strong, .match-rank strong { color: var(--text); }
+.match-evidence h3 { font-size: 14px; margin: 14px 0 6px; }
+.match-evidence h3:first-child { margin-top: 0; }
+.match-evidence p, .match-rank p { margin: 6px 0 10px; }
+.match-evidence summary, .match-rank summary {
+  color: var(--text); min-height: 44px; padding-block: 11px; font-weight: 600; cursor: pointer;
+}
+.match-evidence .role-source { white-space: pre-wrap; }
+.match-evidence dl { margin: 0; }
+.match-evidence dl > div, .experience-check, .related-roles article { border-top: 1px solid var(--hairline-strong); padding: 9px 0; }
+.match-evidence dt { font-weight: 650; }
+.match-evidence dd { margin: 3px 0 0; }
+.match-evidence .resume-suggestion { padding-left: 12px; border-left: 3px solid var(--green); }
+.match-evidence label { display: block; margin-top: 10px; color: var(--text); }
+.prep-panel textarea.notes-area { font-size: 16px; }
+.match-evidence :is(input, select) {
+  display: block; margin-top: 5px; max-width: 100%; min-height: 44px; padding: 8px;
+  font: 16px var(--font); background: var(--surface); border: 1px solid var(--hairline-strong);
+  border-radius: 8px; color: var(--text);
+}
+.related-roles .text-action { max-width: 100%; padding-inline: 0; text-align: left; font-weight: 650; text-decoration: underline; }
 
 /* Ghost Index Leaderboard */
 .bento { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: 10px; margin-bottom: 16px; max-width: 100%; }
@@ -278,10 +306,9 @@ table.ghost-tbl tbody tr:hover { background: var(--surface-hover); }
 
 /* Job detail: editorial evidence receipt. Scoped so other drawers keep their own styling. */
 #sheet:has(.evidence-receipt) {
-  --receipt-paper: #141416; --receipt-rule: rgba(255,255,255,0.1); --receipt-persimmon: #ff643c;
+  --receipt-paper: var(--surface); --receipt-rule: var(--hairline); --receipt-persimmon: var(--fl-accent);
   background: var(--receipt-paper);
 }
-:root[data-theme="light"] #sheet:has(.evidence-receipt) { --receipt-paper: #fbf8f2; --receipt-rule: #e6dfd2; }
 #sheet:has(.evidence-receipt) .sheet-hdr { border-bottom-color: var(--receipt-rule); }
 #sheet:has(.evidence-receipt) .sheet-hdr > div:first-child::before {
   content: ""; display: block; width: 28px; height: 2px; margin-bottom: 14px; background: var(--receipt-persimmon);

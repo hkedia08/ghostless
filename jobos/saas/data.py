@@ -275,7 +275,9 @@ def account_summary(db: Database, account_id: str) -> dict[str, Any]:
             " (SELECT COUNT(*) FROM inbox_items WHERE account_id = ? AND read_at IS NULL) AS unread",
             (account_id, account_id, account_id),
         )
+        insights = db.outcomes and db.outcomes.available(tx, account_id)
     return {"profile": profile, "counts": {k: int(v) for k, v in counts.items()},
+            **({"outcome_insights": True} if insights else {}),
             "billing": plan, "limits": plan["limits"], "email_available": db.email is not None,
             "email_allowed": db.email is not None and (not db.billing.requested or plan["plan"] == "pro")}
 
@@ -643,6 +645,7 @@ def export_account(db: Database, account_id: str) -> dict[str, Any]:
             "SELECT kind, message, created_at FROM feedback WHERE account_id = ? ORDER BY created_at", (account_id,)
         )
         activity = tx.all("SELECT day FROM activity_days WHERE account_id = ? ORDER BY day", (account_id,))
+        outcomes = db.outcomes.export(tx, account_id) if db.outcomes else {}
     return {
         "product": PRODUCT,
         "exported_at": iso_now(),
@@ -655,6 +658,7 @@ def export_account(db: Database, account_id: str) -> dict[str, Any]:
         "inbox": inbox,
         "feedback": feedback,
         "metrics_activity_days": [r["day"] for r in activity],
+        **outcomes,
     }
 
 

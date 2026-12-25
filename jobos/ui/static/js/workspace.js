@@ -10,7 +10,7 @@ import { SCOUT_KEY, planFields, scoutRun } from './career-scout.js';
    only what the user explicitly saves while signed in goes to their account. */
 export const W = {
   enabled: false, authed: false, csrf: '', profile: null, counts: {scouts: 0, tracked: 0, unread: 0}, limits: {},
-  billing: null, emailAvailable: false, emailAllowed: false,
+  billing: null, emailAvailable: false, emailAllowed: false, outcomeInsights: false,
   tab: 'inbox', inbox: null, scouts: null, tracked: null, statuses: [], trackFilter: 'ALL',
   matches: {}, editing: null, conflicts: {}, lastSync: 0, lastPoll: 0, busy: false,
 };
@@ -61,6 +61,8 @@ async function wsApi(path, {method = 'GET', body} = {}) {
 
 function applyAccount(res) {
   W.enabled = !!res.enabled;
+  W.outcomeInsights = !!res.authenticated && res.outcome_insights === true;
+  if (!W.outcomeInsights || W.csrf !== res.csrf_token) document.getElementById('wsOutcomeInsights')?.remove();
   if (res.authenticated) {
     W.authed = true;
     W.csrf = res.csrf_token;
@@ -118,9 +120,10 @@ function clearPrivateState(message) {
   const wasAuthed = W.authed;
   Object.assign(W, {
     authed: false, csrf: '', profile: null, counts: {scouts: 0, tracked: 0, unread: 0}, inbox: null, scouts: null,
-    billing: null, emailAvailable: false, emailAllowed: false, limits: {},
+    billing: null, emailAvailable: false, emailAllowed: false, outcomeInsights: false, limits: {},
     tracked: null, matches: {}, editing: null, conflicts: {}, tab: 'inbox',
   });
+  document.getElementById('wsOutcomeInsights')?.remove();
   renderAccountChrome();
   if (document.querySelector('#s-body [data-private]')) closeSheet();
   if (S.view === 'workspace') switchView('jobs');
@@ -227,6 +230,15 @@ export async function renderWorkspace(m, request) {
   }
   m.innerHTML = `<div class="ws">${{inbox: wsInboxHtml, scouts: wsScoutsHtml, tracked: wsTrackedHtml, profile: wsProfileHtml}[W.tab]()}</div>`;
   updateWsMeta();
+  const panel = m.querySelector('#wsOutcomeInsights');
+  if (panel) {
+    try {
+      const {mountOutcomeInsights} = await import('./outcome-insights.js');
+      if (panel.isConnected) mountOutcomeInsights(panel, wsApi);
+    } catch {
+      panel.insertAdjacentHTML('beforeend', '<p role="alert">Employer insights could not load. Refresh Workspace.</p>');
+    }
+  }
 }
 
 function inboxChecksOff() {
@@ -439,6 +451,9 @@ function wsProfileHtml() {
         <button class="pill-btn primary">Save preferences</button>
       </form>
     </section>
+    ${W.outcomeInsights ? `<details class="card" id="wsOutcomeInsights">
+      <summary class="ws-section-title" style="cursor:pointer;min-height:44px">Employer insights</summary>
+    </details>` : ''}
     <section class="card" aria-labelledby="wsFeedbackTitle">
       <h2 class="ws-section-title" id="wsFeedbackTitle">Send feedback</h2>
       <form class="ws-form" data-wsform="feedback">
@@ -831,7 +846,7 @@ async function wsSync() {
   if (!W.authed || S.view !== 'workspace') return;
   // Never replace what the user is editing; the next idle sync picks up remote changes.
   const busy = document.querySelector('#main :focus') && document.activeElement.matches('input, textarea, select')
-    || W.editing || Object.keys(W.conflicts).length;
+    || W.editing || Object.keys(W.conflicts).length || document.querySelector('#wsOutcomeInsights[open]');
   if (!busy && (JSON.stringify(W.counts) !== before || Date.now() - W.lastSync > 60000)) {
     W.inbox = W.scouts = W.tracked = null;
     await wsRerender();

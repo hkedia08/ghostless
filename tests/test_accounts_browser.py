@@ -328,6 +328,53 @@ def test_account_journey_two_customers_sync_conflict_logout_and_delete(live):
     assert not desktop_errors and not phone_errors and not other_errors, (desktop_errors, phone_errors, other_errors)
 
 
+def test_outcome_insights_requires_consent_and_allows_withdrawal(live, monkeypatch):
+    from jobos import live_index
+    from jobos.saas import outcome_insights
+
+    browser, origin = live
+    page, errors = new_page(browser, origin, width=390, height=844)
+    sign_in(page, "pilot-user")
+    onboard(page, "Fixture")
+    page.locator("#accountBtn").click()
+    expect(page.get_by_role("button", name="Sign out")).to_be_visible()
+    panel = page.locator("#wsOutcomeInsights")
+    expect(panel).to_have_count(0)
+
+    at = outcome_insights.now() + timedelta(days=8)
+    monkeypatch.setattr(outcome_insights, "now", lambda: at)
+    monkeypatch.setenv("SAAS_OUTCOME_INSIGHTS", "1")
+    with monkeypatch.context() as catalog:
+        catalog.setattr(live_index, "load_public_catalog", lambda: [{"name": "Fable Labs"}])
+        RUNTIME.db.migrate()
+    posts = []
+    page.on("request", lambda r: posts.append(r.post_data_json)
+            if r.method == "POST" and r.url == origin + "/api/me/outcome-insights" else None)
+    page.goto(origin + "/?workspace=profile")
+    panel.locator(":scope > summary").press("Enter")
+    panel.get_by_text("Share an invitation (optional)").click()
+    panel.get_by_role("combobox", name="Employer").select_option("fable-labs")
+    panel.get_by_role("combobox", name="Time from application").select_option("week")
+    consent = panel.get_by_role("checkbox")
+    expect(consent).not_to_be_checked()
+    no_horizontal_overflow(page)
+    submit = panel.get_by_role("button", name="Share this report")
+    submit.click()
+    assert not posts
+    consent.check()
+    submit.click()
+    withdraw = panel.get_by_role("button", name=f"Withdraw {at:%Y-%m} report")
+    expect(withdraw).to_be_visible()
+    no_horizontal_overflow(page)
+    withdraw.click()
+    expect(panel.get_by_role("status")).to_have_text("Report withdrawn.")
+    expect(withdraw).to_have_count(0)
+    assert [body["action"] for body in posts] == ["share", "withdraw"]
+    page.get_by_role("button", name="Sign out").click()
+    expect(panel).to_have_count(0)
+    assert not errors, errors
+
+
 def test_workspace_moves_while_profile_is_open(live, monkeypatch):
     browser, origin = live
     page, errors = new_page(browser, origin, width=390, height=844)

@@ -10,27 +10,33 @@
 <link rel="stylesheet" href="/static/css/components.css?v={{assets}}">
 <link rel="stylesheet" href="/static/css/layout.css?v={{assets}}">
 <link rel="stylesheet" href="/static/css/responsive.css?v={{assets}}">
+<link rel="stylesheet" href="/static/css/tracker.css?v={{assets}}">
+<link rel="stylesheet" href="/static/css/discovery.css?v={{assets}}">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to results</a>
   <header class="nav"><div class="topbar">
     <!-- COMMAND_NAV -->
     <div class="nav-right">
-      <button class="seg-tab" id="navTracker" data-view="tracker">Tracker <span class="n" id="cnt-tracker">0</span></button>
       <button class="seg-tab" id="wsTab" data-command="workspace" hidden>Workspace <span class="n" id="cnt-inbox"></span></button>
       <details class="toolbox" id="toolbox">
         <summary>Tools <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="m2 4 4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></summary>
         <div class="tool-menu">
-      <button class="pill-btn" data-view="companies">Search companies</button>
-      <button class="pill-btn" data-command="rss" title="Copy filtered RSS feed URL for your feed reader or Slack/Discord">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/></svg>
-        <span>Copy filtered RSS feed</span>
-      </button>
-      <a class="pill-btn" id="exportCsv" href="/api/export/csv?min_score=0&limit=500" download="ghostless-jobs.csv" title="Export CSV (matching openings; up to 500 rows)">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-        Export matching openings
-      </a>
-          <p class="saved-search-note">CSV: up to 500 rows. Resume keywords and private tracker data stay on this browser.</p>
+          <a class="pill-btn" href="/check">Check URL</a>
+          <a class="pill-btn" href="/internships">Internships</a>
+          <button class="pill-btn" data-view="companies">Search companies</button>
+          <a class="pill-btn" href="/report">Report</a>
+          <div class="tool-exports">
+            <button class="pill-btn" data-command="rss" title="Copy filtered RSS feed URL for your feed reader or Slack/Discord">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 11a9 9 0 0 1 9 9M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/></svg>
+              Copy filtered RSS feed
+            </button>
+            <a class="pill-btn" id="exportCsv" href="/api/export/csv?min_score=0&limit=500" download="ghostless-jobs.csv" title="Export CSV (matching openings; up to 500 rows)">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
+              Export matching openings
+            </a>
+            <p class="saved-search-note">CSV includes up to 500 roles. Resume keywords and tracker data stay in this browser.</p>
+          </div>
         </div>
       </details>
       <button class="pill-btn primary" id="accountBtn" type="button" hidden data-command="account">Sign in</button>
@@ -40,6 +46,7 @@
   <div hidden id="livePill">
     <span id="liveDot"></span><span id="liveNote">Connecting live ATS…</span>
     <span id="cnt-jobs"></span><span id="cnt-ghost"></span><span id="cnt-comps"></span>
+    <span id="trackedCount">Roles tracked on this browser: <span id="cnt-tracker">0</span></span>
   </div>
 
   <main class="wrap">
@@ -49,7 +56,7 @@
       <div id="searchAlert" hidden><!-- SEARCH_ALERT --></div>
       <div class="sub-meta" id="subbar"></div>
       <section id="main" aria-label="Results" tabindex="-1">
-        <p class="empty" role="status">Loading openings…</p>
+        <div class="loading-rows" role="status"><span class="sr-only">Loading openings…</span></div>
         <noscript>Search and Match Resume require JavaScript. <a href="/companies">Browse companies</a></noscript>
       </section>
     </div>
@@ -77,6 +84,21 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+<template id="profileControls">
+  <div class="profile-settings">
+    <h2>Preferences</h2>
+    <button data-preference="theme">Appearance <span class="theme-sun">Use light theme</span><span class="theme-moon">Use dark theme</span></button>
+    <button data-preference="filters">Search filters <span>Location, dates and sorting</span></button>
+    <button data-preference="searches">Saved searches <span></span></button>
+    <h2>Alerts</h2>
+    <button data-preference="alerts">Email alerts <span>Set up in Discover</span></button>
+    <p>Choose a search, company or region. Email starts only after you confirm.</p>
+    <h2>Settings</h2>
+    <button data-command="resume">Manage resume <span>Local to this browser</span></button>
+    <button class="profile-account" data-preference="account">Workspace settings <span>Profile &amp; data</span></button>
+    <a href="/privacy">Privacy and data <span aria-hidden="true">↗</span></a>
+  </div>
+</template>
 <template id="companyAlert"><!-- COMPANY_ALERT --></template>
 <script type="importmap">/* MODULE_MAP */</script>
 <script type="application/json" id="skillLexiconData">/* SKILL_RULES */</script>

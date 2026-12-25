@@ -309,8 +309,8 @@ def test_versioned_assets_and_inert_lexicon(client, monkeypatch):
     payload = response.text.split('id="skillLexiconData">')[1].split("</script>")[0]
     assert marker not in response.text and json.loads(payload) == rules
     css = page.values("link", "rel", "stylesheet", "href")
-    assert set(css) == {f"/static/css/{name}.css?v={asset_version()}" for name in
-                       ("tokens", "components", "layout", "responsive")}
+    names = ("tokens", "components", "layout", "responsive", "tracker", "discovery")
+    assert css == [f"/static/css/{name}.css?v={asset_version()}" for name in names]
     for path in [*css, *page.values("script", "type", "module", "src"), "/static/js/inspector.js"]:
         asset = client.get(path)
         assert asset.status_code == 200 and asset.headers["x-content-type-options"] == "nosniff"

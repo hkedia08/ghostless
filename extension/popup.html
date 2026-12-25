@@ -21,15 +21,26 @@
           <span class="brand-sub">Job Age X-Ray</span>
         </div>
       </div>
-      <span class="version-pill">MV3 · v1.0</span>
+      <button id="savedBtn" type="button" class="btn-secondary" data-home disabled>Saved jobs</button>
+      <button id="backBtn" type="button" class="btn-secondary" hidden>Back</button>
     </header>
 
-    <section class="card" id="activeTabCard" aria-live="polite">
+    <p id="notice" role="status"></p>
+
+    <section class="card" id="activeTabCard" data-home>
       <div class="section-label">Active Tab</div>
-      <div id="activeTabBody" class="tab-status muted">Inspecting current tab…</div>
+      <div id="activeTabBody" class="tab-status muted" aria-live="polite">Inspecting current tab…</div>
+      <div id="listingActions" class="stack" hidden>
+        <p id="savedStatus" class="hint" role="status"></p>
+        <div class="action-row">
+          <button id="saveTab" type="button" class="primary-btn" disabled>Save job</button>
+          <button id="contactBtn" type="button" class="btn-secondary" disabled>Review contact fill</button>
+        </div>
+        <p id="fillHint" class="hint"></p>
+      </div>
     </section>
 
-    <section class="card">
+    <section class="card" data-home>
       <label class="section-label" for="urlInput">Instant ATS URL X-Ray</label>
       <form id="checkForm" class="check-form" novalidate>
         <input
@@ -43,12 +54,46 @@
           required
         >
         <button id="checkBtn" type="submit" class="primary-btn">X-Ray</button>
+        <button id="saveLink" type="button" class="btn-secondary" disabled>Save link</button>
       </form>
       <div class="hint">Supports Greenhouse, Ashby, Lever &amp; SmartRecruiters URLs</div>
       <div id="manualResult" class="result-slot" hidden aria-live="polite"></div>
     </section>
 
-    <section class="card controls-card">
+    <section class="card" id="savePanel" data-panel hidden>
+      <h1 tabindex="-1">Save this job</h1>
+      <p class="listing-url" id="saveUrl"></p>
+      <form id="saveForm" class="stack" autocomplete="off">
+        <label>Job title<input id="jobTitle" maxlength="200" required></label>
+        <label>Company<input id="jobCompany" maxlength="120" required></label>
+        <label>Location (optional)<input id="jobLocation" maxlength="120"></label>
+        <p class="hint">Public listing details only. Saved in this browser, not sent to Ghostless.</p>
+        <button class="primary-btn" type="submit">Save job</button>
+      </form>
+    </section>
+
+    <section class="card" id="savedPanel" data-panel hidden>
+      <h1 tabindex="-1">Saved jobs <span id="jobCount"></span></h1>
+      <p class="hint">Only in this browser. Mark applied yourself to flag repeats. Removing a job also clears its marker.</p>
+      <button id="exportJobs" type="button" class="primary-btn" disabled>Export for Tracker (.json)</button>
+      <p class="hint">Exports listing details only. Applied status stays here.</p>
+      <ul id="jobList" class="stack"></ul>
+    </section>
+
+    <section class="card" id="contactPanel" data-panel hidden>
+      <h1 id="contactTitle" tabindex="-1">Review contact fill</h1>
+      <p id="contactTarget" class="listing-url"></p>
+      <p id="contactStep" role="status"></p>
+      <div id="contactFields" class="stack"></div>
+      <p class="hint">Not saved by Ghostless. The site can read values once filled. Check the form and submit it yourself.</p>
+      <div class="action-row">
+        <button id="editFields" type="button" class="btn-secondary" hidden>Edit</button>
+        <button id="reviewFields" type="button" class="primary-btn" hidden>Review values</button>
+        <button id="fillFields" type="button" class="primary-btn" hidden disabled>Fill approved fields</button>
+      </div>
+    </section>
+
+    <section class="card controls-card" data-home>
       <div class="control-row">
         <div class="control-meta">
           <span class="control-title">Inline X-Ray Badges</span>
@@ -72,7 +117,7 @@
       </div>
     </section>
 
-    <footer class="footer">
+    <footer class="footer" data-home>
       <nav class="quick-links" aria-label="Ghostless quick links">
         <a id="linkOpenings" class="qlink" href="https://getghostless.vercel.app/?utm_source=chrome_ext&utm_medium=popup" target="_blank" rel="noopener noreferrer">Openings</a>
         <a id="linkCheck" class="qlink" href="https://getghostless.vercel.app/check?utm_source=chrome_ext&utm_medium=popup" target="_blank" rel="noopener noreferrer">Check URL</a>

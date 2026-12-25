@@ -110,10 +110,11 @@ class _AccountBodyLimit:
 
 
 def install(app: FastAPI) -> None:
-    from . import alerts
+    from . import alerts, outcome_insights
 
     app.include_router(router)
     app.include_router(alerts.router)
+    app.include_router(outcome_insights.router)
     app.add_middleware(_AccountBodyLimit)
 
     @app.middleware("http")

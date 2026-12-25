@@ -105,12 +105,12 @@ class Observation:
     company_closed_90d_count: int | None
 
     def summary(self) -> str:
-        text = f"First seen by Ghostless {self.observed_days}d ago"
-        relisted = self.reappearance_count + self.lineage_repost_count
-        if relisted:
-            text += f" · Relisted {relisted}×"
-        if self.company_median_close_days is not None:
-            text += f" · Company median time-to-close {self.company_median_close_days:g}d"
+        subject = "Matching title and location" if self.lineage_first_seen_at else "This ID"
+        text = f"{subject} first seen {self.observed_days}d ago"
+        if self.reappearance_count:
+            text += f" · Same ID reappeared {self.reappearance_count}×"
+        if self.lineage_repost_count:
+            text += f" · Relisted {self.lineage_repost_count}× (possible matches)"
         return text
 
 
@@ -364,24 +364,26 @@ def receipt(request: Request, ats: str, slug: str, job_id: str):
     tone = {"FRESH": "fresh", "ACTIVE": "active", "AGING": "warn",
             "GHOST": "refreshed" if refreshed else "bad"}.get(job.tier, "neutral")
     stats = "".join([
-        seo.stat("First published", job.published[:10]), seo.stat("Last updated", job.updated[:10]),
-        seo.stat("Days open", str(job.days_open) if job.days_open is not None else "", tone),
-        seo.stat("Checked", job.checked_at[:10]),
+        seo.stat("Employer posted", job.published[:10]),
+        seo.stat("ATS update", job.updated[:10] if job.updated > job.published else ""),
+        seo.stat("Age since posting (days)", str(job.days_open) if job.days_open is not None else "", tone),
+        seo.stat("Last successful verification", job.checked_at[:16].replace("T", " ") + " UTC"),
     ])
     # Reconstruct from the validated identity, never a user-supplied redirect or arbitrary ATS field.
     official = _LISTINGS[job.ats].format(slug=job.slug, job_id=job.job_id)
     observed = ""
     if job.history:
-        observed = f'<p class="history-note"><strong>{escape(job.history.summary())}</strong>'
-        if (job.days_open is not None and job.days_open <= 7 and job.history.lineage_repost_count
-                and job.history.observed_days > 30):
-            observed += (" The ATS date is recent, but a matching title and location previously left this feed. "
-                         "This may be a different opening.")
-        observed += " Disappearance from a feed does not confirm a hire.</p>"
+        observed = f'<details class="history-note"><summary>{escape(job.history.summary())}</summary><p>'
+        if job.history.lineage_repost_count:
+            observed += "A different ID with a matching title and location left the feed. It may be a separate opening. "
+        if job.history.updated_at_changes:
+            observed += f"ATS timestamp advances of at least 24 hours: {job.history.updated_at_changes}. "
+        observed += "Disappearance from a feed does not confirm a hire.</p></details>"
     body = f"""<span class="badge">{seo.PLATFORMS[job.ats]}</span>
         <h2 class="badge signal fx-{'refreshed' if refreshed else job.tier.lower()}">{escape(job.verdict)}</h2>
         <dl class="stats receipt-stats">{stats}</dl>
-        {observed}{seo.receipt_timeline(job.published, job.updated)}
+        {seo.receipt_timeline(job.published, job.updated, job.checked_at, job.history.first_seen_at if job.history else "")}
+        {observed}
         <p>ATS date signals, not proof of fake jobs. A refresh can be an edit.
         Confirm availability with the employer.</p>
         <div class="cta"><a class="action primary" href="{escape(official)}" target="_blank" rel="noopener noreferrer nofollow"

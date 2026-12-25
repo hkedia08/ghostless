@@ -13,7 +13,10 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .outcome_insights import OutcomeInsights
 
 MIGRATIONS: list[list[str]] = [
     [
@@ -380,6 +383,7 @@ class Database:
         self.billing = billing.load()
         self.email = email.load()
         self.public_origin = public_origin
+        self.outcomes: OutcomeInsights | None = None
         lowered = url.lower()
         self.postgres = lowered.startswith(("postgresql://", "postgres://"))
         self._url = url
@@ -448,6 +452,7 @@ class Database:
             finally:
                 conn.close()
         # Permit a cold connection on startup without lengthening request queues.
+        outcomes = None
         with self.tx(pool_timeout=10) as tx:
             if self.postgres:
                 # Serialize concurrent replicas applying the same migrations.
@@ -478,4 +483,9 @@ class Database:
                            " THEN discovered_boards.last_seen_at ELSE excluded.last_seen_at END")
                     tx.run("DELETE FROM discovered_boards WHERE slug<>LOWER(slug)")
                 tx.run("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)", (version, iso_now()))
+            if self.public_origin:
+                from .outcome_insights import OutcomeInsights
+
+                outcomes = OutcomeInsights.prepare(tx, self.public_origin, postgres=self.postgres)
+        self.outcomes = outcomes
         return SCHEMA_VERSION

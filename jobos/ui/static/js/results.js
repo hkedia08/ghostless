@@ -1,5 +1,7 @@
 import { ICON, S, esc, safeUrl } from './core.js';
-import { getLocalStatus, refreshTrackedListings, rememberOpeningsEntry, searchFilters, updateEmptySearchHint } from './storage.js';
+import { discoveryProblem, hasDiscoveryFilters, hideKeys, localHides, searchAlertSupported, strictFilterHelp } from './discovery.js';
+import { hiddenInBrowser, recordVisit } from './discovery-history.js';
+import { getLocalStatus, refreshTrackedListings, rememberOpeningsEntry, searchFilters, trackerKey, updateEmptySearchHint } from './storage.js';
 import { companyPath, freshRolesButton, medianLabel, spotlightStrip, statusVersion } from './job-actions.js';
 import {
   atsLabel, freshnessBadge, gradeClass, hasAtsDate, indexGrade, isExampleJob, listingLinks, locationLabel, monogram,
@@ -8,11 +10,24 @@ import {
 import { W, renderWorkspace } from './workspace.js';
 import { renderScoutResults } from './career-scout.js';
 import { pendingEdit, presets, renderDock, renderHero, updateFilterSummary, validSearchLength } from './search-ui.js';
-import { computeMatchesForJobs, readiness } from './resume-matcher.js';
+import { computeMatchesForJobs, readiness, renderMatchSummary } from './resume-matcher.js';
 import { initInspector } from './inspector.js';
+import { renderTracker, trackedStageButton } from './tracker.js';
 
 export let renderRequest = 0;
 let pendingSearch;
+let currentJobsPage;
+
+export function updateCsvLink(filters = searchFilters()) {
+  const csv = document.getElementById('exportCsv');
+  if (discoveryProblem() || !validSearchLength(S.q)) {
+    csv.removeAttribute('href');
+    return;
+  }
+  csv.href = '/api/export/csv?' + new URLSearchParams({
+    ...filters, sort: filters.sort === 'match' ? 'freshest' : filters.sort, min_score: 0, limit: 500,
+  });
+}
 
 function loadOpenings(params) {
   const url = '/api/jobs?' + params;
@@ -39,22 +54,15 @@ export function saveButton(status) {
 }
 
 export function renderJobCard(j, matchInfo, proof = '') {
-  const localSt = S.mode === 'live_index' ? getLocalStatus(j.job_hash) : (j.status || 'NEW');
+  const key = trackerKey(j);
+  const localSt = S.mode === 'live_index' ? getLocalStatus(key) : (j.status || 'NEW');
+  const stage = trackedStageButton(key, key !== j.job_hash);
   const {href, reference, review, fallback} = listingLinks(j);
   const availability = isExampleJob(j) ? 'Illustrative example, not a confirmed opening'
     : sourceCheckNote(j, true) || (!hasAtsDate(j) ? 'Original listing age is unknown' : '');
-  const displayScore = matchInfo ? matchInfo.score : 0;
-  const sbCls = displayScore >= 75 ? 'sb-hot' : (displayScore >= 55 ? 'sb-good' : (displayScore >= 35 ? 'sb-mid' : 'sb-check'));
-
-  const skillsHtml = matchInfo && (matchInfo.matched.length || matchInfo.missing.length)
-    ? `<div class="match-row">
-         ${matchInfo.matched.map(s => `<span class="tag t-skill-hit">✓ ${esc(s)}</span>`).join('')}
-         ${matchInfo.missing.slice(0,4).map(s => `<span class="tag t-skill-miss">+ ${esc(s)}</span>`).join('')}
-       </div>`
-    : '';
 
   return `
-  <article class="card job-card${S.view === 'jobs' ? ' gl-row' : ''}" data-job="${esc(j.job_hash)}" data-tracker-version="${esc(statusVersion(S.tracker[j.job_hash]))}">
+  <article class="card job-card${S.view === 'jobs' ? ' gl-row' : ''}" data-job="${esc(j.job_hash)}" data-tracker-version="${esc(statusVersion(S.tracker[key]))}">
     <div class="card-top">
         ${monogram(j.company_name)}
         <div class="job-info">
@@ -62,7 +70,6 @@ export function renderJobCard(j, matchInfo, proof = '') {
             <button class="comp-btn" data-company="${esc(j.company_name)}">${esc(j.company_name)}</button>
             ${j.domain ? `<span class="company-domain" title="${esc(j.domain)}">${esc(j.domain)}</span>` : ''}
             <span class="badge ats-pill">${esc(atsLabel(j.ats_type))}</span>
-            ${matchInfo ? `<span class="score-badge ${sbCls}" title="Local keyword similarity, not a hiring probability">${displayScore}%<small>keywords</small></span>` : ''}
           </div>
           <button class="role-btn" data-detail>${esc(j.title)}</button>
           <div class="comp-row">${locationLabel(j)}</div>
@@ -71,8 +78,9 @@ export function renderJobCard(j, matchInfo, proof = '') {
             ${reference ? `<span class="badge">Posting ref: ${esc(reference)}</span>` : ''}
             ${observationHistory(j, true)}
             ${salaryLabel(j)}
+            ${availability ? `<span class="availability-note">${esc(availability)}</span>` : ''}
           </div>
-          ${skillsHtml}
+          ${renderMatchSummary(j, matchInfo)}
           ${proof}
         </div>
     </div>
@@ -81,31 +89,37 @@ export function renderJobCard(j, matchInfo, proof = '') {
           : !href && !fallback ? '<span>Link unavailable</span>'
           : review ? '<button type="button" class="pill-btn apply-link" data-detail data-review-link>Review link</button>'
           : `<a class="pill-btn primary apply-link" href="${href}" target="_blank" rel="noopener noreferrer" data-event="apply">Direct Apply ${ICON.ext}<span class="sr-only"> at ${esc(j.company_name)} (opens in a new tab)</span></a>`}
-        ${saveButton(localSt)}
+        ${stage || saveButton(localSt)}
         <details class="job-more">
           <summary data-action="more" aria-label="More actions for ${esc(j.title)}"><span aria-hidden="true">⋯</span></summary>
           <div class="more-actions">
-        <a class="pill-btn" href="${esc(referrerUrl(j.company_name, j.location))}" target="_blank" rel="noopener noreferrer" data-event="referral_click" title="Find engineers &amp; recruiters at ${esc(j.company_name)}">
+        ${isExampleJob(j) ? '' : `<a class="pill-btn" href="${esc(referrerUrl(j.company_name, j.location))}" target="_blank" rel="noopener noreferrer" data-event="referral_click" title="Find engineers &amp; recruiters at ${esc(j.company_name)}">
           ${ICON.users} Referrer
-        </a>
-        <button class="pill-btn ${localSt==='APPLIED'?'matched':''}" data-set-status="${localSt==='APPLIED'?'NEW':'APPLIED'}" title="Mark Applied">
+        </a>`}
+        ${stage ? '' : `<button class="pill-btn ${localSt==='APPLIED'?'matched':''}" data-set-status="${localSt==='APPLIED'?'NEW':'APPLIED'}" title="Mark Applied">
           ${ICON.check} ${localSt==='APPLIED'?'Applied':'Done'}
-        </button>
+        </button>`}
         <button class="pill-btn" data-set-status="SKIPPED" title="Hide role">Hide role</button>
         ${W.authed && !isExampleJob(j) ? `<button class="pill-btn" data-ws="track" data-job="${esc(j.job_hash)}">Track in workspace</button>` : ''}
           </div>
         </details>
       </div>
     <div class="card-foot">
-      <button class="pill-btn subtle evidence-button" data-detail>Date evidence <span aria-hidden="true">↗</span></button>
-      ${availability ? `<span class="availability-note">${esc(availability)}</span>` : ''}
+      <button class="pill-btn subtle evidence-button" data-detail aria-haspopup="dialog" aria-controls="sheet" aria-label="Date evidence">
+        <span class="full-label">Date evidence</span><span class="short-label">Dates</span> ${ICON.ext}
+      </button>
     </div>
   </article>`;
 }
 
-export async function renderMain(preferredHash) {
+function loadingRows(message) {
+  return `<div class="loading-rows" role="status"><span class="sr-only">${esc(message)}</span></div>`;
+}
+
+export async function renderMain(preferredHash, {reusePage = false} = {}) {
   const m = document.getElementById('main');
   const request = ++renderRequest;
+  if (!reusePage) currentJobsPage = null;
   m.removeAttribute('aria-busy');
   if (S.view === 'workspace') {
     await renderWorkspace(m, request);
@@ -116,38 +130,45 @@ export async function renderMain(preferredHash) {
     return;
   }
   const filters = searchFilters();
-  const exportParams = new URLSearchParams({
-    ...filters, sort: S.sort === 'match' ? 'freshest' : S.sort, min_score: 0, limit: 500,
-  });
-  document.getElementById('exportCsv').href = '/api/export/csv?' + exportParams;
+  updateCsvLink(filters);
   updateFilterSummary();
 
   if (S.view === 'jobs') {
     const loadingMeta = document.getElementById('resultMeta');
+    const problem = discoveryProblem();
+    if (problem) {
+      S.loadedJobs = [];
+      if (loadingMeta) loadingMeta.textContent = 'Check your filters';
+      m.innerHTML = `<div class="empty" role="alert">${esc(problem.message)}
+        <div class="discovery-recovery"><button class="pill-btn" data-command="show-results">Review filters</button>
+        <button class="pill-btn" data-command="reset">Reset Filters</button></div></div>`;
+      return;
+    }
     if (!validSearchLength(S.q)) {
       S.loadedJobs = [];
       if (loadingMeta) loadingMeta.textContent = 'Shorten your search';
       m.innerHTML = '<div class="empty" role="alert">Use at most 160 characters and 10 search terms.</div>';
       return;
     }
-    m.setAttribute('aria-busy', 'true');
-    const active = document.activeElement;
-    if (m.contains(active) && active.matches('[data-command="broaden"], [data-command="clear-query"], [data-command="reset"]')) {
-      m.focus({preventScroll: true});
-    }
-    m.innerHTML = '<div class="empty">Checking current matches…<p class="saved-search-note">You can still edit or save this search.</p></div>';
-    if (loadingMeta) loadingMeta.textContent = 'Loading openings...';
-    const apiSort = S.sort === 'match' ? 'freshest' : S.sort;
     const groupingOverride = S.groupingOverride;
     const qs = new URLSearchParams({
-      q: S.q, loc: S.loc, freshness: S.freshness, company: S.company,
-      one_per_company: S.one_per_company, sort: apiSort, page: S.page,
-      page_size: S.sort === 'match' && S.resumeText ? 120 : 40,
-      status: 'NEW',
+      ...filters, sort: S.sort === 'match' ? 'freshest' : S.sort,
+      page: S.page, page_size: S.sort === 'match' && S.resumeText ? 120 : 40, status: 'NEW',
     });
+    // A browser-only toggle can re-filter this exact page without another request.
+    const cached = currentJobsPage?.query === qs.toString() ? currentJobsPage.response : null;
+    const active = document.activeElement;
+    if (m.contains(active) && active.matches('[data-command="broaden"], [data-command="clear-query"], [data-command="reset"], [data-remove-filter]')) {
+      m.focus({preventScroll: true});
+    }
+    if (!cached) {
+      m.setAttribute('aria-busy', 'true');
+      m.innerHTML = loadingRows('Checking current matches… You can still edit or save this search.');
+      if (loadingMeta) loadingMeta.textContent = 'Loading openings...';
+    }
     let res;
     try {
-      res = await loadOpenings(qs);
+      res = cached || await loadOpenings(qs);
       if (!Array.isArray(res.items) || !Number.isFinite(res.total) || !(res.page_size > 0)) {
         throw new Error('Invalid jobs response');
       }
@@ -162,39 +183,57 @@ export async function renderMain(preferredHash) {
       if (request === renderRequest) m.removeAttribute('aria-busy');
     }
     if (request !== renderRequest) return;
-    if (res.mode === 'live_index') rememberOpeningsEntry({...filters, groupingOverride}, res.items[0]);
     if (res.mode && res.mode !== S.mode) {
       S.mode = res.mode;
       renderDock();
     }
+    document.getElementById('localHides').hidden = S.mode !== 'live_index';
     if (res.mode === 'live_index') {
-      await refreshTrackedListings(res.items);
-      if (request !== renderRequest) return;
+      if (!cached) {
+        await refreshTrackedListings(res.items);
+        if (request !== renderRequest) return;
+        if (res.index_state === 'ready') recordVisit();
+        currentJobsPage = {query: qs.toString(), response: res};
+      }
+      rememberOpeningsEntry({...filters, ...localHides(), groupingOverride}, res.items[0]);
     }
     if (res.mode === 'demo' && !(S.liveMetrics?.example_jobs > 0)) {
       S.liveMetrics = { ...S.liveMetrics, example_jobs: res.total };
     }
     renderHero();
-    let items = res.items || [];
-    S.loadedJobs = items;
-
-    // Filter out locally hidden jobs in live_index mode
-    if (S.mode === 'live_index') {
-      items = items.filter(j => getLocalStatus(j.job_hash) !== 'SKIPPED');
-    }
+    const local = S.mode === 'live_index' && hideKeys.some(key => S[key]);
+    let items = S.mode === 'live_index'
+      ? res.items.filter(j => !hiddenInBrowser(j.job_hash, S.tracker[trackerKey(j)])) : res.items;
+    const hidden = res.items.length - items.length;
 
     const matchMap = computeMatchesForJobs(items);
     if (S.sort === 'match' && S.resumeText) {
       items = [...items].sort((a, b) => (matchMap.get(b.job_hash)?.score || 0) - (matchMap.get(a.job_hash)?.score || 0));
     }
+    S.loadedJobs = items;
 
     const rm = document.getElementById('resultMeta');
     if (rm) {
       const suffix = S.resumeText && S.sort === 'match' ? ' · Ranked by local resume keywords' : S.sort === 'match' ? ' · No resume loaded; showing recent dates first' : '';
-      rm.textContent = `${(res.total || 0).toLocaleString()} matching roles${S.company ? ' at ' + S.company : ''}${suffix}`;
+      const counts = local || hidden ? ` before local filters · ${items.length} shown, ${hidden} hidden on this page` : '';
+      rm.textContent = `${res.total.toLocaleString()} matching roles${S.company ? ' at ' + S.company : ''}${counts}${suffix}`;
     }
 
+    const totalPages = Math.max(1, Math.ceil(res.total / res.page_size));
+    const pager = `<div class="pager tnum">
+      <span>Page ${S.page} of ${totalPages}</span>
+      <div class="card-actions">
+        <button class="pill-btn" ${S.page<=1?'disabled':''} data-page="-1">Previous</button>
+        <button class="pill-btn" ${S.page>=totalPages?'disabled':''} data-page="1">Next</button>
+      </div>
+    </div>`;
     if (!items.length) {
+      if (hidden) {
+        m.innerHTML = `<div class="empty" role="status"><strong>All roles on this page are hidden on this browser.</strong>
+          ${local ? '<div class="discovery-recovery"><button class="pill-btn" data-remove-filter="local">Clear local filters</button></div>' : ''}
+          <p>Roles hidden individually stay in Tracker under Hidden.</p></div>${pager}`;
+        return;
+      }
       if (res.mode === 'live_index' && res.index_state !== 'ready') {
         const indexing = res.index_state === 'indexing';
         m.innerHTML = `<div class="empty" role="status">
@@ -206,13 +245,18 @@ export async function renderMain(preferredHash) {
         if (rm) rm.textContent = indexing ? 'Waiting for indexed listings' : 'No live listings available';
         return;
       }
+      if (S.page > totalPages) {
+        m.innerHTML = `<div class="empty" role="status">Results changed. This page is no longer available.
+          <button class="pill-btn" data-page="${1 - S.page}">Go to first page</button></div>`;
+        return;
+      }
       m.innerHTML = `<div class="empty" role="status"><strong>No roles match these filters.</strong>
-        <p>Try fewer words or another city. Every search word must match.</p>
+        ${strictFilterHelp() || '<p>Try fewer words or another city. Every search word must match.</p>'}
         <p class="saved-search-note" id="emptySearchHint"></p>
         <div class="card-actions" style="justify-content:center;flex-wrap:wrap">
-          ${S.company || S.loc || S.freshness || S.one_per_company ? '<button class="pill-btn" data-command="broaden">Keep query, clear filters</button>' : ''}
+          ${S.company || S.loc || S.freshness || S.one_per_company || hasDiscoveryFilters() ? '<button class="pill-btn" data-command="broaden">Keep query, clear filters</button>' : ''}
           ${S.q ? '<button class="pill-btn" data-command="clear-query">Clear query, keep filters</button>' : ''}
-          ${S.q || S.company || S.loc ? '<button class="pill-btn" data-search-alert>Email me new ≤72h matches</button>' : ''}
+          ${searchAlertSupported() && (S.q || S.company || S.loc) ? '<button class="pill-btn" data-search-alert>Email me new ≤72h matches</button>' : ''}
           ${S.mode === 'live_index' ? '<a class="pill-btn" href="/companies#request-board">Request a missing company</a>' : ''}
           <button class="pill-btn" data-command="reset">Reset Filters</button>${presets}
         </div>
@@ -221,7 +265,6 @@ export async function renderMain(preferredHash) {
       return;
     }
 
-    const totalPages = Math.max(1, Math.ceil((res.total || 0) / res.page_size));
     const cards = items.map(j => renderJobCard(j, matchMap.get(j.job_hash))).join('');
     const inspectable = items.every(j => !isExampleJob(j));
     m.innerHTML = readiness(items, matchMap) + (inspectable ? `
@@ -230,17 +273,11 @@ export async function renderMain(preferredHash) {
         <aside id="inspector" aria-labelledby="inspectorTitle"></aside>
       </div>` : cards) + `
       <p class="results-note">Listing ages and work modes are signals, not hiring guarantees. Confirm availability with employers before applying.</p>
-      <div class="pager tnum">
-        <span>Page ${S.page} of ${totalPages}</span>
-        <div class="card-actions">
-          <button class="pill-btn" ${S.page<=1?'disabled':''} data-page="-1">Previous</button>
-          <button class="pill-btn" ${S.page>=totalPages?'disabled':''} data-page="1">Next</button>
-        </div>
-      </div>`;
+      ${pager}`;
     if (inspectable) initInspector(preferredHash);
   } else if (S.view === 'ghost-index') {
     S.ghostData = null;
-    m.innerHTML = '<div class="empty" role="status">Loading the Ghost Index...</div>';
+    m.innerHTML = loadingRows('Loading the Ghost Index…');
     const qs = new URLSearchParams({
       q: S.ghostQ, sort: S.ghostSort, min_jobs: S.ghostMinJobs, limit: 500,
     });
@@ -325,17 +362,10 @@ export async function renderMain(preferredHash) {
         </table>
       </div>`;
   } else if (S.view === 'tracker') {
-    let items = [];
-    if (S.mode === 'live_index') {
-      items = Object.values(S.tracker)
-        .filter(v => v && v.status === S.trackerTab && v.job)
-        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
-        .map(v => v.job);
-    } else {
-      const res = await fetch(`/api/jobs?status=${encodeURIComponent(S.trackerTab)}&page_size=100`).then(r => r.json());
-      if (request !== renderRequest) return;
-      items = res.items || [];
-    }
+    if (S.mode === 'live_index') return renderTracker(m);
+    const res = await fetch(`/api/jobs?status=${encodeURIComponent(S.trackerTab)}&page_size=100`).then(r => r.json());
+    if (request !== renderRequest) return;
+    const items = res.items || [];
     S.loadedJobs = items;
     const matchMap = computeMatchesForJobs(items);
     const rm = document.getElementById('resultMeta');
@@ -344,7 +374,7 @@ export async function renderMain(preferredHash) {
       ? items.map(j => renderJobCard(j, matchMap.get(j.job_hash))).join('')
       : `<div class="empty">No ${S.trackerTab.toLowerCase()} roles yet. Save or mark roles from Openings to track them privately here.</div>`;
   } else {
-    m.innerHTML = '<div class="empty" role="status">Loading companies...</div>';
+    m.innerHTML = loadingRows('Loading companies…');
     const qs = new URLSearchParams({ q: S.compQ, has_jobs: S.compHasJobs, page: S.page, page_size: 60 });
     let res;
     try {

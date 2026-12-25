@@ -3,7 +3,7 @@
   "name": "Ghostless — Job Listing Age X-Ray",
   "short_name": "Ghostless",
   "version": "1.0.0",
-  "description": "See public job age signals, update gaps and company grades on ATS listings, LinkedIn Jobs and Indeed.",
+  "description": "X-Ray listing dates, save ATS jobs locally, spot repeat applications and review contact fields before filling. Never submits.",
   "homepage_url": "https://getghostless.vercel.app",
   "minimum_chrome_version": "116",
   "icons": {
@@ -49,8 +49,18 @@
         "https://in.indeed.com/*"
       ],
       "js": [
+        "ats.js",
         "content.js"
       ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://boards.greenhouse.io/*",
+        "https://job-boards.greenhouse.io/*",
+        "https://jobs.lever.co/*"
+      ],
+      "js": ["contact.js"],
       "run_at": "document_idle"
     }
   ],

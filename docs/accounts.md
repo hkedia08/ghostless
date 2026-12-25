@@ -189,7 +189,7 @@ Enable background checks and digests separately. Each scheduled batch combines n
 - Server-side sessions: random token stored only as a SHA-256 hash, 30-day absolute and 7-day idle expiry, revoked on sign-out and deletion, rotated at sign-in.
 - Cookies: `HttpOnly`, `Secure`, `SameSite=Lax`, host-only (`Path=/`, no domain). On HTTPS origins they are `__Host-` prefixed; on the loopback development origins above the prefix is omitted but they stay `Secure` (browsers treat `localhost` and `*.localhost` as secure contexts).
 - Every signed-in write requires `Origin == SAAS_PUBLIC_ORIGIN` and a per-session `X-CSRF-Token`. Provider webhook requests use raw-body signature verification instead.
-- All account data is keyed by verified issuer + subject + product (`ghostless`) and every query is scoped to the signed-in account on the server.
+- Account data is keyed by verified issuer + subject + product (`ghostless`). Individual reads and writes are scoped to the signed-in account on the server. Employer insights show only groups meeting the privacy threshold within the same product and issuer.
 - Concurrent devices: every write for an account first takes a lock on that account's row (`SELECT … FOR NO KEY UPDATE` on Postgres; SQLite allows one writer at a time), and versioned updates are additionally conditional on `version = base_version`. Lost updates, duplicate scouts and exceeding per-account limits are therefore impossible even across processes. Simultaneous first sign-ins of one identity converge on one account through an upsert.
 - Private responses (`/auth/*`, `/api/account`, `/api/me/*`) are `Cache-Control: no-store`. Logs never include tokens, codes, subjects or cookies.
 
@@ -209,6 +209,7 @@ Enable background checks and digests separately. Each scheduled batch combines n
 | `POST /api/me/scouts/{id}/check`, `GET /api/me/scouts/{id}/matches` | Check now (30 s cooldown) and view current matches. |
 | `GET /api/me/inbox`, `POST /api/me/inbox/read`, `DELETE /api/me/inbox/{id}` | Inbox, read state and dismiss. |
 | `GET /api/me/tracked`, `PUT/DELETE /api/me/tracked/{job_hash}` | Tracked roles (`base_version` for conflicts). |
+| `GET/POST /api/me/outcome-insights` | Private preview only: read grouped invitations and your report months, explicitly share one report or withdraw it. No query parameters. |
 | `POST /api/me/feedback` | Feedback (idea, problem or praise). |
 | `GET /api/me/export` | Download Ghostless account data as JSON, twice per minute per account. |
 | `POST /api/me/delete` | Delete everything; body must be `{"confirm": "delete my ghostless data"}`. |
@@ -231,6 +232,51 @@ Account request bodies are limited to 64 KiB. Login and export rate limits are p
 - Criteria are stored in the compact `a,b` form, the same 160-character limit that RSS links use.
 - In addition to the plan limits above: 2,000-character notes, 500 kept read inbox items, 10 feedback messages per day (1,000 characters).
 - In live mode only the elected owner runs scheduled Scout and guest alert checks every `SAAS_INBOX_CHECK_MINUTES`, outside ingestion and only on an applied, synchronized revision. Account and recipient deduplication still applies. This is not an exactly-once guarantee for a message already in flight to a provider. Non-live Workspace checks remain process-local.
+
+## Employer insights (isolated preview)
+
+**Off by default; not available for production collection.** Only a configured
+Workspace with `SAAS_OUTCOME_INSIGHTS=1` and a loopback `SAAS_PUBLIC_ORIGIN`
+(including `ghostless.localhost`) can collect or show groups. Use synthetic
+fixtures and a disposable account database only. Restart all replicas together.
+The pilot creates two additive, versioned tables under the startup migration
+lock on SQLite or PostgreSQL, not a new shared history version. With the flag
+off, no pilot tables are created. An existing pilot store stays available for
+private export and withdrawal, not new reports or group results.
+
+The signed-in `GET /api/account` response advertises `outcome_insights: true`
+only for the preview or to withdraw an existing report. Opening **Workspace →
+Profile & data → Employer insights** does not enroll anyone. Share only if you
+received an interview invitation this UTC month as the first substantive reply
+to your own application. Ignore automatic receipts; skip uncertain cases.
+Check the consent box and choose
+**Share this report** for that report alone. Neither metrics, email, sign-in
+nor any past or future tracker action grants consent. There is no import.
+
+To share, POST JSON (512 bytes maximum) with only `action: "share"`,
+`consent: true`, `notice: "first-interview-invitation-v1"`, the current
+`month` (`YYYY-MM`), a `company`
+slug from the local catalog and a `wait` from application to invitation:
+`week` (0–7 days), `month` (8–30) or `later` (31+). The report links these
+choices to your account. No exact dates, job IDs, links, contacts, messages,
+notes or résumé content are accepted. Do not log request bodies. Both actions
+require the Workspace Origin and CSRF token. Accounts must be seven days old
+to share, with one report across all companies per UTC month.
+
+**Withdraw** sends only `action: "withdraw"` and `month`. It deletes your
+report immediately; the next read recomputes results. Already viewed results
+cannot be recalled. The separate account/month quota remains to prevent replay.
+Export includes your reports and quota months. Account deletion removes both.
+Rows older than the previous month are excluded from results and purged on
+the next enabled startup or successful share; an idle or paused store may
+retain them until then. Use withdrawal or deletion for immediate removal.
+
+Results cover the previous **complete UTC reply month** only. Each company
+and wait range needs at least **10 distinct accounts**; counts are banded
+(10–19, 20–49, 50+). No totals, custom cuts, rates or individual results are
+published. Accounts are not verified unique people. Reports are voluntary,
+unverified and limited to invitations, not a typical wait for all applicants
+or proof of hiring intent. A missing group says nothing about an employer.
 
 ## Metrics and feedback
 

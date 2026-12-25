@@ -18,11 +18,12 @@ from datetime import datetime, UTC
 from email.utils import format_datetime
 from html import escape as html_escape
 from pathlib import Path
+from typing import Annotated
 from urllib.parse import urlencode
 from xml.sax.saxutils import escape as xml_escape
 
 import anyio
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -61,7 +62,7 @@ from .live_index import (
     initialize_public_index,
 )
 from .scanner import fetch_feed, listing_identity, make_job_hash, normalize_location, run_full_scan, score_job, search_terms
-from . import __version__, admin_routes, analytics, cards, checker, company_requests, ext_api, history, inventory, saas, scout, scout_ai, seo
+from . import __version__, admin_routes, analytics, cards, checker, company_requests, discovery, ext_api, history, inventory, saas, scout, scout_ai, seo
 from .saas.billing import monthly_prices
 from .seo import _public_base_url
 
@@ -401,6 +402,8 @@ async def _daily_scheduler_loop():
 
 
 _SEARCH_PREDICATE = "search_match(?, j.title, j.company_name, j.location, c.domain, j.department)"
+_DiscoveryQuery = Annotated[discovery.Filters, Depends()]
+_NO_FILTERS = discovery.Filters()
 
 
 def _build_jobs_where(
@@ -415,6 +418,7 @@ def _build_jobs_where(
     min_score: int = 0,
     only_new: bool = False,
     company: str = "",
+    filters: discovery.Filters = _NO_FILTERS,
 ) -> tuple[str, list]:
     if len(q) > 160 or len(q.split(maxsplit=10)) > 10:
         raise HTTPException(422, "Search must contain at most 160 characters and 10 terms.")
@@ -479,6 +483,10 @@ def _build_jobs_where(
             "(j.region = 'Remote' OR LOWER(j.work_mode) = 'remote' OR LOWER(j.location) LIKE '%remote%' OR LOWER(j.location) LIKE '%anywhere%' OR LOWER(j.location) LIKE '%worldwide%' OR LOWER(j.location) LIKE '%global%')"
         )
 
+    try:
+        filters.append_to(where, params)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     return " AND ".join(where), params
 
 
@@ -576,6 +584,7 @@ def _seo_metadata(path: str) -> str:
     canonical, image = html_escape(canonical), html_escape(base + "/og-image.png")
     metadata = [
         f'<meta name="ghostless-origin" content="{html_escape(base)}" />',
+        f'<meta name="ghostless-mode" content="{_runtime_mode()}" />',
         f'<link rel="alternate" type="application/rss+xml" title="Ghostless Fresh Jobs RSS" href="{html_escape(base)}/api/feed.xml?freshness=no_ghost" />',
         f"<title>{title}</title>",
         f'<meta name="description" content="{description}" />',
@@ -858,6 +867,7 @@ def api_rss_feed(
     tier: str = "",
     segment: str = Query("", pattern="^(internships)?$"),
     limit: int = Query(50, ge=1, le=200),
+    filters: _DiscoveryQuery = _NO_FILTERS,
 ):
     if not analytics.is_bot(request, rss=True):
         saas.RUNTIME.record_event("rss_fetches")
@@ -871,9 +881,11 @@ def api_rss_feed(
         freshness=freshness,
         min_score=min_score,
         company=company,
+        filters=filters,
     )
     conn = get_conn()
     try:
+        discovery.register(conn, where_sql)
         if segment:
             where_sql += " AND student_role(j.title)"
         cursor = conn.execute(
@@ -917,6 +929,9 @@ def api_rss_feed(
         if v
     }
     query_pairs["freshness"] = freshness
+    query_pairs.update({key: str(value) for key, value in vars(filters).items() if value not in (None, "")})
+    if limit != 50:
+        query_pairs["limit"] = str(limit)
     self_url = f"{base}/api/feed.xml" + (f"?{urlencode(query_pairs)}" if query_pairs else "")
     title_parts = ["Ghostless Internships & New Grad Roles" if segment else "Ghostless Fresh Jobs"]
     if q:
@@ -998,6 +1013,7 @@ def api_export_csv(
     company: str = "",
     one_per_company: bool = False,
     sort: str = "score",
+    filters: _DiscoveryQuery = _NO_FILTERS,
 ):
     saas.RUNTIME.throttle("csv", client_ip(request), 10)
     if _is_live_index():
@@ -1005,6 +1021,7 @@ def api_export_csv(
     where_sql, params = _build_jobs_where(
         q=q, tier=tier, loc=loc, lane=lane, status=status, freshness=freshness,
         hide_applied=hide_applied, min_score=min_score, only_new=only_new, company=company,
+        filters=filters,
     )
     columns = (
         "company_name", "tier", "title", "location", "region", "work_mode", "fit_score", "fit_label",
@@ -1152,6 +1169,7 @@ def _query_job_rows(
     one_per_company: bool, limit: int, offset: int = 0,
 ) -> tuple[list[dict], int]:
     """Keep opening pages and filtered exports on identical ordering and grouping."""
+    filtered = discovery.register(conn, where_sql)
     source = f"FROM jobs j JOIN companies c ON c.name = j.company_name WHERE {where_sql}"
     key = "j.rowid"
     if one_per_company:
@@ -1184,7 +1202,7 @@ def _query_job_rows(
         if sort != "company":
             order_sql = f"{RETAINED_SQL}, {order_sql}"
         # Plain browsing has no text callbacks or grouping to amortize a full window sort.
-        if _SEARCH_PREDICATE not in where_sql:
+        if not filtered and _SEARCH_PREDICATE not in where_sql:
             total = conn.execute(f"SELECT COUNT(*) {source}", params).fetchone()[0]
             rows = conn.execute(f"SELECT {cols} {source} ORDER BY {order_sql} LIMIT ? OFFSET ?",
                                 params + [limit, offset])
@@ -1410,6 +1428,7 @@ def api_jobs(
     sort: str = "score",
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=10, le=200),
+    filters: _DiscoveryQuery = _NO_FILTERS,
 ):
     where_sql, params = _build_jobs_where(
         q=q,
@@ -1422,6 +1441,7 @@ def api_jobs(
         min_score=min_score,
         only_new=only_new,
         company=company,
+        filters=filters,
     )
 
     if q.strip() and not _is_bot_request(request):

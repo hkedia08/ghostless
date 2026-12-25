@@ -1,0 +1,96 @@
+.tracker-toolbar, .tracker-filters, .tracker-links, .tracker-insights, .tracker-actions {
+  display:flex; flex-wrap:wrap; align-items:center; gap:6px; min-width:0;
+}
+.tracker-toolbar { justify-content:space-between; margin-bottom:10px }
+.job-card .tracker-stage, #inspector .tracker-stage {
+  min-width:44px; white-space:normal; overflow-wrap:anywhere; text-decoration:underline; text-underline-offset:3px;
+}
+.tracker-filters .chip { gap:7px; padding-inline:10px; border-radius:var(--radius-pill); background:transparent }
+.tracker-filters .chip span { color:var(--text-2) }
+.tracker-filters .chip[aria-pressed=true] { color:var(--on-accent); background:var(--accent) }
+.tracker-filters .chip[aria-pressed=true] span { color:inherit }
+.tracker-filters [data-journey-filter=DUE] { color:var(--amber); border-color:currentColor }
+.tracker-insights {
+  gap:0 24px; margin-bottom:12px; padding-inline:14px; border-block:1px solid var(--hairline);
+  font-size:13px; color:var(--text-2);
+}
+.tracker-insights details { max-width:100%; min-width:0 }
+.tracker-insights details[open] { flex:1 0 100% }
+.tracker-insights summary, .tracker-private summary {
+  cursor:pointer; min-height:44px; padding:12px 0; font-weight:620; color:var(--text);
+}
+.tracker-insights p { margin:0 0 12px; max-width:76ch }
+.tracker-table { margin-bottom:14px; overflow-x:auto }
+.tracker-table table { width:100%; border-collapse:collapse; color:var(--text); text-align:right }
+.tracker-table caption { text-align:left; font-weight:700; color:var(--sky) }
+.tracker-table th, .tracker-table td { padding:9px; border-bottom:1px solid var(--hairline); white-space:nowrap }
+.tracker-table th:first-child { text-align:left; min-width:140px; overflow-wrap:anywhere; white-space:normal }
+.tracker-table td:nth-child(5) { font-weight:700; background:var(--surface-2) }
+
+.tracker-row.job-card {
+  align-items:center; gap:0 16px; padding:8px 16px; margin-bottom:8px;
+  overflow-wrap:anywhere; font-size:13px; color:var(--text-2);
+}
+.tracker-role { min-width:0 }
+.tracker-role .role-btn { display:block; margin:0; line-height:1.3 }
+.tracker-role .role-btn:hover, .tracker-links .text-action:hover { text-decoration:underline; text-underline-offset:4px }
+.tracker-reminder { display:inline-block; padding:2px 8px; border-radius:7px; background:var(--surface-2) }
+.tracker-warning, .tracker-reminder.due { color:var(--amber); font-weight:600; margin:4px 0 0 }
+.tracker-reminder.due { background:var(--amber-soft) }
+.tracker-steps { display:flex; gap:6px; align-items:center; min-width:0 }
+.tracker-steps .select { flex:1 1 auto; border-color:var(--hairline-strong); color:var(--text) }
+.tracker-steps .primary { white-space:normal; max-width:145px }
+.tracker-steps .job-more .more-actions { width:min(220px, 80vw) }
+.tracker-links { grid-column:1/-1; gap:0 16px; font-size:12px; color:var(--text-3) }
+.tracker-links .text-action { padding-inline:0; font-weight:600 }
+.tracker-links [data-action] { margin-left:auto }
+.tracker-links [data-action=reject] { color:var(--text-2) }
+.tracker-links [data-action=save] { color:var(--green); border:0 }
+.tracker-links [data-action=save] svg { fill:currentColor }
+.tracker-list :focus-visible, .tracker-private :focus-visible { outline:3px solid var(--sky); outline-offset:2px }
+
+#sheet:has(.tracker-private) .sheet-hdr > div { max-height:25vh; overflow:auto }
+.tracker-private { flex:none; min-width:0; width:100%; font-size:14px; overflow-wrap:anywhere }
+.tracker-private p { font-size:13px; color:var(--text-2); margin:0 0 12px }
+.tracker-private details { border-top:1px solid var(--hairline) }
+.tracker-private details[open] { padding-bottom:12px }
+.tracker-private label { display:block; margin:0 0 10px; font-weight:600; min-width:0; font-size:13px }
+.tracker-private :is(input:not([type=checkbox]), select, textarea) {
+  display:block; width:100%; max-width:100%; min-height:44px; min-width:0; padding:10px; margin-top:4px;
+  border:1px solid var(--hairline-strong); background:var(--well); color:var(--text); border-radius:var(--radius-sm);
+  font:400 15px/1.4 var(--font); resize:vertical;
+}
+.tracker-private fieldset { margin:4px 0 12px; padding:10px; min-width:0; border:1px solid var(--hairline); border-radius:12px }
+.tracker-private legend { color:var(--text-2); font-size:12px }
+.tracker-private fieldset .text-action { padding:0 }
+.tracker-pair { display:grid; gap:0 12px; grid-template-columns:repeat(2,minmax(0,1fr)) }
+.tracker-private label.tracker-check, .tracker-review label {
+  display:flex; align-items:center; gap:10px; cursor:pointer; font-weight:500; min-height:44px; margin:0;
+}
+.tracker-private input[type=checkbox] { width:19px; height:19px; flex:none; accent-color:var(--accent) }
+.tracker-actions {
+  position:sticky; bottom:0; background:var(--surface); padding-block:12px;
+  border-top:1px solid var(--hairline-strong); margin-top:12px;
+}
+.tracker-actions p { margin:0; flex:1 1 160px }
+.tracker-private :is(input,textarea,button,select,summary) { scroll-margin-bottom:110px }
+.tracker-review { list-style:none; padding:0; margin:0 }
+.tracker-review li { border-top:1px solid var(--hairline); padding:10px 0 }
+.tracker-review small { display:block; color:var(--text-2); font-size:12px }
+.tracker-review span { min-width:0 }
+
+@media (max-width:760px) {
+  .tracker-row.job-card { grid-template-columns:minmax(0,1fr); gap:8px; padding:8px 12px }
+  .tracker-steps .primary { flex:1 1 110px; padding:6px 8px; font-size:12px }
+  .tracker-steps .select { padding-inline:6px; flex-basis:106px }
+  .tracker-links { gap:0 12px }
+  .tracker-filters { gap:4px }
+  .tracker-filters .chip { padding-inline:8px; gap:4px }
+  .tracker-insights { padding:0 }
+  .tracker-private :is(input:not([type=checkbox]), select, textarea) { font-size:16px }
+}
+@media (max-width:440px) {
+  .tracker-pair { grid-template-columns:minmax(0,1fr) }
+  .tracker-steps .primary { max-width:42% }
+  .tracker-links { font-size:11.5px }
+}

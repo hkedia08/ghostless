@@ -22,17 +22,7 @@
   const FLUSH_DEBOUNCE_MS = 400;
   const MUTATION_DEBOUNCE_MS = 350;
 
-  const DIRECT_ATS_HOSTS = {
-    "boards.greenhouse.io": "greenhouse",
-    "job-boards.greenhouse.io": "greenhouse",
-    "jobs.ashbyhq.com": "ashby",
-    "jobs.lever.co": "lever",
-    "jobs.smartrecruiters.com": "smartrecruiters",
-  };
-
-  const UUID_RE = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
-  const NUMERIC_RE = /^[0-9]{1,30}$/;
-  const SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
+  const { hosts: DIRECT_ATS_HOSTS, parseAtsUrl: parseDirectAtsHref } = globalThis.GhostlessAts;
 
   let currentPrefs = {
     apiBase: DEFAULT_API_BASE,
@@ -1127,39 +1117,6 @@
   /* Direct ATS Adapter (Greenhouse, Ashby, Lever, SmartRecruiters)     */
   /* ------------------------------------------------------------------ */
 
-  function parseDirectAtsHref(rawUrl) {
-    let u;
-    try {
-      u = new URL(rawUrl);
-    } catch {
-      return null;
-    }
-    if (u.protocol !== "https:" || u.port || u.username || u.password) return null;
-    const host = u.hostname.toLowerCase();
-    const ats = DIRECT_ATS_HOSTS[host];
-    if (!ats) return null;
-    const segs = u.pathname.replace(/\/+$/, "").split("/").filter(Boolean);
-
-    if (ats === "greenhouse" && segs.length >= 3 && segs[1] === "jobs") {
-      if (SLUG_RE.test(segs[0]) && NUMERIC_RE.test(segs[2])) {
-        return { ats, slug: segs[0], job_id: segs[2] };
-      }
-    }
-    if ((ats === "ashby" || ats === "lever") && segs.length >= 2) {
-      if (SLUG_RE.test(segs[0]) && UUID_RE.test(segs[1])) {
-        return { ats, slug: segs[0], job_id: segs[1].toLowerCase() };
-      }
-    }
-    if (ats === "smartrecruiters" && segs.length >= 2) {
-      const rawId = segs[1];
-      const jobId = /^[0-9]+-[A-Za-z0-9-]+$/.test(rawId) ? rawId.split("-")[0] : rawId;
-      if (SLUG_RE.test(segs[0]) && NUMERIC_RE.test(jobId)) {
-        return { ats, slug: segs[0], job_id: jobId };
-      }
-    }
-    return null;
-  }
-
   function findPrimaryHeading() {
     const selectors = [
       "h1.app-title",
@@ -1439,7 +1396,8 @@
     const links = rootEl.querySelectorAll("a[href^='https://']");
     for (const a of links) {
       const href = a.getAttribute("href") || "";
-      if (parseDirectAtsHref(href)) return href.split(/[?#]/)[0];
+      const job = parseDirectAtsHref(href);
+      if (job) return job.canonical_url;
     }
     return "";
   }

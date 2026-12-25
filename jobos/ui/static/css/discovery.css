@@ -1,0 +1,130 @@
+#filtersPanel .filter-content {
+  grid-template-columns:minmax(0,1fr);
+  gap:14px;
+}
+#filtersPanel .field-label { min-width:0 }
+#discoveryFields {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) minmax(0,2fr);
+  gap:16px 24px;
+  padding-top:14px;
+  border-top:1px solid var(--hairline);
+  font-size:13px;
+}
+#discoveryFields fieldset {
+  min-inline-size:0;
+  margin:0;
+  padding:0;
+  border:0;
+}
+#discoveryFields legend {
+  padding:0;
+  margin:0 0 6px;
+  font-weight:650;
+}
+#discoveryFields p {
+  color:var(--text-2);
+  font-size:12px;
+  margin:5px 0 0;
+  overflow-wrap:anywhere;
+}
+#discoveryFields p:empty { display:none }
+#discoveryFields .discovery-wide { grid-column:1 / -1 }
+#discoveryFields .discovery-inputs {
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:10px;
+}
+#discoveryFields .discovery-inputs label {
+  min-width:0;
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  gap:5px;
+  font-size:12px;
+  font-weight:550;
+  color:var(--text-2);
+}
+#discoveryFields :is(.select, input[type=text]) {
+  background:var(--well);
+  color:var(--text);
+  font:400 14px/1.4 var(--font);
+  border:1px solid var(--hairline-strong);
+  border-radius:var(--radius-sm);
+  padding:8px 10px;
+  width:100%;
+  min-width:0;
+  min-height:44px;
+}
+#discoveryFields :focus-visible { outline:2px solid var(--fl-accent,var(--text)); outline-offset:2px }
+#discoveryFields [aria-invalid="true"] { border-color:var(--red) }
+#discoveryFields #discoveryError { color:var(--red); font-weight:600 }
+#discoveryFields #activityWarning { color:var(--amber) }
+#discoveryFields .discovery-checks, #filtersPanel .discovery-actions, #main .discovery-recovery {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:4px 16px;
+}
+#discoveryFields .discovery-check {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  min-height:44px;
+  cursor:pointer;
+}
+#discoveryFields .discovery-check:has(:disabled) { color:var(--text-2); cursor:default }
+#discoveryFields .discovery-check input {
+  flex:none;
+  width:18px;
+  height:18px;
+  margin:0;
+  accent-color:var(--fl-accent,var(--accent));
+}
+#filtersPanel .discovery-actions .chip-group { margin-right:auto }
+#main .discovery-recovery { justify-content:center; margin:12px 0 }
+#main .discovery-recovery .pill-btn { white-space:normal }
+#subbar #activeCriteria { min-width:0; max-width:100%; line-height:1.35 }
+#activeCriteria [data-remove-filter] {
+  display:inline-flex;
+  align-items:center;
+  min-height:28px;
+  max-width:100%;
+  padding:2px 3px;
+  gap:5px;
+  vertical-align:middle;
+  color:inherit;
+  background:none;
+  border:0;
+  border-radius:5px;
+  font:inherit;
+  cursor:pointer;
+}
+#activeCriteria [data-remove-filter] span {
+  min-width:0;
+  max-width:32ch;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+#activeCriteria [data-remove-filter]::after { content:"\00d7"; font-size:15px; line-height:1 }
+#activeCriteria [data-remove-filter]:is(:hover,:focus-visible) { color:var(--text); background:var(--surface-2) }
+@media (max-width:760px) {
+  #discoveryFields { grid-template-columns:minmax(0,1fr); gap:14px }
+  #discoveryFields :is(.select, input[type=text]) { font-size:16px }
+  #discoveryFields .discovery-wide .discovery-inputs { grid-template-columns:minmax(0,1fr) }
+  #filtersPanel .discovery-actions .chip-group { width:100% }
+  #filtersPanel .discovery-actions .pill-btn { margin-left:auto }
+}
+@media (max-width:600px) {
+  #subbar #activeCriteria { grid-column:1 / -1; font-size:12px }
+  #subbar:has(#activeCriteria) .search-examples { grid-area:3 / 1; margin-left:0 }
+  #subbar #watchScout { grid-area:3 / 2 }
+  #activeCriteria [data-remove-filter] { min-height:34px }
+  #subbar:has(#activeCriteria) #resultMeta { grid-column:1 / -1; overflow-wrap:anywhere }
+}
+@media (max-width:440px) {
+  #discoveryFields .discovery-inputs { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  #discoveryFields .discovery-inputs label:first-child { grid-column:1 / -1 }
+  #filtersPanel .discovery-actions { column-gap:6px }
+  #filtersPanel .discovery-actions button { white-space:normal }
+}

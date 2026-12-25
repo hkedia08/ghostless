@@ -29,6 +29,12 @@ or [regional job hubs](https://getghostless.vercel.app/jobs)
 without JavaScript. Open a company or region in search, subscribe via RSS, or prefill Career Scout.
 The guest Scout reviews up to 1,000 recent listings. Saved Workspace Scouts check the full visible index.
 
+**Discover** opens search and the listing inspector. **Matches** groups Career Scout
+and local résumé matching. **Tracker** holds your applications in this browser.
+**Insights** opens the Ghost Index and links to the report. **Profile** brings
+together appearance, saved searches, alerts and optional Workspace settings.
+Check URL, Internships, company search and filtered exports are under **Tools**.
+
 ---
 
 ## Core v3 Features
@@ -44,16 +50,62 @@ The guest Scout reviews up to 1,000 recent listings. Saved Workspace Scouts chec
    - `/ghost-index` starts at **10+ roles**. Change the minimum to see smaller feeds. The spotlights compare employers with at least 10 roles in the filtered results. Company names open their listing pages. **Fresh roles** filters to the three-day tier; **Roles ≤7d** can include Active listings. Use **Copy Shareable Ghost Report** to share the comparison.
    - Company pages distinguish publication dates, updates and Workday ages as reported when each listing was seen. A failed or partial check is not a new posting. **Free email alerts** require confirmation and use verified publication times within 72 hours, not the whole-day Fresh count.
    - **Report** (`/report`) compares all active public feeds from the latest published crawl snapshot. Flagged listings fall into two non-overlapping groups: **open >45 days** (even if updated) and **refreshed at ≤45 days** (update at least 21 days after publication). Both percentages use all indexed listings in the group, including undated roles. An edit or an evergreen posting is not evidence of a fake job. The study and downloads work without JavaScript; copying a summary is optional.
-3. **100% Client-Side Resume Matcher** — Select **Match Resume** in Openings, then drop `.pdf`, `.md`, or `.txt` (or paste text) to rank loaded jobs by keyword similarity and skill overlap. The readiness summary covers fresh roles on the current page. The résumé stays local; only subscribing to a skill alert sends the displayed skills and your address.
+3. **Browser-local résumé matching** — Choose **Match Resume** and drop `.pdf`, `.md` or `.txt`, paste text or build a draft from your own examples. Keyword points explain the order of the loaded roles, not a hiring probability. Open **Explain & prepare** to see shared words, skill terms and the number of listings compared. Only subscribing to a skill alert sends the displayed skills and your address.
 4. **One-Click Referrer Finder & Custom RSS Alerts** — Non-example cards link to the employer's ATS listing; **More actions** includes a targeted LinkedIn people search for engineers/recruiters at that company & city, plus applied/hidden status. Confirm availability and compensation on the employer's page. Copy the filtered RSS feed from **Tools**, or subscribe via `/api/feed.xml?q=...&loc=india&freshness=no_ghost`.
 5. **Ghostless MCP Server (`ghostless-mcp`)** — Give your AI assistant read-only access to openings and listing date signals.
-6. **Browser-Local Saved Searches** — In Openings, enter a query and choose location, company, freshness, one-role-per-company, and sort filters, then click **Save this search**. Reopen any entry under **Saved searches** after a reload to fetch current matching jobs from page one, or remove it without affecting saved jobs or the tracker. Identical searches are not duplicated. Best Match uses your current browser-local resume, if present; it does not save a resume with the search. No account, resume upload, background alerts, or cross-device sync is required or provided. Searches stay in this browser on this site; clearing site data removes them. Storage failures are shown without claiming a successful save, and unavailable jobs can be retried without losing the restored filters.
+6. **Browser-local saved searches** — **Save this search** remembers the criteria, including exclusions, local hiding choices and any selected indexing cutoff. **Reopen** fetches current results from page one. It does not save a résumé or the IDs of viewed roles with the search, start alerts or sync to an account. Identical searches are not duplicated. Removing a search leaves tracked roles alone. Storage failures are shown without claiming a save; an unavailable index can be retried without losing the filters.
 
 ---
 
+## Discovery filters
+
+Open **Filters** in Discover. The same public criteria work on `/api/jobs`,
+`/api/export/csv` and `/api/feed.xml`:
+
+| Filter | What counts |
+| --- | --- |
+| `experience` | `0-2`, `2-4`, `4-6` or `6+` (`6%2B` in a URL). The lower endpoint of a stated minimum determines the band. Two years starts `2-4`. Seniority and preferred-only experience do not establish a minimum. |
+| `salary_currency`, `salary_min`, `salary_max` | Choose `USD`, `INR`, `EUR` or `GBP` and at least one whole annual amount in that currency. Disclosed pay must overlap your range, including endpoints. No currency conversion, estimates or added bonus/equity values. |
+| `exclude_companies`, `exclude_keywords`, `exclude_industries` | Case-insensitive literal matches against employer name, title or available description snippet, and catalog domain respectively. Use up to 10 comma-separated terms per field, 80 characters each and 400 total per field. |
+| `indexed_after` | A UTC timestamp. Only listing IDs first seen by Ghostless strictly after it qualify. This is **not** an employer posting date. Saving a search fixes the cutoff rather than moving it on each visit. |
+
+For example, `?experience=2-4&salary_min=81000&salary_max=87000&salary_currency=USD`
+includes a listing requiring 2+ years with pay of USD 81,000–87,000 per year.
+When evidence is absent or unclear, a strict filter can miss a good role.
+Ashby and Lever use only fields already in the listing response. Snippets are
+bounded to 480 characters and can include selected requirements after the intro.
+Review the full employer listing before relying on a summary.
+
+**Hide viewed**, **Hide saved** and **Hide applied** act on the current page
+after the public search. The public count and pager remain available, even when
+all rows on a page are hidden. The browser keeps the last 500 opened role IDs
+and a visit timestamp. A new view takes effect on the next refresh. A selected
+cutoff is a public filter; viewed IDs and tracker state are not. RSS and CSV
+do not apply local hiding. Guest email alerts cannot reproduce advanced
+filters: use a saved search or filtered RSS instead.
+
+## Private applications and résumé versions
+
+In the live index, use **Save** for a role, then change its stage in **Tracker**:
+Saved, Applied, Interviewing, Offer, Accepted or Rejected. Hidden roles can be
+restored. Only an explicit Applied milestone counts as an application, including
+after a later stage change. The interview figure counts recorded transitions
+among non-hidden roles, not inferred steps or employer response rates.
+
+Use **Notes & details** for interview rounds, contacts, a checklist, follow-up
+dates and offers. Due dates appear here only; no notifications are sent. Compare
+offers by currency. Missing amounts stay unknown, and a signing bonus is separate
+from annual compensation. Duplicate warnings ask you to check the posting ID.
+
+Choosing a résumé file or scoring text saves the active text, not the original file.
+Save a named copy separately, then link it to a job from the preparation checklist.
+Loading a copy edits the draft; it does not rescore until you choose to. **Clear Resume**
+clears the active text, not named versions. Delete those separately. Anyone sharing
+this browser profile can read local data. Signing in does not sync or import it.
+
 ## Career scout (live index)
 
-Select **Career scout** beside the Openings count. Write a plain-English goal, select words and add them to **required**, **preferred** or **excluded**, or enter comma-separated phrases directly. For example, require `engineer, Hyderabad`, prefer `senior, remote` and exclude `intern`. The scratchpad isn't saved. Review the three lists before choosing **Save goal & check**; that action saves the criteria locally on success.
+Open **Matches** or select **Career scout** beside the Openings count. Write a plain-English goal, select words and add them to **required**, **preferred** or **excluded**, or enter comma-separated phrases directly. For example, require `engineer, Hyderabad`, prefer `senior, remote` and exclude `intern`. The scratchpad isn't saved. Review the three lists before choosing **Save goal & check**; that action saves the criteria locally on success.
 
 **Suggest criteria on device** is optional and works only when the browser Prompt API (`globalThis.LanguageModel`) reports `available`. It never falls back to the cloud and never downloads a model. Each click can send just the scratchpad (500 characters) to one local model session for one constrained JSON response (2,048 characters, six phrases per list, 20 seconds, cancellable). Scout rejects malformed responses, duplicate terms and phrases not present in the goal as whole words or tokens (`go` isn't taken from `Django`, while `C++`, `C#`, `.NET` and `Node.js` work). A valid proposal can still misunderstand intent. Review and edit it, then choose **Use these criteria** to copy it into the form. This does not save or run a check. If unavailable, select words or fill the fields yourself.
 
@@ -61,7 +113,16 @@ If the browser reports `downloadable` or `downloading`, Scout shows a separate *
 
 **Save goal & check** ranks up to 1,000 listings from a single live-index snapshot in your browser. All required phrases and no excluded phrase may appear across title, company, location and department. Standalone work-mode terms such as `remote` count only explicit labels in the listing title or location, such as `Remote`, `Remote (US)`, `Remote US`, `Remote India` or `US-Remote`, not the scanner's inferred work mode. Other mentions, such as `Remote Sensing` or `Non-Remote`, don't count and are shown as unclear rather than not found, including for exclusions. A label isn't proof of remote eligibility. Distinct preferred hits rank matches; ties favor most recently indexed roles. Cards show matching fields and date evidence. Ranking uses text rules, not AI. Save and hide use Tracker; undo the last status change before leaving the shortlist.
 
-Choose **Prepare application** on a match to inspect the title, department and available description snippet. Recognized keywords include known aliases; the comparison with your comma-separated skills uses literal, case-insensitive terms. A mention isn't a qualification or requirement, and missing text isn't evidence that a skill isn't needed. The editable referral template uses the selected listing, not inferred experience, and contains no placeholder to forget. Guidance outside the template suggests optionally adding a true example. Skills and drafts stay in the drawer and clear when closed; only **Copy draft** writes to the clipboard. Ghostless does not contact anyone or apply for you.
+Recommendations show the explicit preferences they match. Similar roles come from
+the loaded results, not a new search. Choose **Prepare application** to inspect the
+source excerpts, or paste a fuller description for this drawer only. Explicitly
+required and preferred skills are separate from other mentions. Recognized
+keywords include known aliases; your comma-separated skills use literal,
+case-insensitive terms. A keyword does not prove proficiency or a gap. Compare
+your own experience with a stated minimum rather than inferring years from dates.
+Editable referral drafts use the listing, never résumé text or assumed experience.
+Pasted descriptions, self-checks and drafts clear on close. Only **Copy draft**
+writes the message to the clipboard. Ghostless does not contact anyone or apply.
 
 Return to Scout and check again for **Changes only**. The first successful check (or a changed goal) sets a baseline. **Newly indexed** means first observed by this index after the prior snapshot, not newly posted. Older matches absent last time, including those re-entering the window, are shown separately. Failed or unchecked sources and invalid source timestamps are excluded; known IDs still in the window are retained during source failures. Missing feeds can leave gaps. A failed check or storage write does not advance the baseline. Editing immediately clears the previous shortlist. One goal, check time and matching IDs live in this site's localStorage until replaced or forgotten. Scout and Tracker writes require browser Web Locks (HTTPS or localhost); stale Scout tabs must reopen Scout, and conflicting tracker status or note edits don't overwrite changes from another tab. No goal, resume or notes are sent with the Scout request. Guest Scout has no background matching, sync or notification; those are available only with optional accounts (below).
 
@@ -81,11 +142,17 @@ Guest use never needs an account. Operators can enable optional sign-in through 
 
 Ghostless serves `/pricing`, `/privacy` and `/terms` without sign-in. Billing (Stripe, Razorpay or Paddle) and Scout email digests (Azure Communication Services, Resend or SMTP) are **off by default**. With billing on, Free includes 3 Scouts and 50 tracked roles; Pro includes 25 and 500, priority JSON export and optional digests. Billing-off installations keep 10 Scouts and 500 roles. See [operator setup](docs/accounts.md) for the custom domain, branded Entra External ID, provider keys, verified webhooks and delivery settings.
 
+The [employer insights preview](docs/accounts.md#employer-insights-isolated-preview)
+is **off by default** and restricted to a loopback Workspace with synthetic data.
+It never mines Tracker or turns on with metrics or email. Each report requires
+separate consent. Only closed-month invitation wait bands with at least 10
+distinct accounts are shown; they do not estimate hiring or response rates.
+
 ## First visit: find, inspect, apply, return
 
 1. **Openings** starts with **1 per company** for variety. Use the quick filters below search to toggle grouping, location or freshness. Typing a query shows all matching roles by default; selecting a company always removes grouping. Open **Filters** for company, location, listing dates and sort. Try `engineer Hyderabad`: results update as you type, and **Search** runs the query immediately. Every whitespace-separated word must match somewhere across title, location, company, domain or department; words do not have to appear together in one field. Bangalore and Bengaluru are treated as the same city. `%` and `_` are literal search characters, not wildcards. No login or resume is needed.
 2. Inspect **Date evidence**. Recent means a 0–3 day age signal (calendar-day buckets, not an exact 72-hour guarantee). Older or update flags are reasons to investigate, not proof of stale hiring. Unknown ATS publication dates are not advertised as fresh. **Last seen in employer feed** is the UTC time Ghostless successfully observed that particular listing, not its publication date or a guarantee of hiring. Failed checks retain previous listings and flag availability as unconfirmed; HTTP errors, malformed payloads and incomplete listings are not treated as successful empty feeds or definitive closures.
-3. Use **Direct Apply** to open the employer's listing in a new tab; Ghostless does not submit an application. **Review link** marks saved or earlier observations that may have moved. If the original link fails, shows a different job or lands on a directory, search the employer’s careers site by title and location and check the job ID. A Workday posting reference is part of the URL and may differ from the employer’s search ID. Only job-level ATS salary text is shown as **Posted salary**; unsupported company-wide compensation bands are omitted. No personal fit score is shown without a resume; optional resume scores describe keyword similarity only.
+3. Use **Direct Apply** to open the employer's listing in a new tab; Ghostless does not submit an application. **Review link** marks saved or earlier observations that may have moved. If the original link fails, shows a different job or lands on a directory, search the employer’s careers site by title and location and check the job ID. A Workday posting reference is part of the URL and may differ from the employer’s search ID. Pay labels use only job-level ATS disclosures, not company-wide estimates. Optional résumé comparisons describe keyword similarity, not personal eligibility.
 4. Select **Save this search** to reopen the same criteria after a reload and fetch current matches. If there are no matches in an available index, shorten the query, keep the query and clear filters, or clear the query and retain filters. If the live index itself is empty, the UI instead shows **Indexing company listings** or **Live listings unavailable**, with **Check again** to refetch without losing your criteria or saved data. No examples substitute for unavailable listings. Empty index results do not mean there are no jobs in that city.
 
 Regional **Search & filter** links show all eligible roles, not one per company.
@@ -108,10 +175,20 @@ scoped to the selected skills.
 
 Openings load independently of index counts and company-filter options, so slow auxiliary
 requests do not delay the first results. At 1024px and wider, select a role or use
-`J` / `K` or the arrow keys to move the Live X-Ray inspector through visible openings.
+`J` / `K` or the arrow keys to move the Ghost X-Ray inspector through visible openings.
 On smaller screens, tap a role to open its drawer. `/` focuses search and Escape
-closes the drawer and restores focus. The timeline uses ATS publication and update
-dates, never the first index observation. Missing or equal dates use a text list.
+closes the drawer and restores focus. Listing history separates the employer’s
+posting and update dates from when Ghostless first observed this listing ID and
+last verified it in the feed. A later board attempt is not a verification. The
+timeline only plots distinct ATS dates against a confirmed observation. Expand
+the history for same-ID returns and possible matches to earlier listings.
+For a saved role, Openings compares the saved observation with a later one on
+this browser. Both must come from complete checks of the same listing. When
+wording differs, it keeps at most one prior pay disclosure or explicitly labelled
+requirements sentence (from short Ashby or Lever text) per field. Missing or
+clipped text, other description edits and company estimates do not qualify.
+Company pages distinguish recent employer dates from IDs first seen or missing
+in a seven-day sample. Neither measures hires or replies.
 Fuller meters indicate fresher date signals; flagged listings show a short bar.
 Paste an HTTPS listing into search for a direct age check, or use **Check URL**.
 **Save / Track** saves locally for guests or to
@@ -307,6 +384,22 @@ badges or switch between the two hosted Ghostless origins. The extension needs
 a live index running this API. It does not sign in or submit applications.
 See [extension privacy](jobos/ui/privacy.html#chrome-extension).
 
+On direct HTTPS listings from Greenhouse, Lever, Ashby and SmartRecruiters,
+review and save up to 100 jobs locally. **Mark applied** is a manual reminder
+in this extension, not proof of submission. **Export for Tracker** downloads
+`ghostless-saved-jobs.json` (UTF-8, format `ghostless-saved-jobs`, version `1`).
+In live **Tracker → Import Chrome saves**, review the jobs before importing.
+The file contains only title, company, canonical URL and optional location.
+Imports do not fetch links, duplicate existing postings or overwrite private notes.
+When Discover finds the same ATS, board and posting ID, its stage opens the
+original Tracker entry. Local hiding follows that entry, even if the feed uses
+a different link format. The imported copy stays unverified and keeps its notes.
+
+For supported Greenhouse and Lever forms only, **Review contact fill** lets you
+enter contact details for this review and approve individual empty fields.
+The employer page can read filled values immediately. Check and submit the
+application yourself. See [supported forms and export format](extension/README.md).
+
 The service worker sends visible listing fields to `/api/ext/lookup` in batches
 of up to 25 (16 KiB, 60 requests/minute/IP). Matching uses the public snapshot:
 exact ATS identifier, employer and title with location tie-break, similar title
@@ -334,7 +427,7 @@ the extension keeps at most 10,000 active rate-limit keys, separate from account
 | `GET /report`, `GET /api/report` | Listing-age study, platform comparisons and top-ten employer lists (10+ roles and known dates). |
 | `GET /api/ghost-index.csv` | Full company-level report CSV, including both flagged counts and shares, without role-level or account data. |
 | `GET /report/card.png`, `GET /companies/{slug}/card.png` | 1200×630 share cards rendered locally, cached per snapshot and reusable by social previews. |
-| `GET /api/feed.xml` | Valid RSS 2.0 XML feed honoring active query/location/company/freshness filters |
+| `GET /api/feed.xml` | RSS 2.0 with query, location, company, freshness and [public discovery filters](#discovery-filters). |
 | `GET /api/scout/snapshot` | One consistent snapshot of up to 1,000 recently indexed listings with source health for browser Scout |
 | `GET /api/scout/feed.xml` | Stateless Scout RSS 2.0 feed (`required`, `preferred`, `excluded`, `freshness`, `limit`) |
 | `GET /api/scout/plan/status` & `POST /api/scout/plan` | Optional server AI criteria proposal; disabled unless `GHOSTLESS_AI_*` env vars are set |
@@ -395,8 +488,8 @@ minute. Unpublished writes and active crawls bypass it. Edge hits do not reach
 the application counters. This policy does not apply to private Scout feeds.
 
 The **Tools → Export matching openings** link exports the active Openings query, location, company,
-freshness, grouping and listing sort (not just the current page), capped at **500 rows**.
-Resume keyword ranking and browser-only hidden/saved/applied state are not sent to
+freshness, public discovery filters, grouping and listing sort (not just the current page), capped at **500 rows**.
+Resume keyword ranking and browser-only viewed/hidden/saved/applied state are not sent to
 the server or included as export criteria. API callers can set `limit` up to 5,000;
 `X-Export-Total`, `X-Export-Limit` and `X-Export-Truncated` disclose truncation.
 Existing `status` and `min_score` parameters remain supported.

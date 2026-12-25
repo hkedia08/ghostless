@@ -8,6 +8,9 @@
  * - Never performs requests to LinkedIn, Indeed, or Workday
  */
 
+import "./ats.js";
+
+const { parseAtsUrl, target: atsTarget, SLUG_RE } = globalThis.GhostlessAts;
 const EXT_VERSION = "1.0.0";
 const DEFAULT_API_BASE = "https://getghostless.vercel.app";
 const ALLOWED_API_BASES = new Set([
@@ -24,18 +27,6 @@ const CACHE_PREFIX = "gl_cache_v1:";
 
 const DISCLAIMER =
   "ATS timestamp signal, not proof of fake jobs. A refresh can be an edit. Confirm availability with the employer.";
-
-const ATS_HOSTS = {
-  "boards.greenhouse.io": "greenhouse",
-  "job-boards.greenhouse.io": "greenhouse",
-  "jobs.ashbyhq.com": "ashby",
-  "jobs.lever.co": "lever",
-  "jobs.smartrecruiters.com": "smartrecruiters",
-};
-
-const UUID_RE = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
-const NUMERIC_RE = /^[0-9]{1,30}$/;
-const SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 
 // Volatile L1 maps (rebuilt naturally when service worker wakes)
 const inFlightChecks = new Map();
@@ -216,71 +207,6 @@ async function clearSessionCache() {
 }
 
 /* ------------------------------------------------------------------ */
-/* ATS URL Parsing & Normalization Helpers                            */
-/* ------------------------------------------------------------------ */
-
-function parseAtsUrl(rawUrl) {
-  if (typeof rawUrl !== "string") return null;
-  const trimmed = rawUrl.trim();
-  if (!trimmed || trimmed.length > 2048 || /[\s\\<>"\x00-\x1f\x7f]/.test(trimmed)) {
-    return null;
-  }
-  let parsed;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return null;
-  }
-  if (parsed.protocol !== "https:" || parsed.port || parsed.username || parsed.password) return null;
-  const host = parsed.hostname.toLowerCase();
-  const ats = ATS_HOSTS[host];
-  const segments = parsed.pathname.replace(/\/+$/, "").split("/").filter(Boolean);
-
-  if (ats === "greenhouse" && segments.length >= 3 && segments[1] === "jobs") {
-    const slug = segments[0];
-    const jobId = segments[2];
-    if (SLUG_RE.test(slug) && NUMERIC_RE.test(jobId)) {
-      return {
-        ats: "greenhouse",
-        slug,
-        job_id: jobId,
-        canonical_url: `https://job-boards.greenhouse.io/${slug}/jobs/${jobId}`,
-      };
-    }
-  }
-
-  if ((ats === "ashby" || ats === "lever") && segments.length >= 2) {
-    const slug = segments[0];
-    const jobId = segments[1];
-    if (SLUG_RE.test(slug) && UUID_RE.test(jobId)) {
-      const canonicalHost = ats === "ashby" ? "jobs.ashbyhq.com" : "jobs.lever.co";
-      return {
-        ats,
-        slug,
-        job_id: jobId.toLowerCase(),
-        canonical_url: `https://${canonicalHost}/${slug}/${jobId.toLowerCase()}`,
-      };
-    }
-  }
-
-  if (ats === "smartrecruiters" && segments.length >= 2) {
-    const slug = segments[0];
-    const rawId = segments[1];
-    const jobId = /^[0-9]+-[A-Za-z0-9-]+$/.test(rawId) ? rawId.split("-")[0] : rawId;
-    if (SLUG_RE.test(slug) && NUMERIC_RE.test(jobId)) {
-      return {
-        ats: "smartrecruiters",
-        slug,
-        job_id: jobId,
-        canonical_url: `https://jobs.smartrecruiters.com/${slug}/${jobId}`,
-      };
-    }
-  }
-
-  return null;
-}
-
-/* ------------------------------------------------------------------ */
 /* Safe Fetch Wrapper                                                 */
 /* ------------------------------------------------------------------ */
 
@@ -342,19 +268,7 @@ async function handleCheckUrl(msg) {
 
   let target = null;
   if (msg.ats && msg.slug && msg.job_id) {
-    const ats = String(msg.ats).toLowerCase();
-    const slug = String(msg.slug);
-    const jobId = String(msg.job_id);
-    const validId = ats === "ashby" || ats === "lever" ? UUID_RE.test(jobId) : NUMERIC_RE.test(jobId);
-    if (["greenhouse", "ashby", "lever", "smartrecruiters"].includes(ats) && SLUG_RE.test(slug) && validId) {
-      const canonicalHosts = {
-        greenhouse: `https://job-boards.greenhouse.io/${slug}/jobs/${jobId}`,
-        ashby: `https://jobs.ashbyhq.com/${slug}/${jobId}`,
-        lever: `https://jobs.lever.co/${slug}/${jobId}`,
-        smartrecruiters: `https://jobs.smartrecruiters.com/${slug}/${jobId}`,
-      };
-      target = { ats, slug, job_id: jobId, canonical_url: canonicalHosts[ats] };
-    }
+    target = atsTarget(String(msg.ats).toLowerCase(), String(msg.slug), String(msg.job_id));
   } else if (msg.url) {
     target = parseAtsUrl(msg.url);
   }
@@ -412,9 +326,7 @@ function normalizeJobRecord(job, apiBase) {
 }
 
 function hasReceiptId(job) {
-  if (!SLUG_RE.test(job.slug)) return false;
-  if (job.ats === "ashby" || job.ats === "lever") return UUID_RE.test(job.job_id);
-  return (job.ats === "greenhouse" || job.ats === "smartrecruiters") && NUMERIC_RE.test(job.job_id);
+  return Boolean(atsTarget(job.ats, job.slug, job.job_id));
 }
 
 function normalizeCompany(company, apiBase) {

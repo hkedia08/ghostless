@@ -1,8 +1,10 @@
 import { closeSheet, copyText } from './drawers.js';
 import { LS_KEYS, S, esc, pingEvent, publicBase, toast } from './core.js';
-import { getLocalStatus, loadLocalTracker, lockHelp, withBrowserLock } from './storage.js';
+import { getLocalStatus, loadLocalTracker, lockHelp, trackerKey, withBrowserLock } from './storage.js';
 import { renderDock, switchView } from './search-ui.js';
-import { isExampleJob } from './feeds-metrics.js';
+import { displayLocation, isExampleJob, listingLinks } from './feeds-metrics.js';
+import { roleTerms } from './role-evidence.js';
+import { recordedApplication } from './tracker-data.js';
 import { W } from './workspace.js';
 import { renderJobCard } from './results.js';
 import { markJobStatus } from './job-actions.js';
@@ -437,7 +439,7 @@ export function renderScoutForm(dock) {
       <label>Excluded phrases<input maxlength="160" spellcheck="false" placeholder="intern, contract" value="${esc(saved?.excluded)}"></label>
       <button class="pill-btn primary">Save goal &amp; check</button>
     </form>
-    <p class="saved-search-note">Separate phrases with commas. Require all, exclude any. Scout checks title, company, location and department, not inferred work modes or eligibility. Each preferred match adds one point. Ties favor recently indexed roles.</p>
+    <p class="saved-search-note">Separate phrases with commas. Require all, exclude any. Scout checks literal text, even within words, in title, company, location and department. Work modes need explicit labels, not inferred eligibility. Each preferred match adds one point. Ties favor recently indexed roles.</p>
     <p class="saved-search-note">Only the three phrase lists are saved as your goal, not the scratchpad. Check manually on return or use Workspace to watch for new matches. Changing criteria starts a new comparison. No automatic applications.</p>
     <p id="scoutStatus" role="status" class="listing-evidence">${saved ? `Last successful check: ${esc(new Date(saved.checked).toLocaleString())}` : 'Your first check sets a baseline.'}</p>
     ${saved ? '<button class="text-action" id="forgetScout">Forget goal and check history</button>' : ''}`;
@@ -514,7 +516,11 @@ function rankScout(jobs, required, preferred, excluded, previous, observed) {
     const sources = [...new Set([...must, ...hits.map(evidence)])];
     const notFound = excluded.filter(term => ![...unclear].some(note => note.startsWith(`${term} (`)));
     const changed = !!previous && !previous.has(job.job_hash);
-    matches.push({job, hits, sources, notFound, unclear: [...unclear], changed,
+    // Keep Scout/RSS substring ranking, but don't recommend "Django" for a "go" preference.
+    const grounded = term => workModes.test(normalizeMode(term)) ||
+      Object.keys(fields).some(key => phraseGrounded(job[key] || '', term));
+    const preferences = notFound.length === excluded.length && required.every(grounded) ? hits.filter(grounded) : null;
+    matches.push({job, hits, preferences, sources, notFound, unclear: [...unclear], changed,
       newlyIndexed: changed && Date.parse(job.scout_first_seen_at) > observed});
   }
   return matches.sort((a,b) => b.hits.length - a.hits.length);
@@ -621,30 +627,83 @@ export function copyScoutFeed() {
   copyText(`${publicBase}/api/scout/feed.xml?${params}`, 'Scout RSS link copied');
 }
 
+function canRecommend(job) {
+  if (!job.title || !job.company_name || !(job.scout_source_verified || job.source_health_ok === 1)) return false;
+  const tracked = S.mode === 'live_index' ? S.tracker[trackerKey(job)] : null;
+  if (['APPLIED', 'SKIPPED'].includes(job.status) || tracked?.status === 'SKIPPED' || recordedApplication(tracked) ||
+      isExampleJob(job) || job.source_retained || job.source_health_ok === 0 || job.scout_source_verified === false) return false;
+  const {href, review} = listingLinks(job);
+  return !!href && !review;
+}
+
+export function renderRelatedRoles(job) {
+  if (!['jobs', 'scout'].includes(S.view) || isExampleJob(job) || !job.title) return '';
+  const current = roleTerms(job);
+  const title = job.title.trim().toLowerCase();
+  const run = S.view === 'scout' ? scoutRun : null;
+  const preferences = new Map(run?.matches.map(m => [m.job, m.preferences]));
+  const identity = row => [row.company_name, row.title, row.location].join('\n').toLowerCase().replace(/\s+/g, ' ');
+  const seen = new Set([identity(job)]), urls = new Set([job.url]);
+  const choices = [];
+  for (const row of S.loadedJobs.slice(0, 120)) {
+    if (row.job_hash === job.job_hash || urls.has(row.url) || seen.has(identity(row)) || !canRecommend(row)) continue;
+    if (run && !preferences.get(row)) continue;
+    const terms = roleTerms(row);
+    const shared = [...current].filter(term => terms.has(term));
+    const sameTitle = /\s/.test(title) && row.title.trim().toLowerCase() === title;
+    const extra = (preferences.get(row) || []).filter(term => !preferences.get(job)?.includes(term));
+    if (!sameTitle && !shared.length && !extra.length) continue;
+    seen.add(identity(row));
+    urls.add(row.url);
+    choices.push({row, shared, extra, sameTitle});
+  }
+  if (!choices.length) return '';
+  choices.sort((a, b) => b.extra.length - a.extra.length || Number(b.sameTitle) - Number(a.sameTitle) || b.shared.length - a.shared.length);
+  return `<section class="panel match-evidence related-roles" aria-label="Similar roles and alternatives">
+    <h3 class="panel-title">Similar roles and alternatives</h3>
+    <p>Up to three from the first 120 loaded results. ${run ? 'Additional Scout preferences first, then matching' : 'Ranked by matching'}
+      titles and shared terms, not eligibility.</p>
+    ${choices.slice(0, 3).map(({row, shared, extra, sameTitle}) => `<article>
+      <button type="button" class="text-action" data-related-role="${esc(row.job_hash)}">${esc(row.title)} · ${esc(row.company_name)}</button>
+      <div>${esc(displayLocation(row.location) || 'Location not listed')}</div>
+      ${extra.length ? `<div>Also matches your preferences: ${esc(extra.join(', '))}</div>` : ''}
+      ${sameTitle ? '<div>Same title</div>' : ''}
+      ${shared.length ? `<div>In both roles: ${esc(shared.slice(0, 4).join(', '))}</div>` : ''}
+    </article>`).join('')}
+  </section>`;
+}
+
 export function renderScoutResults(main) {
   const run = scoutRun;
   main.innerHTML = '';
   S.loadedJobs = [];
   if (!run) return;
-  const visible = run.matches.filter(m => getLocalStatus(m.job.job_hash) !== 'SKIPPED');
+  const visible = run.matches.filter(m => getLocalStatus(trackerKey(m.job)) !== 'SKIPPED');
   const changed = visible.filter(m => m.changed);
   const indexed = changed.filter(m => m.newlyIndexed).length;
   const results = run.onlyChanged ? changed : visible;
-  S.loadedJobs = results.slice(0, run.limit).map(m => m.job);
+  const page = results.slice(0, run.limit);
+  S.loadedJobs = page.map(m => m.job);
+  const picks = new Set(page.filter(m => m.preferences?.length && canRecommend(m.job))
+    .sort((a, b) => b.preferences.length - a.preferences.length).slice(0, 3).map(m => m.job));
   main.innerHTML = `
     <p role="status"><b>${visible.length} visible matches</b> · ${run.since
       ? `${indexed} newly indexed · ${changed.length - indexed} other changes since ${esc(new Date(run.since).toLocaleString())}`
       : 'First check for this goal'}</p>
     <p class="saved-search-note">Reviewed ${run.scanned} of ${run.total} indexed roles; excluded ${run.excluded} with failed or unknown source checks. Missing feeds may not be represented. Newly indexed does not mean newly posted. Other changes include older matches entering or re-entering this window.</p>
+    ${picks.size ? '<p class="saved-search-note">Up to three recommendations on this page match all your required phrases and the most preferred phrases as whole terms. These are your preferences, not employer requirements. Your resume does not affect Scout order.</p>' : ''}
     ${run.since ? `<button class="text-action" aria-pressed="${run.onlyChanged}" data-command="changes">${run.onlyChanged ? 'Show all matches' : `Changes only (${changed.length})`}</button>` : ''}
     ${W.enabled ? `<div class="panel" id="watchMatches">
       <p class="saved-search-note">Watch these criteria across the full index. Background checks are optional. Nothing from this browser is copied automatically.</p>
       ${W.authed ? '<button class="pill-btn primary" data-ws="save-scout-run">Save to workspace inbox</button>'
         : '<button class="pill-btn primary" data-ws="signin">Sign in to watch in your inbox</button>'}</div>` : ''}
     ${!results.length ? '<p class="listing-evidence">No visible matches in this selection. Try fewer required phrases or review hidden roles in Tracker.</p>' : ''}
-    ${results.slice(0, run.limit).map(({job, hits, sources, notFound, unclear, changed, newlyIndexed}, i) => renderJobCard(job, null, `
-      <div class="scout-proof"><strong>#${i+1} ${newlyIndexed ? '· Newly indexed ' : changed ? '· Not in last matching window ' : ''}· All required matched</strong>
+    ${page.map(({job, hits, preferences, sources, notFound, unclear, changed, newlyIndexed}, i) => renderJobCard(job, null, `
+      <div class="scout-proof">
+        ${picks.has(job) ? `<strong class="scout-pick">Recommended for: ${esc(preferences.join(', '))}</strong><br>` : ''}
+        <strong>#${i+1} ${newlyIndexed ? '· Newly indexed ' : changed ? '· Not in last matching window ' : ''}· All required matched: ${esc(run.required.join(', '))}</strong>
         ${run.preferred.length ? ` · ${hits.length}/${run.preferred.length} preferred${hits.length ? ': ' + esc(hits.join(', ')) : ''}` : ''}
+        ${hits.length < run.preferred.length ? `<br>Preferred but not confirmed: ${esc(run.preferred.filter(t => !hits.includes(t)).join(', '))}` : ''}
         <br>${esc(sources.join(' · '))}
         ${notFound.length ? `<br>Not found in checked fields: ${esc(notFound.join(', '))}` : ''}
         ${unclear.length ? `<br>Unclear work-mode mention, not counted: ${esc(unclear.join(' · '))}. Check the employer listing.` : ''}

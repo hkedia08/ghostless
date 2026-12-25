@@ -67,9 +67,9 @@ def test_saas_topbar_fits_before_and_after_sign_in(live):
                 clipped: nav.scrollWidth - nav.clientWidth, links: nav.querySelectorAll('a').length
               };
             }""")
-            if (geometry["gap"] < 4 or geometry["right"] > width or geometry["accountWidth"] < 36
-                    or geometry["account"] != 36 or geometry["theme"] != 36 or geometry["links"] != 6
-                    or (width >= 1024 and geometry["clipped"] > 0)):
+            if (geometry["gap"] < 4 or geometry["right"] > width or geometry["accountWidth"] < 44
+                    or geometry["account"] != 44 or geometry["theme"] != 44 or geometry["links"] != 5
+                    or geometry["clipped"] > 0):
                 failures.append(f"{name or 'guest'} at {width}px: {geometry}")
     assert not failures, "\n".join(failures)
     assert not errors, errors
@@ -116,11 +116,12 @@ def test_command_bar_first_fold_and_unified_brand(live):
     page, errors = accounts.new_page(browser, origin, width=1366, height=768)
     page.emulate_media(reduced_motion="reduce")
     page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
-    paths = ["/", "/check", "/internships", "/ghost-index", "/report", "/companies"]
+    paths = ["/", "/#matches", "/#tracker", "/ghost-index", "/#profile"]
 
     def geometry():
         links = page.locator(".command-nav a")
-        assert links.evaluate_all("links => links.map(a => a.pathname)") == paths
+        assert links.evaluate_all("links => links.map(a => a.getAttribute('href'))") == paths
+        expect(links).to_have_text(["Discover", "Matches", "Tracker", "Insights", "Profile"])
         assert page.locator("header").bounding_box()["height"] == 60
         assert page.locator(".topbar").bounding_box()["width"] == 1216
         logo = page.locator(".topbar .brand svg")
@@ -162,6 +163,10 @@ def test_command_bar_first_fold_and_unified_brand(live):
         return parseFloat(el.querySelector('.age-meter i').style.width);
       });
     }""") == [100, 92, 82, 75, 55, 45, 25, 12, 12]
+    page.locator("#toolbox > summary").click()
+    expect(page.locator("#toolbox").get_by_role("link", name="Check URL")).to_have_attribute("href", "/check")
+    expect(page.locator("#toolbox").get_by_role("link", name="Internships")).to_have_attribute("href", "/internships")
+    expect(page.locator("footer").get_by_role("link", name="Company directory")).to_have_attribute("href", "/companies")
     page.get_by_role("link", name="Check URL").click()
     expect(page).to_have_url(origin + "/check")
     assert geometry() == before
@@ -181,7 +186,7 @@ def test_command_bar_first_fold_and_unified_brand(live):
         active = page.locator('.command-nav [aria-current="page"]')
         expect(active).to_be_in_viewport(ratio=1)
         box = active.bounding_box()
-        assert box["width"] >= 44 and 36 <= box["height"] <= 44
+        assert box["width"] >= 44 and box["height"] == 44
         accounts.no_horizontal_overflow(page)
         if path == "/":
             expect(page.locator(".opening-list .apply-link").first).to_be_visible()
@@ -753,7 +758,9 @@ def test_company_to_workspace_handoff(live, width, height, theme):
         page.goto(origin + path)
         expect(page.locator("html")).to_have_attribute("data-theme", theme)
         if path == "/":
+            page.locator("#toolbox > summary").click()
             expect(page.locator("header").get_by_role("link", name="Report")).to_have_attribute("href", "/report")
+            page.keyboard.press("Escape")
             expect(page.locator("#heroStrip h1")).to_have_text("New job or just an update?")
             expect(page.locator(".index-context")).to_contain_text("ATS feeds")
             expect(page.locator("#main .apply-link").first).to_be_visible()
@@ -767,7 +774,7 @@ def test_company_to_workspace_handoff(live, width, height, theme):
             expect(page.locator(".platforms tbody tr")).to_have_count(5)
             expect(page.locator(".study-distribution")).to_contain_text("Refreshed ≤45d")
             expect(page.locator(".share-bar a[download]")).to_have_count(2)
-            expect(page.locator("header a[aria-current]")).to_have_text("Report")
+            expect(page.locator("header a[aria-current]")).to_have_text("Insights")
         elif path == "/ghost-index":
             expect(page.get_by_label("Minimum open roles")).to_have_value("10")
         elif path in ("/companies", "/jobs"):
@@ -855,6 +862,7 @@ def test_ghost_index_spotlights_and_fresh_actions(live, width):
     page, errors = accounts.new_page(browser, origin, width=width)
     page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
     page.on("request", lambda req: errors.append(req.url) if urlsplit(req.url).hostname != "localhost" else None)
+    page.locator("#toolbox > summary").click()
     page.locator("header").get_by_role("link", name="Report").click()
     expect(page.locator(".recent li a").first).to_have_attribute("href", "/companies/stripe")
     expect(page.locator(".oldest li a").first).to_have_attribute("href", "/companies/databricks")

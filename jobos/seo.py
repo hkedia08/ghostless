@@ -13,7 +13,7 @@ from collections import Counter, defaultdict
 from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import lru_cache, partial
 from html import escape
 from pathlib import Path
@@ -83,18 +83,30 @@ def theme_head() -> str:
 
 
 def command_nav(path: str, *, app: bool = False) -> str:
-    links = (("/", "Openings"), ("/check", "Check URL"), ("/internships", "Internships"),
-             ("/ghost-index", "Ghost Index"), ("/report", "Report"), ("/companies", "Companies"))
-    section = "/" + path.strip("/").split("/")[0]
-    if section == "/jobs":
-        section = "/"
+    links = (
+        ("jobs", "Discover", "/", "Search openings, check a job URL or browse companies"),
+        ("matches", "Matches", "/#matches", "Career Scout and local resume matching"),
+        ("tracker", "Tracker", "/#tracker", "Roles tracked in this browser"),
+        ("ghost-index", "Insights", "/ghost-index", "Ghost Index and listing-age report"),
+        ("profile", "Profile", "/#profile", "Preferences, alerts and settings"),
+    )
+    section = path.strip("/").split("/")[0]
+    selected = "ghost-index" if section in {"ghost-index", "report"} else (
+        "profile" if section in {"pricing", "privacy", "terms"} else "jobs"
+    )
     parts = []
-    for url, label in links:
-        active = section == url
+    for view, label, url, title in links:
+        active = selected == view
         current = ' aria-current="page"' if active else ""
-        view = {"/": "jobs", "/ghost-index": "ghost-index"}.get(url) if app else None
-        target = f' data-view="{view}"' if view else ""
-        parts.append(f'<a class="seg-tab{" active" if active else ""}" href="{url}"{target}{current}>{label}</a>')
+        target = f' data-view="{view}"' if app else ""
+        if view == "tracker":
+            target += ' id="navTracker"'
+            if app:
+                target += ' aria-describedby="trackedCount"'
+        if app and view == "profile":
+            target += ' aria-haspopup="dialog" aria-controls="sheet"'
+        parts.append(f'<a class="seg-tab{" active" if active else ""}" href="{url}" title="{title}"'
+                     f'{target}{current}>{label}</a>')
     return (f'<a class="brand" href="/" aria-label="Ghostless home">{cards.GHOST_MARK}Ghostless</a>'
             f'<nav class="command-nav" aria-label="Main">{"".join(parts)}</nav>')
 
@@ -107,10 +119,11 @@ def _rss_button(url: str) -> str:
             'RSS feed</a>')
 
 
-def receipt_timeline(published: str, updated: str) -> str:
+def receipt_timeline(published: str, updated: str, checked: str, first_seen: str) -> str:
     script = trusted_scripts('<script type="module" src="/static/js/timeline.js?v={{assets}}"></script>')
     return (f'<div id="receiptTimeline" data-published="{escape(published)}" '
-            f'data-updated="{escape(updated)}"></div>{script}')
+            f'data-updated="{escape(updated)}" data-checked="{escape(checked)}" '
+            f'data-first-seen="{escape(first_seen)}"></div>{script}')
 
 
 THEME_BUTTON = """<button id="themeBtn" type="button" aria-label="Toggle Light or Dark theme">
@@ -121,8 +134,10 @@ THEME_BUTTON = """<button id="themeBtn" type="button" aria-label="Toggle Light o
 
 
 def _monogram(name: str) -> str:
-    initials = "".join(word[0] for word in re.findall(r"[^\W_]+", name))[:2].upper()
-    return f'<span aria-hidden="true" class="monogram">{escape(initials) or "•"}</span>'
+    hue = 0
+    for char in name:
+        hue = (31 * hue + ord(char)) % 360
+    return f'<span aria-hidden="true" class="monogram" style="--employer-hue:{hue}"></span>'
 
 
 PLATFORMS = {"greenhouse": "Greenhouse", "ashby": "Ashby", "lever": "Lever", "smartrecruiters": "SmartRecruiters",
@@ -192,6 +207,10 @@ class CompanySeoRecord:
     sparkline_30d: tuple = ()
     _check_failed: bool = False
     _published_count: int = 0
+    _seen_count: int = 0
+    _pay_count: int = 0
+    _posted_7d: int = 0
+    _history_day: str = ""
 
     @property
     def grade_limit(self) -> str:
@@ -438,6 +457,9 @@ def build_seo_snapshot(connection: sqlite3.Connection) -> SeoSnapshot:
     ages = defaultdict(list)
     platform_ages = defaultdict(list)
     published = Counter()
+    seen_count = Counter()
+    pay_count = Counter()
+    posted_7d = Counter()
     student_jobs = {}
     greenhouse_links = {}
     examples = {}
@@ -456,10 +478,12 @@ def build_seo_snapshot(connection: sqlite3.Connection) -> SeoSnapshot:
         close_stats = dict(conn.execute("SELECT ats_type,median_days FROM history_close_stats"))
         summaries = {r["company_name"]: r for r in company_summaries(connection, public=True)}
         now = datetime.now(UTC)
+        checks = {r["name"]: parse_timestamp(r["last_checked_at"], now) for r in rows}
         for job in conn.execute(f"""
             SELECT j.company_name, j.title, j.location, j.region, j.work_mode, j.salary_text, j.ats_type, j.url,
                    j.freshness_tier, j.days_open, j.date_known, j.first_published_at, j.updated_at, j.posted_at,
                    j.last_seen_at, j.external_job_id, j.repost_count, j.age_floor_since, c.truncated, c.fail_streak,
+                   j.last_seen_at=c.last_checked_at AS seen_in_check,
                    {WINDOW_UNKNOWN_SQL} AS window_unknown, {RETAINED_SQL} AS retained
             FROM jobs j JOIN companies c ON c.name=j.company_name
             WHERE j.status='NEW' AND j.is_synthetic=0 AND j.inventory_visible=1
@@ -475,6 +499,15 @@ def build_seo_snapshot(connection: sqlite3.Connection) -> SeoSnapshot:
                 pub = None
             if upd and upd > now:
                 upd = None
+            # Count requisitions before preview grouping. A timestamp tie alone cannot confirm a partial window.
+            checked = checks[job["company_name"]]
+            if checked and job["seen_in_check"] and not job["retained"]:
+                seen_count[slug] += 1
+                pay = (job["salary_text"] or "").strip().lower()
+                if pay not in {"", "-", "n/a", "unknown", "not listed", "not disclosed", "not provided"}:
+                    pay_count[slug] += 1
+                if pub and pub <= checked and checked - pub <= timedelta(days=7):
+                    posted_7d[slug] += 1
             if slug and job["company_name"] in healthy and job["date_known"] and job["days_open"] is not None and not job["age_floor_since"]:
                 platform_ages[platforms[job["company_name"]]].append(job["days_open"])
             url = _safe_http_url(job["url"])
@@ -571,6 +604,8 @@ def build_seo_snapshot(connection: sqlite3.Connection) -> SeoSnapshot:
             tuple(tuple(point) for point in json.loads(metrics.get("sparkline_json", "[]"))),
             _check_failed=bool(row["fail_streak"] or (not row["health_ok"] and not row["truncated"])),
             _published_count=published[slug],
+            _seen_count=seen_count[slug], _pay_count=pay_count[slug], _posted_7d=posted_7d[slug],
+            _history_day=metrics.get("updated_at", ""),
         )
     regions = {}
     for region, label in REGIONS.items():
@@ -890,10 +925,10 @@ def _days(age: float | None) -> str:
 
 
 def _ranking(rows: tuple[CompanySeoRecord, ...], *, fresh: bool) -> str:
-    title = "Top 10 Freshest Active Hirers" if fresh else "Top 10 Longest-Sitting Pipelines"
-    caption = "Share dated ≤7 days and unflagged" if fresh else "Median age of dated listings"
+    title = "Highest share of recent listings" if fresh else "Highest median listing age"
+    caption = "Share of listings with unflagged age signals ≤7 days" if fresh else "Median age of dated listings"
     html = (f'<section class="ranking {"recent" if fresh else "oldest"}"><h2>{title}</h2>'
-            f'<p>{caption} · 10+ roles</p>')
+            f'<p>{caption} · Up to 10 complete, successful feeds with 10+ roles and a known median.</p>')
     if not rows:
         return html + "<p>No feeds with enough roles and known dates yet.</p></section>"
     maximum = max(1, rows[0].median_days_open or 0)
@@ -946,8 +981,8 @@ def _history_report(r: Report) -> str:
     content = _trend(r.trend_30d)
     if r.median_time_to_close_days is not None:
         content += f"<p>Median time-to-close: {_days(r.median_time_to_close_days)} over the last 90 days.</p>"
-    for label, ranking, unit in (("Fastest-closing feeds · 90 days", r.fastest_closing, "d"),
-                                 ("Frequently relisted roles", r.highest_repost_churn, " relisted")):
+    for label, ranking, unit in (("Shortest median time to disappearance · 90 days", r.fastest_closing, "d"),
+                                 ("Returns and possible reposts", r.highest_repost_churn, " listings with signals")):
         if ranking:
             content += f"<h2>{label}</h2><ol>"
             for slug, name, value, count in ranking:
@@ -1096,13 +1131,15 @@ def _stats(record: CompanySeoRecord | RegionSeoRecord, source: str, updated: str
     total, fresh = _signal_counts(record)
     median = _days(record.median_days_open)
     flagged = f"{100 * record.ghost_count / total:.1f}%" if total else "—"
-    checked = parse_iso_datetime(updated)
+    checked = parse_timestamp(updated, datetime.now(UTC))
     company = record if isinstance(record, CompanySeoRecord) else None
     limit = company.grade_limit if company else ""
     grade = record.health_grade
     color = {"A+": "g-a", "A": "g-a", "B": "g-b", "C": "g-c", "N/A": "fx-unknown"}.get(grade, "g-f")
-    stamp = "Last attempt" if company and company._check_failed else "Checked" if company else "Updated"
-    stamp = f"{stamp} {checked:%Y-%m-%d %H:%M} UTC" if checked else "Check pending"
+    stamp = "Updated"
+    if company:
+        stamp = "Last attempt" if company._check_failed else "Sample checked" if company.truncated else "Last successful check"
+    stamp = f"{stamp} {checked.astimezone(UTC):%Y-%m-%d %H:%M} UTC" if checked else "Check time unknown"
     if company and limit:
         color = "fx-unknown"
         metrics = (stat("Indexed listings", f"{total:,}"), stat("Publication dates", f"{company._published_count:,}"),
@@ -1135,6 +1172,47 @@ def _stats(record: CompanySeoRecord | RegionSeoRecord, source: str, updated: str
     return (f'<div class="source-meta">{_monogram(record.name)}<span class="badge">{escape(source)}</span>'
             f'<span class="grade-pill {color}">{escape(limit or f"Date grade {grade}")}</span><span>{stamp}</span></div>'
             f'{shortcuts}<dl class="stats">{"".join(metrics)}</dl>{context}')
+
+
+def _company_activity(record: CompanySeoRecord) -> str:
+    checked = parse_timestamp(record.last_checked_at, datetime.now(UTC))
+    if record._check_failed or not checked:
+        return '<p class="signal-summary">Recent listing activity unavailable without a successful check.</p>'
+    seen = record._seen_count
+    coverage = f"{seen:,} of {record.total_open:,} indexed"
+    if record.truncated or not record.health_ok or seen != record.total_open:
+        return (f'<p class="signal-summary">{coverage} listings seen in this check. '
+                'Trends withheld for incomplete coverage.</p>')
+
+    posted = (f"{record._posted_7d:,} of {record._published_count:,} dated listings" if record._published_count
+              else "Unknown")
+    pay = f"{record._pay_count:,} of {seen:,} seen" if seen else "Unknown"
+    body = ('<section class="listing-activity"><h2>Listing activity</h2>'
+            '<p>Feed observations, not hires or replies.</p><dl>'
+            f'<div><dt>Seen at this check</dt><dd>{coverage}</dd></div>'
+            f'<div><dt>Employer posted within 7 days</dt><dd>{posted}</dd></div>'
+            f'<div><dt>Pay text supplied</dt><dd>{pay}</dd></div></dl>')
+    detail = (f'<p>{record.reposted_jobs:,} listings had update signals. Edits and syncs can move an ATS date. '
+              'First observations are not necessarily new postings. Only complete checks establish disappearances.</p>')
+    day = record._history_day
+    current = day == checked.astimezone(UTC).date().isoformat()
+    weekly = record.new_7d_count, record.closed_7d_count, record.weekly_velocity_net
+    if current and len(record.sparkline_30d) >= 7 and None not in weekly:
+        new, gone, net = weekly
+        body += (f'<p>7 days through {day} UTC: <strong>{new:,} first seen</strong> · '
+                 f'<strong>{gone:,} disappeared</strong> · net {net:+,d} listing IDs.</p>')
+        if record.silent_repost_count is not None:
+            detail += (f'<p>{record.silent_repost_count:,} listed IDs had returned or matched an earlier title '
+                       'and location. A match can be a separate opening.</p>')
+        if record.ghost_rate_30d_delta is not None:
+            detail += f'<p>Flagged share over 30 days: {record.ghost_rate_30d_delta:+.1f} percentage points.</p>'
+        detail += _trend(record.sparkline_30d)
+    else:
+        detail += '<p>Weekly movement needs a current sample and at least seven observed days.</p>'
+    if current and record.median_time_to_close_days is not None and record.closed_90d_count >= 5:
+        detail += (f'<p>Median time-to-close: {_days(record.median_time_to_close_days)} from first observation '
+                   f'to disappearance ({record.closed_90d_count:,} absent IDs in 90 days), not time to hire.</p>')
+    return body + f'<details><summary>Coverage and history</summary>{detail}</details></section>'
 
 
 def _listing_signal(job: JobCard) -> tuple[str, str, str]:
@@ -1406,24 +1484,12 @@ def listing_page(request: Request, slug: str):
         else:
             alert = '<p class="signal-summary">Email alerts are unavailable. Follow the RSS feed instead.</p>'
         stats = _stats(record, _source(record.ats_type), record.last_checked_at, links)
-        if record.median_time_to_close_days is not None or len(record.sparkline_30d) >= 7:
-            stats += '<dl class="stats study-kpis">'
-            if record.median_time_to_close_days is not None:
-                stats += stat("Median time-to-close", _days(record.median_time_to_close_days),
-                              note=f"{record.closed_90d_count} disappeared in 90 days, not confirmed hires")
-            if len(record.sparkline_30d) >= 7:
-                delta = record.ghost_rate_30d_delta
-                note = f"Net {record.weekly_velocity_net:+d}"
-                if delta is not None:
-                    note += f" · Flagged share {delta:+.1f} pp in 30d"
-                stats += stat("Newly seen / disappeared · 7d", f"+{record.new_7d_count} / -{record.closed_7d_count}", note=note)
-            stats += "</dl>" + _trend(record.sparkline_30d)
         signal = (f"{record.grade_limit}. {record.publication_coverage} Date grade withheld." if record.grade_limit else
                   f"{record.fresh_pct:.1f}% unflagged with age signals ≤7d. {_split_text(record)}")
         summary = f"{record.name} · {record.total_open:,} indexed roles. {signal} ATS date signals, not hiring verdicts."
         share = _share_links(path, "Share Card (PNG)", summary, "Copy summary")
         alert += _embed(path, record.name)
-        details = f"Updates observed between crawls: {record.reposted_jobs:,} listings. An edit does not prove a repost."
+        details = _company_activity(record)
         if len(record.jobs) < record.total_open:
             sample = (f'<p class="signal-summary">Showing {len(record.jobs):,} of {record.total_open:,} indexed listings. '
                       'This preview groups matching titles and locations and shows up to 50.</p>')
@@ -1439,8 +1505,8 @@ def listing_page(request: Request, slug: str):
         thin = record.total_open < 5
         stats = _stats(record, "Multiple ATS feeds", snap.generated_at)
         alert = alert_form("region", key, f"Get fresh {record.name} roles (≤72h) by email")
-        details = (f"Age signals cover all indexed listings. Excluding older / flagged listings leaves "
-                   f"{record.total_open:,} roles at {record.company_count:,} companies.")
+        details = (f'<p class="signal-summary">Age signals cover all indexed listings. Excluding older / flagged listings leaves '
+                   f"{record.total_open:,} roles at {record.company_count:,} companies.</p>")
         peers = [snap.companies[s] for s in record.companies]
     query = urlencode(params, quote_via=quote)
     rss = f"{_public_base_url()}/api/feed.xml?{query}&freshness=no_ghost"
@@ -1451,7 +1517,7 @@ def listing_page(request: Request, slug: str):
     body = f"""{stats}
         <div class="cta"><a class="action primary" data-event="seo_landing_cta" href="{escape(openings)}">Search &amp; filter {name} in Openings →</a>
         <a class="action" data-event="seo_landing_cta" href="/?{escape(query)}&amp;scout=1">Watch {name} in Career Scout</a>
-        {_rss_button(rss)}{share}</div><p class="signal-summary">{details}</p>{alert}<h2>Indexed roles</h2>{sample}"""
+        {_rss_button(rss)}{share}</div>{details}{alert}<h2>Indexed roles</h2>{sample}"""
     items = []
     for job in record.jobs:
         items.append((job.title, job.url))

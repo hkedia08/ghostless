@@ -357,6 +357,7 @@ def test_public_header_returns_to_local_tracker_and_saved_role_can_be_removed(br
     expect(toggle).to_have_attribute("title", "Save role")
     activate(toggle)
     expect(toggle).to_have_attribute("title", "Remove from Saved")
+    activate(page.locator("#toolbox > summary"))
     activate(page.locator("header").get_by_role("link", name="Internships"))
     expect(page).to_have_url("https://ghostless.test/internships")
     tracker = page.locator("header").get_by_role("link", name="Tracker")
@@ -1610,7 +1611,7 @@ def test_save_reload_restore_current_results_and_remove(browser_app, width):
     page.reload()
     playwright.expect(page.locator("#savedSearches")).to_contain_text("No saved searches yet")
     playwright.expect(page.locator("#cnt-tracker")).to_have_text("1")
-    page.get_by_role("button", name="Tracker", exact=False).click()
+    page.get_by_role("link", name="Tracker", exact=True).click()
     playwright.expect(page.locator("#main")).to_contain_text("AI Inference Platform")
 
 
@@ -1897,7 +1898,7 @@ def test_unknown_dates_and_examples_are_not_presented_as_live_fresh_jobs(browser
     playwright.expect(card).to_contain_text("AGE UNKNOWN")
     playwright.expect(card).to_contain_text("Original listing age is unknown")
     playwright.expect(card).not_to_contain_text("RECENT")
-    page.get_by_role("link", name="Openings", exact=True).click()
+    page.get_by_role("link", name="Discover", exact=True).click()
     page.get_by_role("textbox", name="Search openings").fill("Distributed Storage")
     playwright.expect(page.locator("#main")).to_contain_text("No roles match")
     playwright.expect(page.locator("#main .card")).to_have_count(0)
@@ -1991,12 +1992,12 @@ def test_ghost_index_deep_link_reload_and_return_to_openings(browser_app):
     assert path.startswith("/companies/")
     company.click()
     playwright.expect(page).to_have_url("https://ghostless.test" + path)
-    page.get_by_role("navigation", name="Main").get_by_role("link", name="Openings").click()
+    page.get_by_role("navigation", name="Main").get_by_role("link", name="Discover").click()
     playwright.expect(page.locator("#resultMeta")).to_contain_text("matching roles")
     assert page.url == "https://ghostless.test/"
-    page.get_by_role("link", name="Ghost Index", exact=True).click()
+    page.get_by_role("link", name="Insights", exact=True).click()
     assert page.url == "https://ghostless.test/ghost-index"
-    page.get_by_role("link", name="Openings", exact=True).click()
+    page.get_by_role("link", name="Discover", exact=True).click()
     playwright.expect(page.locator("#resultMeta")).to_contain_text("matching roles")
     assert page.url == "https://ghostless.test/"
 
@@ -2027,7 +2028,7 @@ def test_tracker_storage_failure_preserves_previous_status_and_notes(browser_app
     }""") == "SAVED"
     assert page.evaluate(f"localStorage.getItem('{TRACKER_KEY}')") == previous
     page.reload()
-    page.get_by_role("button", name="Tracker", exact=False).click()
+    page.get_by_role("link", name="Tracker", exact=True).click()
     playwright.expect(page.locator("#main .card")).to_have_count(1)
     page.get_by_role("button", name="Date evidence").click()
     playwright.expect(page.locator(".notes-area")).to_have_value("Synthetic interview note")
@@ -2051,7 +2052,7 @@ def test_ghost_index_failure_is_retryable_without_false_zeroes(browser_app, widt
     page.set_viewport_size({"width": width, "height": 900})
     open_app(page)
     page.route("**/api/ghost-index?**", lambda route: route.fulfill(status=503, json={"detail": "Unavailable"}))
-    page.get_by_role("link", name="Ghost Index", exact=True).click()
+    page.get_by_role("link", name="Insights", exact=True).click()
     playwright.expect(page.locator("#main [role=alert]")).to_contain_text("Could not load the Ghost Index")
     playwright.expect(page.locator("#resultMeta")).to_contain_text("unavailable")
     page.unroute("**/api/ghost-index?**")
@@ -2218,11 +2219,14 @@ def test_pagination_previous_next_and_resume_rerank_starts_at_page_one(browser_a
     playwright.expect(page.locator(".pager")).to_contain_text("Page 2 of 2")
     open_resume(page)
     page.locator("#resumeTextarea").fill("Synthetic Python Kubernetes platform engineer")
-    page.get_by_role("button", name="Score & Rank Jobs Locally").click()
+    with page.expect_response("**/api/jobs?**page=1&page_size=120&**") as rerank:
+        page.get_by_role("button", name="Score & Rank Jobs Locally").click()
+    assert rerank.value.ok
     playwright.expect(page.locator("#main .card").first).to_be_visible()
+    playwright.expect(page.locator("#main .match-summary .score-badge").first).to_be_visible()
     assert page.evaluate("async () => (await import('/static/js/core.js')).S.page") == 1
     playwright.expect(page.locator(".pager")).to_contain_text("Page 1 of 1")
-    page.get_by_role("link", name="Ghost Index", exact=True).click()
+    page.get_by_role("link", name="Insights", exact=True).click()
     page.locator("select").last.select_option("25")
     playwright.expect(page.locator("#main .ghost-tbl")).to_be_visible()
     page.locator("select").last.select_option("1")
@@ -2314,10 +2318,9 @@ def test_search_first_layout_navigation_and_secondary_views_fit(browser_app, wid
     for selector in ("[data-view]", "#searchInput", "#main .role-btn", "#main .apply-link"):
         bounds = page.locator(selector).first.bounding_box()
         assert 0 <= bounds["x"] < bounds["x"] + bounds["width"] <= width
-    for button in page.locator(".command-nav a, #navTracker").all():
-        button.scroll_into_view_if_needed()
+    for button in page.locator(".command-nav a").all():
         bounds = button.bounding_box()
-        assert bounds["height"] >= 36
+        assert min(bounds["width"], bounds["height"]) >= 44
         assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= width
     if width == 390:
         apply = page.locator("#main .apply-link").first.bounding_box()

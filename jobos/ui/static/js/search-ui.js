@@ -1,9 +1,12 @@
 import { ICON, S, esc, pingEvent } from './core.js';
+import {
+  alertLimit, discoveryCriteria, discoveryProblem, editDiscovery, hasDiscoveryFilters, hideKeys, renderDiscovery, searchAlertSupported
+} from './discovery.js';
 import { renderWorkspaceDock, renderWorkspaceHero } from './workspace.js';
 import { invalidateScout, renderScoutForm, scoutAiDisclosure, stopSetup } from './career-scout.js';
-import { renderMain } from './results.js';
+import { renderMain, updateCsvLink } from './results.js';
 import { renderSavedSearches } from './storage.js';
-import { updateResumeButton } from './resume-matcher.js';
+import { closeSearchAlert, updateResumeButton } from './resume-matcher.js';
 
 export let debounceTimer = null;
 export let pendingEdit = null;
@@ -28,12 +31,23 @@ tinySearch.addEventListener('change', syncSearchPlaceholder);
 export function renderHero() {
   const el = document.getElementById('heroStrip');
   const m = S.liveMetrics || {};
+  const destination = {scout:'matches', companies:'jobs', workspace:'profile'}[S.view] || S.view;
+  document.querySelectorAll('.topbar [data-view]').forEach(tab => {
+    const current = tab.dataset.view === (tab.closest('.command-nav') ? destination : S.view);
+    tab.classList.toggle('active', current);
+    if (current) tab.setAttribute('aria-current', 'page');
+    else tab.removeAttribute('aria-current');
+  });
   if (S.view === 'workspace') {
     renderWorkspaceHero(el);
   } else if (S.view === 'scout') {
-    el.innerHTML = `<div><button class="text-action" data-command="home">← Back to openings</button>
-      <h1 class="hero-title">Career scout</h1>
-      <p class="hero-sub">Check up to 1,000 recently indexed roles. Your goal and criteria stay in this browser<span id="scoutAiDisclosure"></span>. Ranking uses keyword rules, not AI or a hiring prediction.</p></div>`;
+    el.innerHTML = `<div class="matches-intro"><button class="text-action" data-command="home">← Back to openings</button>
+      <h1 class="hero-title">Career Scout</h1>
+      <p class="hero-sub">Check up to 1,000 recently indexed roles. Your goal and criteria stay in this browser<span id="scoutAiDisclosure"></span>. Ranking uses keyword rules, not AI or a hiring prediction.</p></div>
+      <div class="hero-kpis">
+        <button class="pill-btn" id="matchesResume" data-command="resume" aria-haspopup="dialog" aria-controls="sheet">Match resume locally</button>
+        ${S.resumeText ? '<button class="text-action" data-command="recommendations">Rank openings by resume →</button>' : ''}
+      </div>`;
     scoutAiDisclosure();
   } else if (S.view === 'ghost-index') {
     el.innerHTML = `
@@ -42,13 +56,16 @@ export function renderHero() {
         <p class="hero-sub">A closer look at company listing dates. Signals, not verdicts on active hiring.</p>
       </div>
       <div class="hero-kpis">
-        <button class="pill-btn primary" data-command="report">${ICON.copy} Copy Shareable Ghost Report</button>
+        <a class="pill-btn" href="/report">Read report ${ICON.ext}</a>
+        <button class="text-action" data-command="report">${ICON.copy} Copy Shareable Ghost Report</button>
       </div>`;
   } else if (S.view === 'tracker') {
     el.innerHTML = `
       <div>
         <h1 class="hero-title">Your Private Tracker</h1>
-        <p class="hero-sub">Your next steps, all in one place. Roles and notes stay on this browser.</p>
+        <p class="hero-sub">${S.mode === 'live_index'
+          ? 'Only on this browser, even when signed in. Updating a status never submits an application or sends a message.'
+          : 'Your saved, applied and hidden roles.'}</p>
         ${S.savedSearches.length ? '<button class="text-action" data-command="home">View saved searches in Openings</button>' : ''}
       </div>`;
   } else if (S.view === 'companies') {
@@ -56,38 +73,51 @@ export function renderHero() {
       <div>
         <h1 class="hero-title">Direct ATS Directory</h1>
         <p class="hero-sub">Explore employers with public career feeds. Go straight to their openings.</p>
-      </div>`;
+      </div>
+      <a class="pill-btn" href="/companies">Company directory ${ICON.ext}</a>`;
   } else {
+    const filtered = S.freshness === 'no_ghost';
+    const count = filtered ? m.ghost_jobs : m.fresh_72h_jobs;
+    const feeds = m.companies_indexed ?? m.companies;
+    const status = S.mode === 'demo' ? 'Demo sandbox · illustrative listings'
+      : !Number.isFinite(m.active_jobs) ? 'Direct from company career feeds'
+      : `${m.active_jobs.toLocaleString()} indexed${Number.isFinite(feeds) ? ` · ${feeds.toLocaleString()} ATS feeds` : ''}
+         ${Number.isFinite(count) ? `<span>${count.toLocaleString()} ${filtered ? 'older/flagged hidden' : 'fresh ≤3d'}</span>` : ''}`;
     el.innerHTML = `
       <div class="gl-firstlight">
         <h1 class="hero-title"><span>New job or</span> <span>just an update?</span></h1>
-        <p class="hero-sub">${S.mode === 'demo' ? 'Explore sample openings and compare listing dates' : '<span class="hero-long">Compare the dates employers publish across five ATS platforms</span><span class="hero-short">Compare official employer dates</span>'}, without a login or resume.</p>
-        ${(m.example_jobs || 0) > 0 ? `<p class="listing-evidence" role="status">Index includes ${m.example_jobs} illustrative example(s), not confirmed openings. Examples have no application links and are included in these counts.</p>` : ''}
-        <p class="index-context tnum" role="status"><span class="live-dot ${m.active_jobs && S.mode === 'live_index' ? 'online' : 'idle'}" aria-hidden="true"></span>${S.mode === 'demo' ? 'Demo sandbox · illustrative listings' : Number.isFinite(m.active_jobs) ? `${m.active_jobs.toLocaleString()} indexed · ${m.companies_indexed ?? m.companies ?? 0} ATS feeds · ${S.freshness === 'no_ghost' ? `${(m.ghost_jobs ?? 0).toLocaleString()} older/flagged hidden` : `${(m.fresh_72h_jobs ?? 0).toLocaleString()} fresh ≤3d`}` : 'Direct from company career feeds'}</p>
+        <p class="hero-sub">${S.mode === 'demo' ? 'Compare sample listings' : 'Check listing dates'} without a login or resume.</p>
+        <p class="index-context tnum" role="status"><span class="live-dot ${m.active_jobs && S.mode === 'live_index' ? 'online' : 'idle'}" aria-hidden="true"></span><span>${status}</span></p>
+        ${m.example_jobs > 0 ? `<p class="listing-evidence" role="status">Index includes ${esc(m.example_jobs)} illustrative example(s), not confirmed openings. Examples have no application links and are included in these counts.</p>` : ''}
       </div>`;
   }
 }
 
-export function switchView(v) {
+export function switchView(view) {
+  const v = view === 'matches' ? 'scout' : view;
+  const changed = S.view !== v;
+  if (!changed && view === 'matches') return;
   const showSearches = S.view === 'tracker' && document.activeElement?.matches('[data-command="home"]');
   cancelPendingSearch();
   if (v !== 'scout') { invalidateScout(); stopSetup?.(); }
   S.view = v;
   S.page = 1;
   if (['/', '/ghost-index'].includes(location.pathname)) {
-    history.replaceState(null, '', v === 'ghost-index' ? '/ghost-index' : v === 'tracker' ? '/#tracker' : '/');
+    const url = {'ghost-index':'/ghost-index', tracker:'/#tracker', matches:'/#matches'}[view] || '/';
+    history.replaceState(null, '', url);
   }
-  document.querySelectorAll('[data-view]').forEach(b => {
-    b.classList.toggle('active', b.dataset.view === v);
-    if (b.dataset.view === v) b.setAttribute('aria-current', 'page');
-    else b.removeAttribute('aria-current');
-  });
-  const current = document.querySelector('.command-nav [aria-current]');
-  if (current) current.parentElement.scrollLeft = current.offsetLeft - current.parentElement.clientWidth / 2 + current.offsetWidth / 2;
   document.getElementById('toolbox').open = false;
   renderHero();
   renderDock();
+  // Matches starts with simple criteria; the explicit Career Scout shortcut opens the goal editor.
+  if (view === 'matches') document.querySelector('.scout-planner')?.removeAttribute('open');
   renderMain();
+  if (changed) {
+    window.scrollTo({top:0, behavior:'instant'});
+    if (document.activeElement === document.body || document.activeElement.closest('#toolbox')) {
+      document.querySelector('.command-nav [aria-current]')?.focus({preventScroll:true});
+    }
+  }
   if (showSearches) document.querySelector('#savedSearches .restore-search')?.focus();
 }
 
@@ -112,17 +142,46 @@ export function validSearchLength(query) {
   return Array.from(query).length <= 160 && query.trim().split(/\s+/).length <= 10;
 }
 
+function syncSaveSearch() {
+  const query = document.getElementById('searchInput').value;
+  document.querySelector('.save-search').disabled = /^https?:\/\//i.test(query.trim()) ||
+    !validSearchLength(query) || !!discoveryProblem();
+}
+
 export function updateFilterSummary() {
-  const watch = document.getElementById('watchScout');
-  if (watch) watch.textContent = S.q || S.company || S.loc ? 'Watch in Career scout →' : 'Career scout →';
-  const filters = [];
-  if (S.loc) filters.push({india:'India', us:'US', europe:'Europe', remote:'Remote'}[S.loc]);
-  if (S.company) filters.push(S.company);
-  if (S.freshness) filters.push({no_ghost:'Hide older / flagged', fresh_72h:'Recent (0-3d)', '7d':'Fresh ≤7d', ghost:'Older / flagged only'}[S.freshness]);
-  if (S.one_per_company) filters.push('1 per company');
-  if (S.sort !== 'freshest') filters.push(S.sort === 'match' ? 'Resume keywords' : 'Listing priority');
   const summary = document.getElementById('activeCriteria');
-  if (summary) summary.textContent = filters.length ? filters.join(' · ') : 'All locations · All ages';
+  if (!summary) return;
+  const watch = document.getElementById('watchScout');
+  if (watch) {
+    watch.textContent = !hasDiscoveryFilters() && (S.q || S.company || S.loc) ? 'Watch in Career scout →' : 'Career scout →';
+    watch.title = 'Start Scout with the keywords, company and location only.';
+  }
+  const problem = discoveryProblem();
+  const panel = document.getElementById('filtersPanel');
+  const previous = panel.querySelector('[aria-invalid]');
+  previous?.removeAttribute('aria-invalid');
+  previous?.removeAttribute('aria-errormessage');
+  const error = document.getElementById('discoveryError');
+  if (problem?.key) {
+    const field = panel.querySelector(`[name="${problem.key}"]`);
+    field.setAttribute('aria-invalid', 'true');
+    field.setAttribute('aria-errormessage', error.id);
+    field.closest('fieldset').append(error);
+  }
+  error.textContent = problem?.message || '';
+  document.querySelector('.alert-toggle').title = searchAlertSupported() ? '' : alertLimit;
+  syncSaveSearch();
+  const filters = [];
+  if (S.loc) filters.push(['loc', {india:'India', us:'US', europe:'Europe', remote:'Remote'}[S.loc]]);
+  if (S.company) filters.push(['company', S.company]);
+  if (S.freshness) filters.push(['freshness', {no_ghost:'Hide older / flagged', fresh_72h:'Recent (0-3d)', '7d':'Fresh ≤7d', ghost:'Older / flagged only'}[S.freshness]]);
+  if (S.one_per_company) filters.push(['one_per_company', '1 per company']);
+  if (S.sort !== 'freshest') filters.push(['sort', S.sort === 'match' ? 'Resume keywords' : 'Listing priority']);
+  filters.push(...discoveryCriteria(S, problem?.key));
+  summary.innerHTML = filters.map(([key, label]) =>
+    `<button type="button" data-remove-filter="${key}" title="${esc(label)}"
+      aria-label="Remove filter: ${key === 'one_per_company' ? 'company grouping' : esc(label)}"><span>${esc(label)}</span></button>`
+  ).join(' · ') || 'All locations · All ages';
   const count = document.getElementById('filterCount');
   if (count) count.textContent = filters.length;
   document.querySelectorAll('[data-quick]').forEach(button => {
@@ -132,6 +191,60 @@ export function updateFilterSummary() {
     button.setAttribute('aria-pressed', grouped ? S.one_per_company : S[key] === button.dataset.value);
     if (grouped) button.title = S.company ? 'Showing all roles for this company' : 'Show one role per company';
   });
+}
+
+export function changeDiscoveryFilter(field) {
+  closeSearchAlert({keepSkills: true});
+  const reusePage = hideKeys.includes(field.name) && !pendingEdit;
+  editDiscovery(field);
+  if (field.name === 'salary_currency' && !S.salary_currency) return;
+  if (field.name === 'indexed_after' && !field.checked) {
+    renderDock();
+    const updated = document.getElementById('indexedAfter');
+    (updated.disabled ? document.querySelector('#filtersPanel > summary') : updated).focus({preventScroll: true});
+  }
+  if (field.type === 'text' && !discoveryProblem()) {
+    updateFilterSummary();
+    updateCsvLink();
+    return debouncedRender();
+  }
+  cancelPendingSearch();
+  if (!reusePage) S.page = 1;
+  renderMain(undefined, {reusePage});
+}
+
+export function removeSearchFilter(button) {
+  const key = button.dataset.removeFilter;
+  const index = [...document.querySelectorAll('#activeCriteria button')].indexOf(button);
+  const reusePage = (hideKeys.includes(key) || key === 'local') && !pendingEdit;
+  cancelPendingSearch();
+  if (key === 'salary') S.salary_min = S.salary_max = S.salary_currency = '';
+  else if (key === 'local') hideKeys.forEach(name => { S[name] = false; });
+  else if (hideKeys.includes(key) || key === 'one_per_company') S[key] = false;
+  else S[key] = key === 'sort' ? 'freshest' : '';
+  if (!reusePage) S.page = 1;
+  renderDock();
+  renderMain(undefined, {reusePage});
+  const remaining = document.querySelectorAll('#activeCriteria button');
+  const focus = index < 0 ? document.getElementById('main') :
+    remaining[Math.min(index, remaining.length - 1)] || document.querySelector('#filtersPanel > summary');
+  focus.focus({preventScroll: true});
+}
+
+export function showDiscoveryResults() {
+  const panel = document.getElementById('filtersPanel');
+  if (discoveryProblem()) {
+    panel.open = true;
+    (panel.querySelector('[aria-invalid]') || panel.querySelector('[data-command="reset"]')).focus();
+    return;
+  }
+  panel.open = false;
+  if (pendingEdit) {
+    cancelPendingSearch();
+    S.page = 1;
+    renderMain();
+  }
+  document.getElementById('main').focus();
 }
 
 export function changeSearchFilter(key, value) {
@@ -228,7 +341,12 @@ export function renderDock() {
             ${freshOpts.map(([k,l,cls]) => `<button class="chip ${S.freshness===k?cls:''}" aria-pressed="${S.freshness===k}" data-filter="freshness" data-value="${k}">${l}</button>`).join('')}
           </div>
         </div>
-        ${presets}
+        ${renderDiscovery()}
+        <div class="discovery-actions">
+          ${presets}
+          <button type="button" class="text-action" data-command="reset">Reset search</button>
+          <button type="button" class="pill-btn primary" data-command="show-results">Show results</button>
+        </div>
         <p class="saved-search-note" id="searchHelp">Every word must match; words can be in different fields. Listing priority is not personal fit.</p>
           </div>
         </details>
@@ -250,19 +368,15 @@ export function renderDock() {
         <span class="saved-search-note" id="savedSearchStatus" role="status"></span>
         <section id="savedSearches" aria-label="Saved searches"></section>
       </div>`;
-    const query = document.getElementById('searchInput');
-    const save = dock.querySelector('.save-search');
-    function syncSaveSearch() {
+    dock.querySelector('.filter-shell').addEventListener('input', event => {
       document.getElementById('savedSearchStatus').textContent = '';
-      save.disabled = /^https?:\/\//i.test(query.value.trim()) || !validSearchLength(query.value);
-    }
-    dock.querySelector('.filter-shell').addEventListener('input', syncSaveSearch);
-    syncSaveSearch();
+      if (event.target.id === 'searchInput') syncSaveSearch();
+    });
     renderSavedSearches();
     updateResumeButton();
     sb.innerHTML = `
       <span id="resultMeta" class="tnum" role="status">Loading openings…</span>
-      <span class="active-criteria" id="activeCriteria"></span>
+      <span class="active-criteria" id="activeCriteria" role="group" aria-label="Active filters"></span>
       <span class="search-examples">Try <button class="text-action" data-command="try-city" aria-label="Try engineer Hyderabad">engineer Hyderabad ↗</button></span>
       ${S.mode === 'live_index' ? '<button class="text-action" id="watchScout" aria-label="Career scout" data-command="scout">Career scout →</button>' : ''}`;
     updateFilterSummary();
@@ -295,12 +409,17 @@ export function renderDock() {
       </div>`;
     sb.innerHTML = `<span id="resultMeta" class="tnum"></span><span class="privacy-note">Flag = age &gt;45d OR update ≥21d after ATS publish date; not proof of a ghost job</span>`;
   } else if (S.view === 'tracker') {
+    if (S.mode === 'live_index') {
+      dock.replaceChildren();
+      sb.innerHTML = `<span id="resultMeta" role="status"></span><span class="privacy-note">${ICON.shield} Separate from Workspace</span>`;
+      return;
+    }
     const tabs = [['SAVED','Saved'],['APPLIED','Applied'],['SKIPPED','Hidden']];
     dock.innerHTML = `
       <div class="seg-nav" style="margin-bottom:12px">
         ${tabs.map(([k,l]) => `<button class="seg-tab ${S.trackerTab===k?'active':''}" aria-pressed="${S.trackerTab===k}" data-tracker-tab="${k}">${l}</button>`).join('')}
       </div>`;
-    sb.innerHTML = `<span id="resultMeta"></span><span class="privacy-note">${ICON.shield} Stored only in your browser localStorage</span>`;
+    sb.innerHTML = '<span id="resultMeta"></span>';
   } else {
     dock.innerHTML = `
       <div class="filter-shell">
