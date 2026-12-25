@@ -1,7 +1,9 @@
 import csv
+import gc
 import io
 import json
 import struct
+import weakref
 import zlib
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
@@ -780,6 +782,42 @@ def test_report_and_company_cards_follow_only_published_snapshots(live_index, mo
     for path, original in zip(paths, originals, strict=True):
         updated = live_index.get(path, headers={"If-None-Match": original.headers["etag"]})
         assert updated.status_code == 200 and updated.content != original.content
+
+
+def test_publication_releases_rendered_older_snapshots_even_after_late_reads(live_index, monkeypatch):
+    board = next(b for b in load_public_catalog() if b["name"] == "Stripe")
+    paths = ("/sitemap.xml", "/companies/stripe/card.png", "/report/card.png")
+
+    def fetch():
+        # Keep sitemap lastmod stable across UTC midnight; snapshots still use real publication times.
+        with monkeypatch.context() as clock:
+            clock.setattr(seo, "utc_now", lambda: "2026-01-01T12:00:00Z")
+            responses = [live_index.get(path) for path in paths]
+        assert [response.status_code for response in responses] == [200] * len(paths)
+        return [response.content for response in responses]
+
+    _persist_batch_results([(board, [_role(1, "Paris")], True)])
+    seo.rebuild_seo_snapshot()
+    old = seo.get_seo_snapshot()
+    released = weakref.ref(old.ext_index)
+    first = fetch()
+    with monkeypatch.context() as cached:
+        cached.setattr(seo.cards, "encode_png", lambda rows: pytest.fail("card re-rendered within one snapshot"))
+        assert fetch() == first
+
+    _persist_batch_results([(board, [_role(1, "Paris"), _role(2, "Hyderabad")], True)])
+    seo.rebuild_seo_snapshot()
+    with monkeypatch.context() as late:
+        late.setattr(seo, "get_seo_snapshot", lambda snapshot=old: snapshot)
+        assert fetch() == first
+    del old
+    gc.collect()
+    assert released() is None
+
+    current = fetch()
+    with monkeypatch.context() as cached:
+        cached.setattr(seo.cards, "encode_png", lambda rows: pytest.fail("card re-rendered within one snapshot"))
+        assert fetch() == current
 
 
 def test_report_limits_rankings_but_not_download_and_keeps_undated_roles(live_index):

@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
-from functools import lru_cache
+from functools import lru_cache, partial
 from html import escape
 from pathlib import Path
 from types import MappingProxyType
@@ -416,10 +416,11 @@ def rebuild_seo_snapshot() -> SeoSnapshot:
 
 
 def publish_snapshot(conn: sqlite3.Connection, snap: SeoSnapshot, inventory: dict | None = None) -> None:
-    global _SNAPSHOT
+    global _SNAPSHOT, _RENDERERS
     with _PUBLISH:
         conn.commit()
         _SNAPSHOT = snap
+        _RENDERERS = None
         if inventory is not None:
             LIVE_INDEX_STATE["inventory"] = inventory
 
@@ -683,7 +684,6 @@ def _cold(snap: SeoSnapshot | None) -> bool:
     return bool(os.getenv("JOBOS_LIVE_INDEX") == "1" and LIVE_INDEX_STATE["running"] and not (snap and snap.total_jobs))
 
 
-@lru_cache(maxsize=2)
 def _sitemap_xml(snap: SeoSnapshot | None, base: str, today: str, cold: bool) -> str:
     paths = {"/": "1.0", "/ghost-index": "0.8", "/report": "0.9", "/internships": "0.9", "/check": "0.8",
              "/companies": "0.8", "/jobs": "0.8",
@@ -708,7 +708,8 @@ def _sitemap_xml(snap: SeoSnapshot | None, base: str, today: str, cold: bool) ->
 def render_sitemap(request: Request) -> Response:
     snap = get_seo_snapshot()
     cold = _cold(snap)
-    xml = _sitemap_xml(snap, _public_base_url(), utc_now()[:10], cold)
+    args = (_public_base_url(), utc_now()[:10], cold)
+    xml = _snapshot_renderers(snap).sitemap(*args) if snap else _sitemap_xml(None, *args)
     return _cached(request, Response(xml, media_type="application/xml; charset=utf-8"), 60 if cold else 900)
 
 
@@ -1292,23 +1293,39 @@ def _error(api: bool, cold: bool = False):
     return HTMLResponse(html, 503 if cold else 404, headers=headers)
 
 
-@lru_cache(maxsize=1)
-def _card_renderer(snap: SeoSnapshot):
-    # Scope the slug LRU to one immutable generation, without retaining older snapshots per card.
-    @lru_cache(maxsize=128)
-    def render(slug: str | None) -> bytes:
-        if slug is None:
-            return cards.report_card(snap)
-        if slug == "":
-            return cards.internship_card(snap)
-        c = snap.companies[slug]
-        return cards.company_card(c, snap.generated_at, _source(c.ats_type), _days(c.median_days_open))
+def _render_card(snap: SeoSnapshot, slug: str | None) -> bytes:
+    if slug is None:
+        return cards.report_card(snap)
+    if slug == "":
+        return cards.internship_card(snap)
+    c = snap.companies[slug]
+    return cards.company_card(c, snap.generated_at, _source(c.ats_type), _days(c.median_days_open))
 
-    return render
+
+class _Renderers:
+    def __init__(self, snap: SeoSnapshot):
+        self.snap = snap
+        self.sitemap = lru_cache(maxsize=2)(partial(_sitemap_xml, snap))
+        self.card = lru_cache(maxsize=128)(partial(_render_card, snap))
+
+
+_RENDERERS: _Renderers | None = None
+
+
+def _snapshot_renderers(snap: SeoSnapshot) -> _Renderers:
+    # Only the published generation owns shared caches. Publication drops them, and an
+    # in-flight reader of an older snapshot renders uncached, so it cannot pin that snapshot.
+    global _RENDERERS
+    with _PUBLISH:
+        if snap is not _SNAPSHOT:
+            return _Renderers(snap)
+        if _RENDERERS is None or _RENDERERS.snap is not snap:
+            _RENDERERS = _Renderers(snap)
+        return _RENDERERS
 
 
 def _card_response(request: Request, snap: SeoSnapshot, slug: str | None = None) -> Response:
-    png = _card_renderer(snap)(slug)
+    png = _snapshot_renderers(snap).card(slug)
     return _cached(request, Response(png, media_type="image/png"))
 
 
