@@ -150,6 +150,12 @@ def _mirror(connection: sqlite3.Connection | None):
             yield conn
 
 
+def _restore_boards(conn: sqlite3.Connection, boards: list[dict]) -> None:
+    conn.executemany("UPDATE companies SET health_ok=:health_ok, truncated=:truncated,"
+                     " last_checked_at=NULLIF(:last_checked_at,''), jobs_found=:jobs_found,fail_streak=:fail_streak"
+                     " WHERE slug=:company_slug AND ats_type=:ats_type AND ats_slug=:ats_slug", boards)
+
+
 def sync_board_batch_to_history(db: Database, batch: list, connection: sqlite3.Connection | None = None,
                                 transaction: Tx | None = None, *, now: datetime | None = None) -> int:
     """Persist one batch, optionally as part of a single multi-board publication."""
@@ -157,6 +163,7 @@ def sync_board_batch_to_history(db: Database, batch: list, connection: sqlite3.C
         return 0
     now = now or datetime.now(UTC)
     names = {b["name"]: (ok, bool(b.get("truncated")), verified_prefix(b, rows)) for b, rows, ok in batch}
+    skipped = {b["name"] for b, _, ok in batch if not ok and b.get("_skipped")}
     slots = ",".join("?" for _ in names)
     jobs = defaultdict(dict)
     with _mirror(connection) as conn:
@@ -173,6 +180,7 @@ def sync_board_batch_to_history(db: Database, batch: list, connection: sqlite3.C
         return 0
     where = "company_slug IN (" + ",".join("?" for _ in slugs) + ")"
     changes, mirrors, states, known = {}, [], [], []
+    restored = []
     with nullcontext(transaction) if transaction is not None else db.tx() as tx:
         tx.advisory_lock(_LOCK)
         prior = {(r["ats_type"], r["company_slug"]): r for r in tx.all("SELECT * FROM board_crawl_state WHERE " + where, slugs)}
@@ -197,6 +205,19 @@ def sync_board_batch_to_history(db: Database, batch: list, connection: sqlite3.C
             stamp = board["last_checked_at"]
             checked = parse_iso_datetime(stamp)
             before = prior.get(key, {})
+            if not stamp and board["company_name"] in skipped:
+                # A cold mirror can lack even the attempt metadata for an expired board.
+                # v7 requires text; an empty value means no attempt, never a fabricated date.
+                if before:
+                    if before["ats_slug"] != board["ats_slug"] or before["last_checked_at"] > _stamp(now):
+                        raise ValueError("Cannot restore a different or future board check")
+                    board.update(truncated=before["truncated"], jobs_found=before["jobs_found"],
+                                 fail_streak=before["fail_streak"] + 1)
+                board.update(health_ok=0, last_checked_at=before.get("last_checked_at", ""),
+                             last_ok_at=before.get("last_ok_at"))
+                states.append(board)
+                restored.append(board)
+                continue
             if not checked or before.get("last_checked_at", "") > stamp:
                 if transaction is not None and before:
                     raise ValueError("Cannot publish an older board check")
@@ -240,8 +261,9 @@ def sync_board_batch_to_history(db: Database, batch: list, connection: sqlite3.C
                     mirrors.append((*[evidence[k] for k in _MIRROR], job["job_hash"]))
         _upsert(tx, "board_crawl_state", states, ("ats_type", "company_slug"))
         _upsert(tx, "job_observations", list(changes.values()), ("ats_type", "company_slug", "external_job_id"))
-    if mirrors or known:
+    if mirrors or known or restored:
         with _mirror(connection) as conn:
+            _restore_boards(conn, restored)
             conn.executemany("UPDATE jobs SET " + ",".join(f"{k}=?" for k in _MIRROR) + " WHERE job_hash=?", mirrors)
             conn.executemany("UPDATE jobs SET is_new_this_run=0 WHERE job_hash=?", known)
     return len(changes)
@@ -353,6 +375,7 @@ def hydrate_sqlite_from_history(db: Database, *, now: datetime | None = None,
         if warm and not follow:
             return None
         version = None
+        rechecking = False
         retired = []
         with db.read_tx() as tx:
             if db.postgres:
@@ -371,7 +394,11 @@ def hydrate_sqlite_from_history(db: Database, *, now: datetime | None = None,
                         raise ValueError("Source state changed without a publication")
                     if not version["synchronized"]:
                         inventory.unavailable()
-                    return None
+                        return None
+                    # After an interrupted poll, revalidate membership and render before restoring trust.
+                    if LIVE_INDEX_STATE.get("last_error") != inventory.SYNC_FAILED:
+                        return None
+                    rechecking = True
             catalog = {(r["ats_type"], r["slug"]): r for r in conn.execute(
                 "SELECT name,slug,ats_type,ats_slug,tier,last_checked_at FROM companies")}
             states = {}
@@ -385,7 +412,7 @@ def hydrate_sqlite_from_history(db: Database, *, now: datetime | None = None,
                 recent = b["last_checked_at"] if b["truncated"] and b["ats_type"] == "workday" else b["last_ok_at"]
                 if recent and _stamp(now - timedelta(hours=72)) <= recent <= b["last_checked_at"] <= _stamp(now):
                     states[key] = b
-                elif version and version["revision"] and b["fail_streak"] and b["last_checked_at"] <= _stamp(now):
+                elif follow and b["fail_streak"] and b["last_checked_at"] <= _stamp(now):
                     failed.append(b)
             if not states and not failed:
                 if follow:
@@ -438,9 +465,7 @@ def hydrate_sqlite_from_history(db: Database, *, now: datetime | None = None,
                 return None
             conn.executemany("UPDATE jobs SET status='CLOSED', is_new_this_run=0 WHERE job_hash=?"
                              " AND external_job_id=? AND status='NEW' AND is_synthetic=0", retired)
-            conn.executemany("UPDATE companies SET health_ok=:health_ok, truncated=:truncated, last_checked_at=:last_checked_at,"
-                             "jobs_found=:jobs_found,fail_streak=:fail_streak WHERE slug=:company_slug AND ats_type=:ats_type",
-                             [*states.values(), *failed])
+            _restore_boards(conn, [*states.values(), *failed])
             for b in failed:
                 conn.execute("UPDATE jobs SET is_new_this_run=0 WHERE company_name=? AND is_new_this_run=1",
                              (b["company_name"],))
@@ -455,8 +480,10 @@ def hydrate_sqlite_from_history(db: Database, *, now: datetime | None = None,
             if version is not None:
                 seo.publish_snapshot(conn, seo.build_seo_snapshot(conn), version)
                 LIVE_INDEX_STATE.update(last_error=None, boards_err=version["failed_boards"])
+        if rechecking:
+            return None  # No new publication: leave the next scheduled crawl in place.
         last = max((r["last_seen_at"] for r in rows), default=max(s["last_checked_at"] for s in [*states.values(), *failed]))
-        return (now - datetime.fromisoformat(last)).total_seconds()
+        return (now - datetime.fromisoformat(last)).total_seconds() if last else None
 
 
 def lookup_job_history(ats: str, slug: str, external_id: str) -> dict | None:

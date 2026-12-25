@@ -15,6 +15,7 @@ from .saas.storage import Database, Tx
 
 logger = logging.getLogger(__name__)
 POLL_SECONDS = 15
+SYNC_FAILED = "sync_failed"
 _OWNER = 7262_0007
 _EVENT = "inventory_publications"
 _local_writer = threading.Lock()
@@ -172,6 +173,19 @@ def unavailable() -> None:
     LIVE_INDEX_STATE["inventory"] = {**LIVE_INDEX_STATE["inventory"], "synchronized": False}
 
 
+def record_failure(revision: int, error: str = SYNC_FAILED) -> None:
+    from .live_index import LIVE_INDEX_STATE
+
+    # Serialize with adoption: an old lease can fail after its successor's snapshot is installed.
+    with _local_writer:
+        if revision != LIVE_INDEX_STATE["inventory"]["revision"]:
+            return
+        unavailable()
+        # A read retry cannot stand in for a failed crawl or publication.
+        if error != SYNC_FAILED or not LIVE_INDEX_STATE.get("last_error"):
+            LIVE_INDEX_STATE["last_error"] = error
+
+
 def expired(version: dict, now: datetime | None = None) -> bool:
     cutoff = history._stamp((now or datetime.now(UTC)) - timedelta(hours=72))
     return any(stamp and stamp < cutoff for stamp in
@@ -197,13 +211,16 @@ def expire_local(*, now: datetime | None = None) -> None:
 
 
 def follow(db: Database, *, startup: bool = False) -> float | None:
+    from .live_index import LIVE_INDEX_STATE
+
+    revision = LIVE_INDEX_STATE["inventory"]["revision"]
     try:
         if not startup:
             expire_local()
         with _local_writer:
             return history.hydrate_sqlite_from_history(db, follow=True, startup=startup)
     except (*history.database_errors(), ValueError, OverflowError) as exc:
-        unavailable()
+        record_failure(revision)
         logger.warning("Public snapshot unavailable; keeping previous index (%s)", type(exc).__name__)
         if not startup:
             raise

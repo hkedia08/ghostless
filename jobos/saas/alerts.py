@@ -25,7 +25,7 @@ from ..http_policy import client_ip, require_origin
 from ..scanner import is_tech_student, search_match, search_terms
 from . import email
 from .data import token_hash
-from .routes import NO_STORE, RUNTIME, _json
+from .routes import NO_STORE, RUNTIME, _json, _on_current_host
 from .storage import Database, iso_now, now
 
 router = APIRouter()
@@ -275,12 +275,15 @@ def dispatch(db: Database, *, check_owner=None) -> None:
             _deliver(db, recipient["email_hash"], jobs)
 
 
-def _page(title: str, message: str, status: int = 200, *, action: str = "") -> HTMLResponse:
+def _page(title: str, message: str, status: int = 200, *, action: str = "", recovery: bool = False) -> HTMLResponse:
     body = (f"<p>{escape(message)}</p>" '<div class="cta"><a class="action primary" href="/">Explore openings</a>'
             '<a href="/companies">Add another alert</a><a href="/report">Share the public report</a></div>')
     if action:
         body = (f'<p>{escape(message)}</p><form method="post" action="{escape(action)}">'
                 f'<button class="primary" type="submit">{escape(title)}</button></form>')
+    elif recovery:
+        body = (f'<p>{escape(message)}</p><div class="cta"><a class="action primary" '
+                f'href="{escape(seo._public_base_url())}/" rel="noreferrer">Request a new alert</a></div>')
     # Form POSTs need an Origin header. Never send the token-bearing path as a referrer.
     headers = {**NO_STORE, "Referrer-Policy": "strict-origin" if action else "no-referrer"}
     return HTMLResponse(seo.public_page("/", title, message, body, noindex=True), status, headers=headers)
@@ -292,6 +295,12 @@ def confirm(token: str, request: Request):
     db = RUNTIME.db
     if not db or not db.email:
         return _page("Alerts unavailable", "Please try again later.", 503)
+    if not _on_current_host(request, db.public_origin, allow_public=True):
+        # Never forward a confirmation token across hosts or accept a retired Origin.
+        return _page("Ghostless has moved", "This address cannot confirm alerts. Nothing was changed. "
+                     "Repeat your search on the current site and choose Alerts. Wait at least five minutes "
+                     "after your last request, then use the newest email.",
+                     410 if request.method == "GET" else 403, recovery=True)
     if request.method == "POST":
         require_origin(request, db.public_origin)
     with db.tx(read_only=request.method == "GET") as tx:

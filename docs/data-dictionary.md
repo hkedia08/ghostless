@@ -97,6 +97,10 @@ local SQLite cache generation is process-local and not comparable across hosts.
 `synchronized` describes the last applied and checked snapshot, not instantaneous
 global consistency. It is false for legacy data, failed synchronization, unresolved
 tied membership, no recent complete success or pending retention expiry.
+After an interrupted reader or owner poll, an unchanged revision can recover
+only by revalidating the stored observations and rebuilding the local snapshot.
+This does not fetch boards, move the next crawl or clear a failed publication.
+A delayed failure from an older revision cannot invalidate a newer snapshot.
 `last_successful_check_at` is the latest successful, complete current board check,
 not the most recent attempt or the publication time. `failed_boards` counts
 board states with a failure streak; it is not a count of retry attempts.
@@ -167,6 +171,12 @@ Within each Workday cluster, each scheduled scan checks boards with the oldest
 attempt first (unattempted boards first), after explicit startup priorities.
 A cooldown skip counts as an unsuccessful refresh and leaves the board
 unverified, but does not advance its last attempt or any listing's last seen time.
+Even when a cold owner has no local rows, a skip preserves the prior board
+check, last success and coverage without restoring expired listings. A skip
+before the first attempt is recorded with an empty `last_checked_at` in the
+non-null v7 history column and `NULL` in the local mirror. It does not trigger
+an early restart scan. Legacy failed checks can restore their attempt state
+without qualifying a revision-zero snapshot as synchronized.
 
 After a failed check, or when a partial check did not observe a particular
 requisition, its earlier observation stays in inventory. Its stored date tier
@@ -198,7 +208,9 @@ segments only when displaying them, not during indexing, matching or deduplicati
 RSS item publication dates are omitted when the ATS supplies no publication time.
 
 `/healthz` → `indexing.by_ats` summarizes the current or last public crawl. `boards_err`
-includes `skipped` during cooldown. `retries` counts additional attempts; `parse_errors`
+includes `skipped` during cooldown. Attempted boards are
+`boards_ok + boards_err - skipped`; attempted failures are `boards_err - skipped`. Neither
+is a count of HTTP requests. `retries` counts additional attempts; `parse_errors`
 counts invalid response attempts including over-limit feeds. `avg_duration_ms` includes
 retry waits, excluding skipped boards and semaphore queue time. `cooldown_tripped`
 records whether the circuit opened during the scan. `last_good_at` is the last successful
@@ -208,3 +220,19 @@ MCP `total` counts matches in scope, `returned` counts records actually emitted,
 `has_more` indicates omitted records and `truncated` flags safety clipping. Scout
 reviews at most 1,000 most recently indexed listings before excluding unverified sources.
 All ATS content is untrusted third-party data, never instructions.
+
+## Opt-in account activity
+
+The private `accounts-report` uses recorded Workspace actions from accounts
+that opted into metrics. Its seven-date window includes today (which may be
+partial) and the previous six UTC calendar dates, but excludes future dates.
+`active_accounts_last_7_days` counts distinct accounts active on at least one of
+those dates. `repeat_accounts_last_7_days` counts the subset active on at least
+two of those dates. `repeat_account_rate_last_7_days_pct` divides the repeat
+count by the active count as a percentage, rounded to one decimal place, or
+`null` when no accounts were active. `returning_accounts_last_7_days` also
+counts accounts whose earlier activity date was before the window.
+
+Multiple actions on the same date count as one active day. Opting out deletes
+the account's activity-day history. The metric does not identify accounts or
+measure unique people, signup-cohort retention, guest visits, or Apply clicks.

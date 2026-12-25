@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from starlette.requests import Request
 
 from jobos import analytics, checker, history, server
+from jobos.saas import data as saas_data
 from jobos.server import app
 from storage_fixtures import empty_db as empty_db, live_env as live_env
 
@@ -298,3 +299,56 @@ def test_nonblocking_counts_preserve_query_privacy(live_env, monkeypatch):
         analytics.buffer.flush()
         with db.read_tx() as tx:
             assert not tx.one("SELECT * FROM funnel_query_daily WHERE query_norm='expired'")
+
+
+def test_account_repeat_rate_uses_only_opted_in_days_within_week(empty_db, monkeypatch):
+    empty_db.migrate()
+    clock = datetime(2026, 5, 3, 23, 59, tzinfo=UTC)
+    monkeypatch.setattr(saas_data, "iso_now", lambda delta=timedelta(): (clock + delta).isoformat())
+
+    def opt_in(subject):
+        account_id = saas_data.sign_in(empty_db, "https://issuer.test", subject)["account_id"]
+        saas_data.update_profile(empty_db, account_id, 1, {"metrics_opt_in": True})
+        return account_id
+
+    previously_active = opt_in("prior")
+    repeat = opt_in("repeat")
+    same_day = opt_in("same-day")
+    future_only = opt_in("future")
+
+    def record_actions(*account_ids):
+        with empty_db.tx() as tx:
+            for account_id in account_ids:
+                saas_data.record_action(tx, account_id, "scout_saved")
+
+    record_actions(previously_active)
+    clock = datetime(2026, 5, 4, tzinfo=UTC)
+    record_actions(previously_active, repeat, same_day, same_day)
+    today = datetime(2026, 5, 10, 23, 59, tzinfo=UTC)
+    clock = today
+    record_actions(repeat)
+    clock = today + timedelta(minutes=1)
+    record_actions(same_day, future_only)
+    clock = today
+
+    report = saas_data.metrics_report(empty_db)
+    assert report["active_accounts_last_7_days"] == 3
+    assert report["returning_accounts_last_7_days"] == 2
+    assert report["repeat_accounts_last_7_days"] == 1
+    assert report["repeat_account_rate_last_7_days_pct"] == 33.3
+
+    saas_data.update_profile(empty_db, repeat, 2, {"metrics_opt_in": False})
+    record_actions(repeat)
+    report = saas_data.metrics_report(empty_db)
+    assert report["active_accounts_last_7_days"] == 2
+    assert report["returning_accounts_last_7_days"] == 1
+    assert report["repeat_accounts_last_7_days"] == 0
+    assert report["repeat_account_rate_last_7_days_pct"] == 0.0
+
+    for account_id in (previously_active, same_day):
+        saas_data.update_profile(empty_db, account_id, 2, {"metrics_opt_in": False})
+    report = saas_data.metrics_report(empty_db)
+    assert report["active_accounts_last_7_days"] == 0
+    assert report["returning_accounts_last_7_days"] == 0
+    assert report["repeat_accounts_last_7_days"] == 0
+    assert report["repeat_account_rate_last_7_days_pct"] is None

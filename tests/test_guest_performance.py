@@ -3,11 +3,15 @@
 import csv
 import io
 from collections import Counter
+from concurrent.futures import Future
 from contextlib import closing
+from threading import Event, Lock, Thread
+from types import SimpleNamespace
 from unittest.mock import Mock
 from urllib.parse import urlsplit
 
 import pytest
+from fastapi import Request
 from fastapi.testclient import TestClient
 
 from jobos import db, scanner, seo, server
@@ -180,6 +184,99 @@ def test_picker_projects_visible_directory_and_retains_cache_boundaries(guest, m
     changed = guest.get(PICKER, headers=tags)
     assert changed.status_code == 200 and changed.json()["total"] == 1
     assert changed.headers["cache-control"] == "private, no-store" and "etag" not in changed.headers
+
+
+def test_guest_jobs_coalesce_only_identical_concurrent_cache_misses(guest, monkeypatch):
+    where_sql, params = server._build_jobs_where()
+    pages_by_stripe = {}
+    for page in range(1, 34):
+        query = (where_sql, tuple(params), "score", True, page, 50)
+        stripe = hash(query) % 32
+        if stripe in pages_by_stripe:
+            first_page, other_page = pages_by_stripe[stripe], page
+            break
+        pages_by_stripe[stripe] = page
+    else:
+        pytest.fail("33 distinct queries must collide on 32 stripes")
+
+    computing, waiting, release = Event(), Event(), Event()
+    calls = Counter()
+
+    class ObservedLock:
+        def __init__(self):
+            self.lock = Lock()
+
+        def __enter__(self):
+            if self.lock.locked():
+                waiting.set()
+            assert self.lock.acquire(timeout=5), "job cache lock was not released"
+
+        def __exit__(self, *_exc):
+            self.lock.release()
+
+    def compute(_where, _params, _sort, _grouped, page, _page_size):
+        with calls_lock:
+            calls[page] += 1
+        if page == first_page:
+            computing.set()
+            release.wait()
+        return str(page).encode(), 1
+
+    calls_lock = Lock()
+    monkeypatch.setattr(server, "threading", SimpleNamespace(Lock=ObservedLock))
+    monkeypatch.setattr(server, "time", SimpleNamespace(monotonic=lambda: 60))
+    monkeypatch.setattr(server, "_jobs_body", compute)
+
+    workers = []
+
+    def start(page):
+        result = Future()
+
+        def read():
+            try:
+                request = Request({"type": "http", "method": "GET", "path": "/api/jobs", "headers": []})
+                request.state.cacheable_index = True
+                response = server.api_jobs(request, one_per_company=True, page=page, page_size=50)
+                result.set_result(response.body)
+            except Exception as exc:
+                result.set_exception(exc)
+
+        worker = Thread(target=read, daemon=True)
+        worker.start()
+        workers.append(worker)
+        return result
+
+    try:
+        first = start(first_page)
+        assert computing.wait(timeout=5), "first request did not reach its cache miss"
+        other = start(other_page)
+        assert other.result(timeout=5) == str(other_page).encode()
+        assert not first.done()
+        identical = start(first_page)
+        assert waiting.wait(timeout=5), "identical request did not wait on the held cache lock"
+        assert not identical.done()
+    finally:
+        release.set()
+        for worker in workers:
+            worker.join(timeout=5)
+        assert not any(worker.is_alive() for worker in workers)
+
+    assert first.result() == identical.result() == str(first_page).encode()
+    assert calls == {first_page: 1, other_page: 1}
+
+
+def test_guest_jobs_cache_miss_error_releases_key(guest, monkeypatch):
+    monkeypatch.setattr(server, "time", SimpleNamespace(monotonic=lambda: 60))
+    compute = Mock(side_effect=[ValueError("controlled miss"), (b"{}", 0)])
+    monkeypatch.setattr(server, "_jobs_body", compute)
+
+    with pytest.raises(ValueError, match="controlled miss"):
+        guest.get("/api/jobs")
+
+    assert not server._JOB_LOCKS
+    assert guest.get("/api/jobs").json() == {}
+    assert guest.get("/api/jobs").json() == {}
+    assert compute.call_count == 2
 
 
 def test_guest_boot_and_warmup_pause_coalesce_and_refresh_equal_counts(guest, monkeypatch):

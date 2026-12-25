@@ -131,6 +131,10 @@ export async function renderMain(preferredHash) {
       return;
     }
     m.setAttribute('aria-busy', 'true');
+    const active = document.activeElement;
+    if (m.contains(active) && active.matches('[data-command="broaden"], [data-command="clear-query"], [data-command="reset"]')) {
+      m.focus({preventScroll: true});
+    }
     m.innerHTML = '<div class="empty">Checking current matches…<p class="saved-search-note">You can still edit or save this search.</p></div>';
     if (loadingMeta) loadingMeta.textContent = 'Loading openings...';
     const apiSort = S.sort === 'match' ? 'freshest' : S.sort;

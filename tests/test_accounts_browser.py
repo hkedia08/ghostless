@@ -11,6 +11,7 @@ import re
 import socket
 import threading
 import time
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
@@ -325,6 +326,27 @@ def test_account_journey_two_customers_sync_conflict_logout_and_delete(live):
     expect(other.locator("#accountBtn")).to_have_text("Bob")
 
     assert not desktop_errors and not phone_errors and not other_errors, (desktop_errors, phone_errors, other_errors)
+
+
+def test_workspace_moves_while_profile_is_open(live, monkeypatch):
+    browser, origin = live
+    page, errors = new_page(browser, origin, width=390, height=844)
+    sign_in(page, "moving-host")
+    onboard(page, "Local fixture")
+    page.locator("#accountBtn").click()
+    expect(page.get_by_role("button", name="Sign out")).to_be_visible()
+    # Keep the development cookie name stable, as it would be between two HTTPS hosts.
+    monkeypatch.setattr(RUNTIME, "config", replace(RUNTIME.config, public_origin="http://ghostless.localhost"))
+    page.get_by_role("button", name="Sign out").click()
+    expect(page.locator("#toast")).to_contain_text("Workspace moved")
+    expect(page.locator("#wsTab")).to_be_hidden()
+    expect(page.locator("#accountBtn")).to_have_text("Sign in")
+    expect(page.locator("#resultMeta")).to_contain_text("matching roles")
+    assert "Local fixture" not in page.content()
+    page.reload()
+    expect(page.locator("#toast")).to_contain_text("Workspace moved")
+    expect(page.locator("#wsTab")).to_be_hidden()
+    assert not errors
 
 
 def test_sign_in_is_optional_and_failures_are_explained(live):

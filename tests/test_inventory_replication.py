@@ -4,13 +4,15 @@ import asyncio
 import threading
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 from xml.etree import ElementTree as ET
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from jobos import history, live_index as live, seo, server
+from jobos import history, live_index as live, seo, server, workday_cxs as wd
+from jobos.crawl import CrawlPolicy
 from jobos.db import get_conn
 from jobos.server import app
 from storage_fixtures import empty_db as empty_db, live_env as live_env
@@ -73,6 +75,8 @@ def test_nonempty_reader_restarts_on_the_latest_publication(shared, monkeypatch,
 
 
 def test_rejected_publication_keeps_the_last_good_inventory(shared, monkeypatch):
+    from jobos import inventory
+
     with TestClient(app) as client:
         refresh(1)
         check_inventory(client, 1)
@@ -91,6 +95,8 @@ def test_rejected_publication_keeps_the_last_good_inventory(shared, monkeypatch)
         failed = client.get("/healthz").json()
         assert not failed["ok"] and failed["ready"] and "refresh_failed" in failed["launch_blockers"]
         assert failed["indexing"]["inventory"]["revision"] == 1
+        inventory.follow(shared)
+        assert "refresh_failed" in client.get("/healthz").json()["launch_blockers"]
         refresh(2)
         assert client.get("/healthz").json()["indexing"]["inventory"]["revision"] == 2
 
@@ -170,8 +176,69 @@ def test_loss_during_delayed_fetch_fences_old_owner_and_notifications(shared, mo
         refresh(1)
         asyncio.run(race())
         check_inventory(client, 2)
+        health = client.get("/healthz").json()
+        assert health["ok"] and health["indexing"]["inventory"]["synchronized"]
         with shared.read_tx() as tx:
             assert tx.one("SELECT COUNT(*) AS n FROM job_observations WHERE disappeared_at IS NULL")["n"] == 2
+
+
+def test_same_revision_recovers_only_after_validating_the_snapshot(shared, monkeypatch):
+    from jobos import inventory
+
+    def unavailable(*args, **kwargs):
+        raise TimeoutError("synthetic interruption")
+
+    with TestClient(app) as client:
+        refresh(1)
+        for target, method in ((inventory, "current"), (seo, "build_seo_snapshot")):
+            with monkeypatch.context() as fault:
+                fault.setattr(target, method, unavailable)
+                with pytest.raises(TimeoutError):
+                    inventory.follow(shared)
+            health = client.get("/healthz").json()
+            assert health["ready"] and not health["indexing"]["inventory"]["synchronized"]
+        inventory.follow(shared)
+        health = client.get("/healthz").json()
+        assert health["ok"] and health["indexing"]["inventory"]["revision"] == 1
+        monkeypatch.setattr(seo, "build_seo_snapshot", unavailable)
+        assert inventory.follow(shared) is None
+
+
+def test_idle_owner_recovers_after_a_failed_revision_poll_without_crawling(shared, monkeypatch):
+    from jobos import inventory
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        checked = asyncio.Event()
+        revision = inventory.Owner.revision
+        polls = 0
+
+        def interrupted(owner):
+            nonlocal polls
+            polls += 1
+            if polls == 1:
+                raise TimeoutError("synthetic coordination interruption")
+            if polls == 3:
+                loop.call_soon_threadsafe(checked.set)
+            return revision(owner)
+
+        monkeypatch.setattr(inventory.Owner, "revision", interrupted)
+        monkeypatch.setattr(inventory, "POLL_SECONDS", .05)
+        refresh_mock = AsyncMock()
+        monkeypatch.setattr(live, "refresh_live_index", refresh_mock)
+        task = asyncio.create_task(live.live_index_background_loop(snapshot_age=0))
+        try:
+            await asyncio.wait_for(checked.wait(), 5)
+        finally:
+            task.cancel()
+            await task
+        refresh_mock.assert_not_called()
+
+    with TestClient(app) as client:
+        refresh(1)
+        asyncio.run(exercise())
+        health = client.get("/healthz").json()
+        assert health["ok"] and health["indexing"]["inventory"]["revision"] == 1
 
 
 def test_cancel_and_error_release_the_same_session(shared):
@@ -258,6 +325,106 @@ def test_legacy_marker_zero_and_stale_success_are_not_healthy(shared, monkeypatc
         assert inventory.follow(shared) is None
         refresh(1)
         assert client.get("/healthz").json()["status"] == "healthy"
+
+
+def capture_scheduler(monkeypatch):
+    scheduler = AsyncMock()
+    monkeypatch.setattr(server, "live_index_background_loop", scheduler)
+    monkeypatch.setenv("JOBOS_DISABLE_SCHEDULER", "0")
+    return scheduler
+
+
+def test_legacy_failed_check_is_not_a_new_catalog_board(shared, monkeypatch, tmp_path):
+    healthy, missing = board("healthy"), board("missing")
+    monkeypatch.setattr(live, "load_public_catalog", lambda *_: [healthy, missing])
+    shared.migrate()
+    live.initialize_public_index()
+    stamp = history._stamp(datetime.now(UTC) - timedelta(hours=1))
+    role = dict(title="Engineer", external_job_id="1", url="https://jobs.example.test/1")
+    batch = [(healthy, [role], True), (missing, [], False)]
+    live._persist_batch_results(batch, checked_at=stamp)
+    history.sync_board_batch_to_history(shared, batch)
+
+    monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "bridge.db"))
+    scheduler = capture_scheduler(monkeypatch)
+    with TestClient(app) as client:
+        health = client.get("/healthz").json()
+        assert health["ready"] and not health["indexing"]["inventory"]["synchronized"]
+        assert not scheduler.call_args.kwargs["missing_boards"]
+        with closing(get_conn()) as conn:
+            assert tuple(conn.execute("SELECT last_checked_at,health_ok,fail_streak FROM companies"
+                                      " WHERE name='Missing'").fetchone()) == (stamp, 0, 1)
+
+
+@pytest.mark.parametrize("expired", [False, True])
+def test_cluster_skip_survives_cold_publication_and_gets_next_turn(shared, monkeypatch, tmp_path, expired):
+    cluster = [dict(name=slug.title(), slug=slug, ats_type="workday",
+                    url=f"https://{slug}.wd1.myworkdayjobs.com/wday/cxs/{slug}/Site/jobs")
+               for slug in ("first", "second")]
+    monkeypatch.setattr(live, "load_public_catalog", lambda *_: [*cluster, board("healthy")])
+    now = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=1)
+    previous = history._stamp(now - timedelta(hours=80)) if expired else None
+    if expired:
+        shared.migrate()
+        live.initialize_public_index()
+        batch = [(b, [dict(title="Engineer", external_job_id="R1",
+                           url=wd.parse_workday_cxs_url(b["url"]).career_url + "/job/Engineer_R1")], True)
+                 for b in cluster]
+        live._persist_batch_results(batch, checked_at=previous)
+        history.sync_board_batch_to_history(shared, batch)
+    calls = []
+
+    async def page(ep, address, body):
+        calls.append(ep.tenant)
+        request = httpx.Request("POST", ep.url)
+        if len(calls) == 1:
+            return httpx.Response(403, headers={"cf-mitigated": "challenge"}, request=request)
+        return httpx.Response(200, request=request, json={"total": 1, "jobPostings": [
+            {"title": "Engineer", "externalPath": "/job/Engineer_R1"}]})
+
+    monkeypatch.setattr(wd, "public_address", AsyncMock(return_value="192.0.2.1"))
+    monkeypatch.setattr(wd, "_post", page)
+
+    def scan():
+        healthy = postings(1)
+        healthy["jobs"][0]["first_published"] = history._stamp(now - timedelta(hours=8))
+        return asyncio.run(crawl(lambda _: httpx.Response(200, json=healthy), policy=CrawlPolicy(sleep=AsyncMock())))
+
+    def check_skip(client):
+        assert client.get("/api/jobs").json()["total"] == 1
+        assert client.get("/healthz").json()["indexing"]["inventory"]["failed_boards"] == 2
+        [peer] = client.get("/api/companies?q=Second&has_jobs=false").json()["items"]
+        assert (peer["last_checked_at"], peer["health_ok"], peer["fail_streak"]) == (previous, 0, 1)
+
+    monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "owner.db"))
+    monkeypatch.setattr(live, "utc_now", lambda: history._stamp(now - timedelta(hours=6)))
+    with TestClient(app) as client:
+        result = scan()
+        assert result["published"] and calls == ["first"]
+        metrics = result["by_ats"]["workday"]
+        assert (metrics["boards_err"], metrics["skipped"], metrics["retries"]) == (2, 1, 0)
+        check_skip(client)
+        with shared.read_tx() as tx:
+            assert tx.one("SELECT last_ok_at FROM board_crawl_state WHERE company_name='Second'")["last_ok_at"] == previous
+            assert not tx.one("SELECT 1 FROM job_observations WHERE disappeared_at IS NOT NULL")
+
+    monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "next.db"))
+    scheduler = capture_scheduler(monkeypatch)
+    with TestClient(app) as client:
+        check_skip(client)
+        assert not scheduler.call_args.kwargs["missing_boards"]
+        monkeypatch.setattr(live, "utc_now", lambda: history._stamp(now))
+        result = scan()
+        assert calls == ["first", "second", "first"] and result["boards_ok"] == 3
+        assert result["new_jobs"] == (0 if expired else 2)
+        assert client.get("/api/jobs").json()["total"] == 3
+        monkeypatch.setattr(live, "utc_now", lambda: history._stamp(now - timedelta(hours=1)))
+        with pytest.raises(ValueError, match="Cannot publish an older board check"):
+            scan()
+        assert client.get("/healthz").json()["indexing"]["inventory"]["revision"] == 2
+        with shared.read_tx() as tx:
+            assert tx.one("SELECT last_checked_at FROM board_crawl_state WHERE company_name='Second'")["last_checked_at"] == history._stamp(now)
+            assert not tx.one("SELECT 1 FROM job_observations WHERE disappeared_at IS NOT NULL OR reappearance_count>0")
 
 
 def test_follower_source_warning_matches_owner_and_zero_is_authoritative(shared, monkeypatch, tmp_path):

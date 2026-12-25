@@ -13,7 +13,7 @@ import threading
 import time
 import uuid
 from functools import lru_cache
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager, closing, contextmanager
 from datetime import datetime, UTC
 from email.utils import format_datetime
 from html import escape as html_escape
@@ -223,7 +223,9 @@ async def _running_app(_app: FastAPI):
             interval_h = float(os.environ.get("JOBOS_REFRESH_HOURS", "6") or "6")
             # The initial delay is part of warmup, not a cacheable empty crawl.
             LIVE_INDEX_STATE["running"] = age is None and not snap.total_jobs
-            missing = frozenset(c.name for c in snap.companies.values() if not c.last_checked_at) if age is not None else frozenset()
+            # A known cooldown skip waits for the next scheduled turn, even before its first attempt.
+            missing = frozenset(c.name for c in snap.companies.values()
+                                if not c.last_checked_at and c.health_ok) if age is not None else frozenset()
             scheduler_task = asyncio.create_task(live_index_background_loop(
                 interval_hours=interval_h, snapshot_age=age, missing_boards=missing))
         elif db and (db is saas.RUNTIME.db or os.getenv("GHOSTLESS_HISTORY_DATABASE_URL") or os.getenv("DATABASE_URL")):
@@ -1363,7 +1365,27 @@ def _jobs_body(where_sql: str, params: tuple, sort: str, grouped: bool, page: in
     }).body, total
 
 
-_JOB_LOCKS = [threading.Lock() for _ in range(32)]
+_JOB_LOCK_GUARD = threading.Lock()
+_JOB_LOCKS = {}
+
+
+@contextmanager
+def _job_cache_lock(key: tuple):
+    with _JOB_LOCK_GUARD:
+        entry = _JOB_LOCKS.get(key)
+        lock, users = entry if entry else (threading.Lock(), 0)
+        _JOB_LOCKS[key] = (lock, users + 1)
+
+    try:
+        with lock:
+            yield
+    finally:
+        with _JOB_LOCK_GUARD:
+            lock, users = _JOB_LOCKS[key]
+            if users == 1:
+                del _JOB_LOCKS[key]
+            else:
+                _JOB_LOCKS[key] = (lock, users - 1)
 
 
 @lru_cache(maxsize=128)
@@ -1411,8 +1433,9 @@ def api_jobs(
         with closing(get_conn()) as conn:
             generation, dirty = conn.execute("SELECT generation, dirty FROM index_cache WHERE id=1").fetchone()
         if not dirty and not LIVE_INDEX_STATE["running"]:
-            with _JOB_LOCKS[hash(query) % len(_JOB_LOCKS)]:
-                body = _cached_jobs(active_db_path(), generation, int(time.monotonic() // 60), query)
+            cache_key = (active_db_path(), generation, int(time.monotonic() // 60), query)
+            with _job_cache_lock(cache_key):
+                body = _cached_jobs(*cache_key)
     if body is None:
         body = _jobs_body(*query)
     content, total = body

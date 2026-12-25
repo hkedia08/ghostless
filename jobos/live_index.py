@@ -483,6 +483,7 @@ async def refresh_live_index(
                                             client=client, policy=policy, priority_boards=priority_boards, owner=lease)
     if owner is not None and owner.db is not durable:
         raise inventory.OwnershipLost
+    start_revision = LIVE_INDEX_STATE["inventory"]["revision"]
     boards = load_public_catalog(catalog_path)
     if priority_boards:
         boards.sort(key=lambda board: board["name"] not in priority_boards)
@@ -592,16 +593,14 @@ async def refresh_live_index(
                 LIVE_INDEX_STATE["live_jobs_indexed"] = total_jobs
                 published = True
             except history.database_errors() as exc:
-                inventory.unavailable()
-                LIVE_INDEX_STATE["last_error"] = "publication_failed"
+                await inventory.blocking(inventory.record_failure, start_revision, "publication_failed")
                 logger.warning("Publication failed; retaining the previous inventory (%s)", type(exc).__name__)
         else:
             await asyncio.to_thread(_finish_crawl, started, t0, len(boards), total_ok, total_err, total_new)
             await asyncio.to_thread(rebuild_seo_snapshot)
             published = True
     except Exception as exc:
-        inventory.unavailable()
-        LIVE_INDEX_STATE["last_error"] = "refresh_failed"
+        await inventory.blocking(inventory.record_failure, start_revision, "refresh_failed")
         logger.error("Live index refresh failed (%s)", type(exc).__name__)
         raise
     finally:
@@ -722,16 +721,22 @@ async def live_index_background_loop(interval_hours: float = DEFAULT_REFRESH_INT
     next_check = loop.time() + float(os.getenv("SAAS_INBOX_FIRST_DELAY_SECONDS", "60") or "60")
     try:
         while True:
+            local_revision = LIVE_INDEX_STATE["inventory"]["revision"]
             try:
                 async with inventory.claim(db) as owner:
                     while owner:
+                        local_revision = LIVE_INDEX_STATE["inventory"]["revision"]
                         revision = await inventory.blocking(owner.revision)
-                        if revision != LIVE_INDEX_STATE["inventory"]["revision"]:
+                        if revision != local_revision:
                             break  # A predecessor published between the last poll and acquisition.
-                        await inventory.blocking(inventory.expire_local)
+                        if revision and LIVE_INDEX_STATE.get("last_error") == inventory.SYNC_FAILED:
+                            await inventory.blocking(inventory.follow, db)
+                        else:
+                            await inventory.blocking(inventory.expire_local)
                         if loop.time() >= next_scan:
                             result = await refresh_live_index(priority_boards=missing_boards, owner=owner)
                             if result["published"]:
+                                local_revision = LIVE_INDEX_STATE["inventory"]["revision"]
                                 missing_boards = frozenset()
                             next_scan = loop.time() + sleep_sec
                         if saas.RUNTIME.ready and saas.RUNTIME.db is db and loop.time() >= next_check:
@@ -746,8 +751,8 @@ async def live_index_background_loop(interval_hours: float = DEFAULT_REFRESH_INT
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                inventory.unavailable()
-                LIVE_INDEX_STATE.update(running=False, last_error="refresh_failed")
+                await inventory.blocking(inventory.record_failure, local_revision)
+                LIVE_INDEX_STATE["running"] = False
                 logger.warning("Index coordination interrupted (%s); rechecking ownership", type(exc).__name__)
             await asyncio.sleep(inventory.POLL_SECONDS)
     except asyncio.CancelledError:

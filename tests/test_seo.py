@@ -413,6 +413,33 @@ def test_canonical_catalog_and_cold_start(live_index, monkeypatch):
     assert all(f"/jobs/{region}</loc>" in sitemap.text for region in seo.REGIONS)
 
 
+@pytest.mark.parametrize("career_url, show_search", [
+    ("https://careers.example.test/jobs?team=engineering&location=india", True),
+    ("https://127.0.0.1/jobs", False),
+    ("", False),
+])
+def test_empty_company_career_search(live_index, career_url, show_search):
+    board = next(b for b in load_public_catalog() if b["name"] == "Stripe")
+    _persist_batch_results([(board, [], False)])
+    with closing(get_conn()) as conn, conn:
+        conn.execute("UPDATE companies SET career_url=? WHERE name=?", (career_url, board["name"]))
+    seo.rebuild_seo_snapshot()
+
+    response = live_index.get("/companies/stripe")
+    assert response.status_code == 200
+    assert "No current listings to show." in response.text
+    assert 'content="noindex, follow"' in response.text
+    assert '<article class="job-listing">' not in response.text and "Direct Apply" not in response.text
+    assert ("Search Stripe careers" in response.text) == show_search
+    if career_url:
+        links = PageMetadata(response.text).values("a", "href", career_url, "rel")
+        assert links == (["noopener noreferrer nofollow"] if show_search else [])
+    if show_search:
+        region = live_index.get("/jobs/india")
+        assert region.status_code == 200 and "No current listings to show." in region.text
+        assert "Search Stripe careers" not in region.text
+
+
 def _role(i, location):
     return {"title": f"Software Engineer {i}", "location": location, "url": f"https://jobs.example.test/open/{i}",
             "first_published_at": datetime.now(UTC).isoformat()}

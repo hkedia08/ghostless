@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from eval_fixtures import CORPUS, SEARCH, STUDENTS
 from jobos.db import get_conn, init_db
+from jobos.scanner import search_match, search_terms
 from jobos.server import app
 
 # Frozen before the first proposal on 1f310d5. Do not trade a regression for a higher mean.
@@ -16,6 +17,16 @@ BASELINE = (
     .232261, .883870, 1, 0, .337352, .787155, .337352, .212845, .337352, .787155,
     0, 0, 0, 1, 1, 1, 1, 1, .850156, 1, 0, 1, 1, 1, 1, 1, .337352, 1, .232261, 1,
 )
+
+
+def test_language_search_terms_require_boundaries_without_losing_substring_search():
+    assert search_terms("Go Golang Java JavaScript") == ["go", "go", "java", "javascript"]
+    assert not search_match("java", "JavaScript Engineer")
+    assert search_match("java", "Java Engineer")
+    assert not search_match("go", "Django Engineer")
+    assert search_match("go", "Go Engineer")
+    assert search_match("go", "Golang Engineer")
+    assert search_match("engineer", "Engineering Manager")
 
 
 def _dcg(grades):

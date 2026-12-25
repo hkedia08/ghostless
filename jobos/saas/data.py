@@ -11,7 +11,7 @@ import hmac
 import json
 import secrets
 import uuid
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import Any
 
 from .. import scout
@@ -194,18 +194,24 @@ def record_action(tx: Tx, account_id: str, action: str) -> None:
 
 def metrics_report(db: Database, days: int = 28) -> dict[str, Any]:
     """Aggregate counts only: distinct active and returning opted-in accounts, and action totals."""
-    since = iso_now(-timedelta(days=days - 1))[:10]
-    week = iso_now(-timedelta(days=6))[:10]
+    today = date.fromisoformat(iso_now()[:10])
+    since = (today - timedelta(days=days - 1)).isoformat()
+    week = (today - timedelta(days=6)).isoformat()
     with db.read_tx() as tx:
         daily = tx.all(
             "SELECT day, COUNT(*) AS active_accounts FROM activity_days WHERE day >= ? GROUP BY day ORDER BY day",
             (since,),
         )
-        weekly = tx.one("SELECT COUNT(DISTINCT account_id) AS n FROM activity_days WHERE day >= ?", (week,))
-        returning = tx.one(
-            "SELECT COUNT(DISTINCT a.account_id) AS n FROM activity_days a WHERE a.day >= ? AND EXISTS"
-            " (SELECT 1 FROM activity_days b WHERE b.account_id = a.account_id AND b.day < a.day)",
-            (week,),
+        weekly = tx.one(
+            "WITH active AS ("
+            " SELECT account_id, COUNT(*) AS active_days, MIN(day) AS first_day"
+            " FROM activity_days WHERE day BETWEEN ? AND ? GROUP BY account_id"
+            ") SELECT COUNT(*) AS active_accounts,"
+            " COUNT(CASE WHEN active_days >= 2 THEN 1 END) AS repeat_accounts,"
+            " COUNT(CASE WHEN active_days >= 2 OR EXISTS ("
+            " SELECT 1 FROM activity_days b WHERE b.account_id = active.account_id AND b.day < active.first_day"
+            " ) THEN 1 END) AS returning_accounts FROM active",
+            (week, today.isoformat()),
         )
         actions = tx.all(
             "SELECT action, SUM(count) AS total FROM action_counts WHERE day >= ? GROUP BY action ORDER BY action",
@@ -214,16 +220,26 @@ def metrics_report(db: Database, days: int = 28) -> dict[str, Any]:
         opted = tx.one("SELECT COUNT(*) AS n FROM profiles WHERE metrics_opt_in = 1")
         accounts = tx.one("SELECT COUNT(*) AS n FROM accounts WHERE product = ?", (PRODUCT,))
         feedback = tx.one("SELECT COUNT(*) AS n FROM feedback WHERE created_at >= ?", (since,))
+    active_accounts = int(weekly["active_accounts"])
+    repeat_accounts = int(weekly["repeat_accounts"])
     return {
         "window_days": days,
         "accounts": int(accounts["n"]),
         "metrics_opted_in_accounts": int(opted["n"]),
         "daily_active_accounts": [{"day": r["day"], "active": int(r["active_accounts"])} for r in daily],
-        "active_accounts_last_7_days": int(weekly["n"]),
-        "returning_accounts_last_7_days": int(returning["n"]),
+        "active_accounts_last_7_days": active_accounts,
+        "returning_accounts_last_7_days": int(weekly["returning_accounts"]),
+        "repeat_accounts_last_7_days": repeat_accounts,
+        "repeat_account_rate_last_7_days_pct": (
+            round(100 * repeat_accounts / active_accounts, 1) if active_accounts else None
+        ),
         "actions": {r["action"]: int(r["total"]) for r in actions},
         "feedback_messages": int(feedback["n"]),
-        "note": "Only accounts that opted in are counted. No search terms, criteria, roles or identities are recorded.",
+        "note": (
+            "Activity counts use opted-in Workspace actions. Repeat accounts are active on at least two "
+            "UTC dates within the last 7 UTC dates, including today. Returning accounts may count an "
+            "earlier date outside that window. These counts do not measure guest usage or cohort retention."
+        ),
     }
 
 

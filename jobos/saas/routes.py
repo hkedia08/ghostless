@@ -139,11 +139,24 @@ def _session_token(request: Request, config: SaasConfig) -> str | None:
     return token if token and len(token) <= 128 else None
 
 
+def _on_current_host(request: Request, account_origin: str, *, allow_public: bool = False) -> bool:
+    """Only show actions on a host that can complete them. The edge must replace forwarded hosts."""
+    hosts = request.headers.getlist("x-forwarded-host") or request.headers.getlist("host")
+    if len(hosts) != 1:
+        return False
+    host = hosts[0].lower()
+    return host == urlsplit(account_origin).netloc.lower() or (
+        allow_public and host == urlsplit(seo._public_base_url()).netloc.lower()
+    )
+
+
 def _current(request: Request) -> dict[str, Any] | None:
     if not RUNTIME.ready:
         return None
     token = _session_token(request, RUNTIME.config)
-    return data.load_session(RUNTIME.db, token) if token else None
+    if not token or not _on_current_host(request, RUNTIME.config.public_origin):
+        return None
+    return data.load_session(RUNTIME.db, token)
 
 
 def _clear_session_cookie(response: Response, config: SaasConfig) -> None:
@@ -216,12 +229,7 @@ async def auth_login(request: Request):
 
     next_path = _next_path(request.query_params.get("next"))
     ip = client_ip(request)
-    expected = urlsplit(config.public_origin).netloc.lower()
-    host = request.headers.get("host", "").lower()
-    forwarded = request.headers.getlist("x-forwarded-host")
-    if len(forwarded) == 1 and forwarded[0].lower() in {expected, urlsplit(seo._public_base_url()).netloc.lower()}:
-        host = forwarded[0].lower()
-    if host != expected:
+    if not _on_current_host(request, config.public_origin):
         return RedirectResponse(config.public_origin + "/auth/login?" + urlencode({"next": next_path}),
                                 status_code=302, headers=NO_STORE)
     RUNTIME.throttle("login", ip, 15)
@@ -295,6 +303,9 @@ async def auth_callback(request: Request):
 def auth_logout(request: Request):
     config, db, _ = _require_ready()
     token = _session_token(request, config)
+    if token and not _on_current_host(request, config.public_origin):
+        return _json({"account_origin_changed": True,
+                      "detail": "Workspace moved. Select Sign in to continue on the current site."}, 403)
     session = data.load_session(db, token) if token else None
     if session:
         if not _same_origin(request, config) or not data.csrf_matches(session, request.headers.get("x-csrf-token")):
@@ -320,8 +331,11 @@ def api_account(request: Request):
             authenticated=True, csrf_token=session["csrf_token"], account_created_at=session["account_created_at"],
             **summary,
         )
+    clear_cookie = RUNTIME.ready and not session and _session_token(request, RUNTIME.config) is not None
+    if clear_cookie and not _on_current_host(request, RUNTIME.config.public_origin):
+        payload["account_origin_changed"] = True
     response = _json(payload)
-    if RUNTIME.ready and not session and _session_token(request, RUNTIME.config):
+    if clear_cookie:
         _clear_session_cookie(response, RUNTIME.config)
     return response
 

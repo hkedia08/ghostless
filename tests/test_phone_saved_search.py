@@ -91,7 +91,7 @@ def test_tapping_interns_navigates_without_saving_a_search(browser_app):
     assert page.evaluate("key => localStorage.getItem(key)", guest.SEARCH_KEY) is None
 
 
-@pytest.mark.parametrize("width", [768, 1366])
+@pytest.mark.parametrize("width", [390, 768, 1366])
 def test_keyboard_saves_while_waiting_and_recovers_from_empty_results(browser_app, width):
     page, _ = browser_app
     page.set_viewport_size({"width": width, "height": 900})
@@ -114,6 +114,13 @@ def test_keyboard_saves_while_waiting_and_recovers_from_empty_results(browser_ap
     expect(results).to_contain_text("No roles match")
     expect(results).to_contain_text("Reopen this saved search")
     expect(results).not_to_have_attribute("aria-busy", "true")
+    tab_to(page, results.get_by_role("button", name="Clear query, keep filters"))
+    page.keyboard.press("Enter")
+    expect(results).to_be_focused()
+    expect(page.get_by_label("Search openings")).to_have_value("")
+    expect(results.locator(".job-card").first).to_be_visible()
+    page.keyboard.press("Tab")
+    expect(results.locator(".job-card").first.get_by_role("button").first).to_be_focused()
     page.keyboard.press("/")
     page.keyboard.press("Control+a")
     page.keyboard.insert_text("http://127.0.0.1/fixture")

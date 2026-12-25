@@ -59,6 +59,22 @@ HTTPS requests and deployments configured with an HTTPS origin send one year of 
 
 The CLI disables Uvicorn proxy-header rewriting. Set `TRUSTED_PROXY_HOPS` to the number of trusted reverse proxies appending to `X-Forwarded-For` (0 for direct access; defaults to 1 on Azure Container Apps). Count from the right, including the immediate peer. Only increase this when direct access around those proxies is blocked. Overwrite forwarded host headers at the edge. If `GHOSTLESS_PROXY_SECRET` is set, the trusted proxy must strip client-supplied `X-Ghostless-Proxy-Secret` and inject the matching value from its secret store. Never expose it in browser code or repository config. Requests to IP-limited routes without that value are rejected.
 
+**Changing hosts.** Register the new callback before moving traffic. Keep the
+issuer, client registration and database stable. Preserve the browser's Host or
+overwrite `X-Forwarded-Host` with that one host at the trusted edge. Do not
+forward cookies, callback parameters or email tokens to a different origin.
+Sign out on the old host before switching if possible. A retired host no longer
+shows a private Workspace; its account check clears the old browser cookie, not
+sessions on other devices. Sign in again on the current account host. Guest
+searches and tracker data remain on their original browser origin.
+
+Both configured public and account hosts still support guest confirmation.
+Keep existing unsubscribe endpoints reachable, including one-click POST.
+Pending confirmation links opened on a retired host offer a clean link to the
+current site instead of submitting a form that cannot pass the Origin check.
+Request a new alert there after the five-minute resend interval and confirm
+the newest email. Visiting the old link neither activates nor resends an alert.
+
 ### Plans and billing
 
 `/pricing`, `/privacy` and `/terms` are public, appear in the footer and sitemap, and use `SAAS_SUPPORT_EMAIL` (default `harshkedia600@gmail.com`). Review the policies, support address, monthly prices and 14-day refund commitment before launch. Refunds are handled by support at the provider, not automatically. `BILLING_MONTHLY_INR` and `BILLING_MONTHLY_USD` set the **display** amounts (defaults ₹499 and US$6). They do not create prices or convert currencies. Match them to the vendor's monthly plan and supported currencies; checkout shows the final charge and taxes.

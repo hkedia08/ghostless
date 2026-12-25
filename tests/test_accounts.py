@@ -938,6 +938,29 @@ def test_login_canonicalizes_host_before_creating_state(server, header, monkeypa
         assert not tx.all("SELECT * FROM login_states")
 
 
+def test_retired_host_does_not_offer_an_unusable_workspace(env, provider, monkeypatch):
+    with browser() as old:
+        sign_in(old, provider, "moved")
+        prior = account(old)
+        cookies = old.cookies
+    new_origin = "https://jobs.example.test"
+    monkeypatch.setenv("PUBLIC_BASE_URL", new_origin)
+    monkeypatch.setenv("SAAS_PUBLIC_ORIGIN", new_origin)
+    with browser() as client:
+        client.cookies.update(cookies)
+        assert client.get("/api/me/export").status_code == 401
+        stale = client.post("/auth/logout", headers={"Origin": ORIGIN, "X-CSRF-Token": prior["csrf_token"]})
+        assert stale.status_code == 403 and stale.json()["account_origin_changed"]
+        info = account(client)
+        assert info["enabled"] and not info["authenticated"] and info["account_origin_changed"]
+        assert not {"profile", "counts", "csrf_token"} & info.keys()
+        assert not client.cookies.get(SESSION_COOKIE)
+        redirect = client.get("/auth/login", follow_redirects=False)
+        assert redirect.headers["location"] == new_origin + "/auth/login?next=%2F"
+        assert "set-cookie" not in redirect.headers
+        assert not client.get(new_origin + "/api/account").json()["authenticated"]
+
+
 @pytest.mark.parametrize("verified", [True, False])
 def test_only_verified_oidc_email_prefills_once(server, provider, verified):
     provider.state.tamper.add("email")

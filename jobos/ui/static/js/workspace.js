@@ -48,6 +48,7 @@ async function wsApi(path, {method = 'GET', body} = {}) {
   let data = null;
   try { data = await response.json(); } catch { /* Non-JSON error page. */ }
   if (response.status === 401) clearPrivateState('Your session ended. Sign in again to continue.');
+  if (response.status === 403 && data?.account_origin_changed) clearPrivateState();
   if (!response.ok) {
     const detail = typeof data?.detail === 'string' ? data.detail : `Request failed (${response.status}). Try again.`;
     const error = new Error(detail);
@@ -69,6 +70,9 @@ function applyAccount(res) {
     W.billing = res.billing;
     W.emailAvailable = res.email_available;
     W.emailAllowed = res.email_allowed;
+  } else if (res.account_origin_changed) {
+    clearPrivateState();
+    toast('Workspace moved. Select Sign in to continue on the current site.');
   } else if (W.authed) {
     clearPrivateState('You were signed out on this device.');
   }

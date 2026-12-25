@@ -97,6 +97,8 @@ _ALIASES = {
     "swe": r"swe|software[ -]engineer(?:ing|s)?",
     "ml": r"ml|machine[ -]learning",
     "sre": r"sre|site[ -]reliability",
+    "go": r"go|golang",
+    "java": r"java",
 }
 _ALIAS_PATTERNS = {key: re.compile(rf"\b(?:{pattern})\b", re.I) for key, pattern in _ALIASES.items()}
 

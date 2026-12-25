@@ -154,6 +154,33 @@ def test_global_verification_reservations_are_atomic(outbox, commerce, monkeypat
         assert tx.one("SELECT COUNT(*) AS n FROM alert_deliveries WHERE kind='verify'")["n"] == 2
 
 
+def test_pending_alert_after_public_host_change(outbox, server, monkeypatch):
+    old = "https://old.example.test"
+    monkeypatch.setenv("PUBLIC_BASE_URL", old)
+    assert server.post(SUBSCRIBE, json=ALERT, headers={"Origin": old}).status_code == 202
+    _, text, stop = outbox[0]
+    confirm = text.splitlines()[1]
+    assert confirm.startswith(old + "/alerts/confirm/")
+    assert 'method="post"' in server.get(confirm).text
+    path = urlsplit(confirm).path
+    assert 'method="post"' in server.get(path, headers={"X-Forwarded-Host": urlsplit(old).netloc}).text
+    monkeypatch.setenv("PUBLIC_BASE_URL", ORIGIN)
+    moved = server.get(confirm, follow_redirects=False)
+    assert moved.status_code == 410 and "Request a new alert" in moved.text
+    assert "no-store" in moved.headers["cache-control"] and moved.headers["referrer-policy"] == "no-referrer"
+    assert "location" not in moved.headers and urlsplit(confirm).path.split("/")[-1] not in moved.text
+    assert 'method="post"' not in moved.text and f'href="{ORIGIN}/"' in moved.text
+    assert server.get(path, headers={"X-Forwarded-Host": urlsplit(old).netloc}).status_code == 410
+    stale_form = server.post(confirm, headers={"Origin": old})
+    assert stale_form.status_code == 403 and "Request a new alert" in stale_form.text
+    with RUNTIME.db.read_tx() as tx:
+        assert not tx.one("SELECT verified_at FROM email_alerts")["verified_at"]
+    assert len(outbox) == 1
+    assert server.get(stop).status_code == 200
+    assert server.post(stop, data={"List-Unsubscribe": "One-Click"}).status_code == 200
+    assert server.get(stop).status_code == 410
+
+
 def test_failed_confirmation_releases_budget(outbox, server, monkeypatch):
     monkeypatch.setenv("SAAS_ALERT_GLOBAL_HOURLY_CAP", "1")
     with monkeypatch.context() as fail:
@@ -205,13 +232,21 @@ def test_forwarded_host_and_optional_proxy_secret(server, monkeypatch):
     monkeypatch.setenv("GHOSTLESS_PROXY_SECRET", "fixture-only")
     assert server.get("/auth/login", follow_redirects=False).status_code == 403
     headers = {"X-Ghostless-Proxy-Secret": "fixture-only", "X-Forwarded-Host": "other.example"}
-    res = server.get("/auth/login", headers=headers, follow_redirects=False)
-    assert res.status_code == 302 and "set-cookie" in res.headers and "other.example" not in res.headers["location"]
+    res = server.get("/auth/login", headers=headers, params={"next": "/?workspace=scouts", "code": "discard"},
+                     follow_redirects=False)
+    assert res.status_code == 302 and "set-cookie" not in res.headers and res.headers["cache-control"] == "no-store"
+    assert res.headers["location"] == ORIGIN + "/auth/login?next=%2F%3Fworkspace%3Dscouts"
+    with RUNTIME.db.read_tx() as tx:
+        assert not tx.one("SELECT 1 FROM login_states")
     headers["Host"] = "alias.example"
     redirect = server.get("/auth/login", params={"next": "//external.example"}, headers=headers, follow_redirects=False)
     url = urlsplit(redirect.headers["location"])
     assert url.netloc == "testserver" and parse_qs(url.query) == {"next": ["/"]}
     assert "set-cookie" not in redirect.headers
+    headers["X-Forwarded-Host"] = urlsplit(ORIGIN).netloc
+    start = server.get(res.headers["location"], headers=headers, follow_redirects=False)
+    assert start.status_code == 302 and "set-cookie" in start.headers
+    assert parse_qs(urlsplit(start.headers["location"]).query)["redirect_uri"] == [ORIGIN + "/auth/callback"]
 
 
 def test_event_limits_and_buffered_discovery(commerce, monkeypatch):

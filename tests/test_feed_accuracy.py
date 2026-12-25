@@ -8,11 +8,13 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
-from jobos import live_index as live, scanner, workday_cxs as wd
+from jobos import live_index as live, scanner, seo, workday_cxs as wd
 from jobos.crawl import CrawlPolicy, Provider
 from jobos.db import get_conn
 from jobos.saas import alerts
+from jobos.server import app
 from storage_fixtures import live_env as live_env
 
 COURSERA = next(b for b in live.load_public_catalog() if b["name"] == "Coursera")
@@ -43,7 +45,8 @@ def test_unverified_board_preserves_observations_not_new_badges_or_alerts(live_e
     monkeypatch.setattr(live, "utc_now", lambda: now.strftime("%Y-%m-%dT%H:%M:%SZ"))
     monkeypatch.setattr(alerts, "now", lambda: now)
     policy = CrawlPolicy(clock=lambda: 0, utc=lambda: now, sleep=AsyncMock())
-    live.initialize_public_index([board])
+    previous_careers = "https://about.coursera.org/careers"
+    live.initialize_public_index([{**board, "career_url": previous_careers} if fault == "missing" else board])
 
     def healthy(request):
         if ats == "workday":
@@ -63,6 +66,8 @@ def test_unverified_board_preserves_observations_not_new_badges_or_alerts(live_e
 
     assert live._persist_batch_results([_fetch(monkeypatch, board, policy, healthy)]) == (1, 0, 1, 1)
     [prior] = alerts._fresh_jobs()
+    if fault == "missing":
+        live.initialize_public_index([board])
     now += timedelta(minutes=1)
     failed = CrawlPolicy(clock=lambda: 0, utc=lambda: now, sleep=AsyncMock())
     if fault == "cooldown":
@@ -73,11 +78,20 @@ def test_unverified_board_preserves_observations_not_new_badges_or_alerts(live_e
     assert metrics["parse_errors"] == (2 if fault in {"wrong_total", "error_envelope"} else 0)
     assert not alerts._fresh_jobs()
     with closing(get_conn()) as conn:
-        [row] = conn.execute(f"""SELECT j.*, c.last_checked_at, {live.RETAINED_SQL} AS retained
+        [row] = conn.execute(f"""SELECT j.*, c.last_checked_at, c.health_ok, {live.RETAINED_SQL} AS retained
                                   FROM jobs j JOIN companies c ON j.company_name=c.name""").fetchall()
-    assert row["status"] == "NEW" and row["retained"] and not row["is_new_this_run"]
+    assert row["status"] == "NEW" and row["retained"] and not row["health_ok"] and not row["is_new_this_run"]
     assert row["first_seen_at"] == row["last_seen_at"] == first
     assert row["last_checked_at"] == (first if fault == "cooldown" else live.utc_now())
+    if fault == "missing":
+        seo.rebuild_seo_snapshot()
+        response = TestClient(app).get("/companies/coursera")
+        assert response.status_code == 200
+        assert 'href="https://careers.coursera.com/jobs/search/careers"' in response.text
+        assert f'href="{previous_careers}"' not in response.text
+        assert "Search Coursera careers" in response.text
+        assert "Latest source check failed. Availability unconfirmed." in response.text
+        assert "Try original link" in response.text and "Direct Apply" not in response.text
     now += timedelta(minutes=1)
     assert live._persist_batch_results([_fetch(monkeypatch, board, policy, healthy)]) == (1, 0, 1, 0)
     [recovered] = alerts._fresh_jobs()

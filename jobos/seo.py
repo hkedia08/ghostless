@@ -1441,6 +1441,8 @@ def listing_page(request: Request, slug: str):
         body += _job_listing(job, shared_career)
     if not items:
         body += "<p>No current listings to show. Check the employer’s site for availability.</p>"
+        if isinstance(record, CompanySeoRecord) and not record.total_open and career_host(record.career_url):
+            body += f"<p>{_career_search(record.name, record.career_url)}</p>"
     if peers:
         body += '<h2>Explore employers</h2><div class="peers">' + "".join(_company_link(c) for c in peers) + "</div>"
     return _page(request, title, description, body, items, extra=extra, thin=thin)

@@ -209,8 +209,9 @@ Followers check for a new revision every 15 seconds, even with a warm index.
 A failed publication leaves the last committed inventory available.
 The 72-hour restore limit also applies to retained observations on warm readers;
 leaving that window is not a closure. A snapshot under four hours old defers the
-next crawl only if every catalog board has a restored check. Otherwise the
-crawler starts after five seconds, prioritizing missing boards while restored
+next crawl when every catalog board has a restored check or a recorded cooldown
+skip. A failed check is not a new board. Otherwise the crawler starts after
+five seconds, prioritizing missing boards while restored
 listings stay available. With the scheduler enabled and no listings to restore, reports show
 `503` with `Cache-Control: no-store` during that delay and the first crawl.
 An unavailable history database does not replace local results.
@@ -436,14 +437,17 @@ Azure regardless of serverless environment flags.
 Public ATS refreshes make up to three attempts for timeouts, rate limits and
 server errors. Backoff includes jitter and respects `Retry-After` up to five seconds.
 Three consecutively exhausted boards pause that provider for 60 seconds in the scan.
-`/healthz` exposes per-provider counters under `indexing.by_ats`. Failed and skipped
-boards retain prior openings; only a complete successful feed can close them.
+`/healthz` exposes per-provider counters under `indexing.by_ats`. Subtract `skipped`
+from `boards_err` for failed attempts at distinct boards; retries are separate.
+Failed and skipped boards retain prior openings; only a complete successful feed can close them.
 SmartRecruiters is read in pages of 100 up to 1,000 postings per board.
 The 35 Workday boards use up to 120 global postings plus 40 from exact India
 facets per board, deduplicated by requisition. Each Workday cluster runs one
 request at a time. The container installs `curl-cffi` via `requirements-saas.txt`;
 guest installs use HTTPX when it is absent. Both transports pin vetted public
-addresses and reject redirects. A challenge pauses that cluster, not the others.
+addresses and reject redirects. A challenge pauses that cluster for 15 minutes
+within the scan, not the others. The next scheduled scan tries the oldest
+attempts first within each cluster, with never-attempted boards first.
 Within one scan, a Workday retry resumes at the interrupted page, not page one.
 The budget remains at most three 20-second attempts per board, not per page.
 Only fully validated pages contribute observations; a resumed window never closes
