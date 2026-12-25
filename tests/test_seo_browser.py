@@ -754,7 +754,7 @@ def test_company_to_workspace_handoff(live, width, height, theme):
         expect(page.locator("html")).to_have_attribute("data-theme", theme)
         if path == "/":
             expect(page.locator("header").get_by_role("link", name="Report")).to_have_attribute("href", "/report")
-            expect(page.locator("#heroStrip h1")).to_have_text("See how old a job really is before you apply.")
+            expect(page.locator("#heroStrip h1")).to_have_text("New job or just an update?")
             expect(page.locator(".index-context")).to_contain_text("ATS feeds")
             expect(page.locator("#main .apply-link").first).to_be_visible()
             if width == 390:

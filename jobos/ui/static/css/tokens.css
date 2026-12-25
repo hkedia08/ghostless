@@ -26,6 +26,13 @@
   --specular:0 1px 2px rgb(15 23 42 / 4%);
   --shadow-card:0 4px 16px rgb(27 48 84 / 6%); --shadow-sheet:0 24px 60px rgb(15 23 42 / 18%);
 }
+/* First Light: Openings-only stage palette. Lower surfaces keep the chosen theme. */
+:root {
+  --fl-ink:#090a0c; --fl-ivory:#f4f1ea; --fl-ivory-2:#e6e1d6; --fl-vermilion:#ff5a36;
+  --fl-on-ink:#f4f2ec; --fl-on-ink-2:#b4b8c0; --fl-on-ink-3:#8f949e;
+}
+:root:has(.gl-firstlight) { --bg:#101113; --nav-glass:var(--fl-ink); --fl-accent:#ff643c }
+:root[data-theme="light"]:has(.gl-firstlight) { --bg:#f7f7f5; --nav-glass:var(--fl-ink); --fl-accent:#b83a1b }
 @media (prefers-reduced-motion:no-preference) {
   .theme-change, .theme-change :is(body,header,footer,article,button,input,select,.kpi,.spotlight) {
     transition:var(--hover);
@@ -113,6 +120,15 @@ header.nav {
   .topbar .nav-right > .seg-tab, .topbar .toolbox > summary, .topbar .nav-right > .primary { padding-inline:7px }
   .topbar:has(#wsTab:not([hidden])) .brand { font-size:0; gap:0 }
   .topbar #accountBtn:not(.primary) { max-width:76px; padding-inline:6px }
+  /* Equal columns snapped by page, so every visible main-nav label is whole. */
+  .command-nav {
+    display:grid; grid-auto-flow:column; grid-auto-columns:calc((100% - 8px) / 3); gap:4px;
+    justify-content:start; scroll-snap-type:x mandatory;
+  }
+  .topbar .command-nav .seg-tab { min-width:0; padding-inline:2px; font-size:12.5px; scroll-snap-align:start }
+}
+@media (min-width:481px) and (max-width:600px) {
+  .command-nav { grid-auto-columns:calc((100% - 12px) / 4) }
 }
 @media (max-width:400px) {
   .topbar:has(#accountBtn:not([hidden])) .brand { font-size:0; gap:0 }

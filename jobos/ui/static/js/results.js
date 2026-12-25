@@ -54,7 +54,7 @@ export function renderJobCard(j, matchInfo, proof = '') {
     : '';
 
   return `
-  <article class="card job-card" data-job="${esc(j.job_hash)}" data-tracker-version="${esc(statusVersion(S.tracker[j.job_hash]))}">
+  <article class="card job-card${S.view === 'jobs' ? ' gl-row' : ''}" data-job="${esc(j.job_hash)}" data-tracker-version="${esc(statusVersion(S.tracker[j.job_hash]))}">
     <div class="card-top">
         ${monogram(j.company_name)}
         <div class="job-info">

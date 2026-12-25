@@ -1,0 +1,142 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 440" fill="none">
+  <title>First Light - a mechanical scale for listing age</title>
+  <defs>
+    <linearGradient id="chamfer" x1="-.04" y1=".67" x2=".94" y2=".24">
+      <stop stop-color="#07090e"/><stop offset=".12" stop-color="#31373e"/>
+      <stop offset=".22" stop-color="#07080b"/><stop offset=".32" stop-color="#292e34"/>
+      <stop offset=".43" stop-color="#949ca2"/><stop offset=".48" stop-color="#e6e9ea"/>
+      <stop offset=".55" stop-color="#60666a"/><stop offset=".65" stop-color="#1a1c20"/>
+      <stop offset=".84" stop-color="#070809"/><stop offset=".965" stop-color="#747678"/>
+      <stop offset="1" stop-color="#101114"/>
+    </linearGradient>
+    <linearGradient id="rim" x1=".28" y1=".04" x2=".65" y2=".91">
+      <stop stop-color="#aab2bb"/><stop offset=".028" stop-color="#727881"/>
+      <stop offset=".115" stop-color="#292d33"/><stop offset=".22" stop-color="#14161a"/>
+      <stop offset=".33" stop-color="#1e2024"/><stop offset=".45" stop-color="#07080b"/>
+      <stop offset=".85" stop-color="#292a2c"/><stop offset="1" stop-color="#08090b"/>
+    </linearGradient>
+    <radialGradient id="machining" cx="0" cy="0" r="2.65" gradientUnits="userSpaceOnUse" spreadMethod="repeat">
+      <stop stop-color="#fff" stop-opacity=".12"/><stop offset=".32" stop-color="#fff" stop-opacity=".02"/>
+      <stop offset=".52" stop-color="#000" stop-opacity=".45"/><stop offset="1" stop-color="#000" stop-opacity=".08"/>
+    </radialGradient>
+    <radialGradient id="ceramic" cx=".38" cy=".24" r=".81">
+      <stop stop-color="#40444b"/><stop offset=".27" stop-color="#24272c"/><stop offset=".61" stop-color="#101216"/>
+      <stop offset=".79" stop-color="#06070a"/><stop offset=".94" stop-color="#181a1e"/><stop offset="1" stop-color="#030405"/>
+    </radialGradient>
+    <radialGradient id="recess">
+      <stop offset=".67" stop-color="#020305" stop-opacity="0"/><stop offset=".91" stop-color="#020306" stop-opacity=".31"/>
+      <stop offset=".978" stop-color="#010205" stop-opacity=".75"/><stop offset="1" stop-color="#010102"/>
+    </radialGradient>
+    <linearGradient id="etch" x1=".14" y1=".09" x2=".9" y2=".63">
+      <stop stop-color="#fff"/><stop offset=".3" stop-color="#d7d9de"/><stop offset=".76" stop-color="#a0a6af"/><stop offset="1" stop-color="#44464c"/>
+    </linearGradient>
+    <linearGradient id="needle" x1="0" y1="0" x2="1" y2="0">
+      <stop stop-color="#782008"/><stop offset=".19" stop-color="#ff4911"/><stop offset=".49" stop-color="#ff6533"/>
+      <stop offset=".55" stop-color="#ff9871"/><stop offset="1" stop-color="#ff4923"/>
+    </linearGradient>
+    <linearGradient id="titanium" x1=".05" y1=".29" x2=".9" y2=".65">
+      <stop stop-color="#c6c9cb"/><stop offset=".21" stop-color="#686e77"/><stop offset=".49" stop-color="#171a1f"/>
+      <stop offset=".8" stop-color="#555a60"/><stop offset="1" stop-color="#111215"/>
+    </linearGradient>
+    <linearGradient id="reflection" x1="0" y1=".2" x2=".7" y2=".55">
+      <stop stop-color="#f3f8ff" stop-opacity=".19"/><stop offset=".56" stop-color="#d0e2ff" stop-opacity="0"/>
+      <stop offset=".7" stop-color="#fff" stop-opacity=".032"/><stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="spec" x1="0" y1="0" x2="1" y2="0">
+      <stop stop-color="#fff" stop-opacity="0"/><stop offset=".43" stop-color="#fbfdff"/><stop offset=".64" stop-color="#dfe9ff" stop-opacity=".62"/><stop offset="1" stop-color="#fbffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="lift" x1="0" y1="0" x2="1" y2="0">
+      <stop offset=".09" stop-color="#090a0c"/><stop offset=".21" stop-color="#090a0c" stop-opacity=".86"/><stop offset=".48" stop-color="#090a0c" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="fall" x1=".5" y1="0" x2=".5" y2="1">
+      <stop offset=".62" stop-color="#090a0c" stop-opacity="0"/><stop offset=".875" stop-color="#090a0c" stop-opacity=".42"/>
+      <stop offset="1" stop-color="#090a0c"/>
+    </linearGradient>
+    <filter id="bloom" x="-.6" y="-.6" width="2.2" height="2.2"><feGaussianBlur stdDeviation="7"/></filter>
+    <filter id="shadow" x="-1" y="-1" width="3" height="3"><feGaussianBlur stdDeviation="2.8"/></filter>
+    <filter id="grain" x="0" y="0" width="1" height="1">
+      <feTurbulence type="fractalNoise" baseFrequency=".84" numOctaves="2" stitchTiles="stitch"/>
+      <feColorMatrix type="saturate" values="0"/>
+      <feComposite in2="SourceGraphic" operator="in"/>
+    </filter>
+    <path id="tick" d="M0-279v19" stroke-width="1.4"/>
+    <g id="division">
+      <path d="M0-280v37" stroke-width="3.4"/>
+      <use href="#tick" transform="rotate(3)"/><use href="#tick" transform="rotate(6)"/>
+      <use href="#tick" transform="rotate(9)"/><use href="#tick" transform="rotate(12)"/>
+      <path d="M0-280v28" stroke-width="2" transform="rotate(15)"/>
+      <use href="#tick" transform="rotate(18)"/><use href="#tick" transform="rotate(21)"/>
+      <use href="#tick" transform="rotate(24)"/><use href="#tick" transform="rotate(27)"/>
+    </g>
+    <g id="scale">
+      <use href="#division" transform="rotate(-90)"/><use href="#division" transform="rotate(-60)"/>
+      <use href="#division" transform="rotate(-30)"/><use href="#division"/>
+      <use href="#division" transform="rotate(30)"/><use href="#division" transform="rotate(60)"/>
+      <use href="#division" transform="rotate(90)"/><use href="#division" transform="rotate(120)"/>
+    </g>
+    <path id="pointer" d="M-1.4-281 4-24 5 29 8 47 8 77Q0 79-8 77L-8 47-5 29-4-24Z"/>
+  </defs>
+  <path fill="#090a0c" d="M0 0h760v440H0z"/>
+  <g transform="translate(499 319) rotate(-13) skewX(-8) scale(1 .855)">
+    <circle cy="34" r="338" fill="#07080a" stroke="#191b21" stroke-width="8"/>
+    <circle cy="20" r="334" fill="url(#chamfer)" stroke="#050507" stroke-width="7"/>
+    <circle cy="16" r="334" stroke="#020305" stroke-width="12" stroke-dasharray="2.7 2.3"/>
+    <circle cy="9" r="338" fill="url(#rim)" stroke="url(#chamfer)" stroke-width="2"/>
+    <circle r="338" fill="#0b0c10" stroke="url(#chamfer)" stroke-width="2"/>
+    <circle r="334" fill="url(#rim)" stroke="#060609" stroke-width="4"/>
+    <circle r="323" stroke="url(#chamfer)" stroke-width="21" stroke-dasharray="2.1 1.3"/>
+    <circle r="324" stroke="#000" stroke-opacity=".74" stroke-width="21" stroke-dasharray="1.8 1.6"/>
+    <circle r="313" fill="#08090b" stroke="url(#chamfer)" stroke-width="3"/>
+    <circle r="309" fill="#16181b" stroke="#010203" stroke-width="5"/>
+    <circle r="299" stroke="url(#rim)" stroke-width="17"/>
+    <circle r="297" stroke="url(#machining)" stroke-width="19"/>
+    <circle r="291" fill="url(#ceramic)" stroke="url(#chamfer)" stroke-width="2"/>
+    <circle r="289.5" fill="url(#recess)"/>
+    <circle r="289" fill="#fff" filter="url(#grain)" opacity=".074"/>
+    <circle r="285" stroke="#e9f3ff" stroke-opacity=".24" stroke-width="1"/>
+    <circle r="272" stroke="#c4c8d0" stroke-opacity=".58" stroke-width="12" stroke-dasharray=".72 6.4"/>
+    <use href="#scale" stroke="#020306" transform="translate(0 1.8)"/>
+    <use href="#scale" stroke="#e4e5e6"/>
+    <circle r="238" stroke="#040507" stroke-width="2.3"/>
+    <circle r="236.5" stroke="#737780" stroke-opacity=".43"/>
+    <g font-family="Arial,Helvetica,sans-serif" font-size="32" letter-spacing="-1.5" text-anchor="middle" fill="#dcdee1">
+      <text transform="rotate(-60)" y="-199">00</text>
+      <text transform="rotate(-30)" y="-199">01</text>
+      <text y="-199">02</text>
+      <text transform="rotate(30)" y="-199" fill="#ff7448">03</text>
+      <text transform="rotate(60)" y="-199">04</text>
+      <text transform="rotate(90)" y="-199">05</text>
+      <text transform="rotate(120)" y="-199">06</text>
+    </g>
+    <path d="M0-280v37" transform="rotate(30)" stroke="#ff602e" stroke-width="4"/>
+    <circle r="183" stroke="#07090b" stroke-width="2"/>
+    <circle r="181.7" stroke="url(#etch)" stroke-opacity=".28"/>
+    <circle r="175" stroke="#afb2b6" stroke-opacity=".5" stroke-width="5" stroke-dasharray=".9 4.6"/>
+    <circle r="166" fill="url(#ceramic)" stroke="#090a0e" stroke-width="5"/>
+    <circle r="164" fill="url(#machining)" stroke="url(#titanium)" stroke-width="1.5"/>
+    <circle r="161" fill="url(#recess)"/>
+    <path fill="#ecf1fb" opacity=".032" d="M-151-51A160 160 0 0 1-64-147L0 0 151 51A160 160 0 0 1 64 147L0 0Z"/>
+    <circle r="289" fill="url(#reflection)"/>
+    <text x="-2" y="-92" font-family="Arial,Helvetica,sans-serif" font-size="13" font-weight="600" letter-spacing="4" text-anchor="middle" fill="#bec0c6">DAYS</text>
+    <g transform="rotate(22)">
+      <path d="M-2-283H2L5 20H-6Z" fill="#ff4b18" filter="url(#bloom)" opacity=".36"/>
+      <use href="#pointer" transform="translate(7 7)" filter="url(#shadow)" fill="#000"/>
+      <use href="#pointer" fill="url(#needle)" stroke="#e03d13" stroke-width=".6"/>
+      <path d="M-1.4-281h2.8L4-24H-4Z" fill="#ff5a22"/>
+      <path d="M-1-280-3.3-25" stroke="#ffb497" stroke-width="1"/>
+      <path d="M-6.5 48v27.5H7" stroke="#ffbc93" stroke-width=".8"/>
+    </g>
+    <circle cx="3" cy="7" r="33" fill="#000" filter="url(#shadow)"/>
+    <circle cy="4" r="31" fill="#090b0f" stroke="#030407" stroke-width="2"/>
+    <circle r="30" stroke="url(#chamfer)" stroke-width="2" fill="url(#titanium)"/>
+    <circle r="26" stroke="#06070a" stroke-width="2" fill="url(#rim)"/>
+    <circle r="25" fill="url(#machining)"/>
+    <circle r="11" fill="url(#titanium)" stroke="#0a0c0e" stroke-width="2"/>
+    <circle r="6.5" fill="#15171a" stroke="#9fa3a6" stroke-width=".8"/>
+    <path d="M-293-161A334 334 0 0 1 91-321" stroke="url(#spec)" stroke-width="1.3"/>
+    <path d="M-252-149A292 292 0 0 1 111-270" stroke="url(#spec)" stroke-width="2.5" opacity=".55" filter="url(#bloom)"/>
+    <path d="M-251-148A291 291 0 0 1 111-269" stroke="url(#spec)" stroke-width="1.1"/>
+  </g>
+  <path fill="url(#lift)" d="M0 0h760v440H0z"/>
+  <path fill="url(#fall)" d="M0 0h760v440H0z"/>
+</svg>

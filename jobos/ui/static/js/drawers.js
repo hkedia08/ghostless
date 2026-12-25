@@ -9,7 +9,7 @@ import { getLocalNotes, getLocalStatus, lockHelp, updateLocalTracker } from './s
 import { setGuestStatus, statusVersion } from './job-actions.js';
 import { renderDock, switchView } from './search-ui.js';
 import { renderMain, saveButton } from './results.js';
-import { listingTimeline } from './timeline.js';
+import { atsTime, listingTimeline } from './timeline.js';
 
 /* ---- Slide-over Drawers ---- */
 let sheetReturnFocus = null;
@@ -100,31 +100,52 @@ export function openJobDetail(jobHash, trigger, guestRow = null) {
   const notes = getLocalNotes(j.job_hash);
   const {href, reference, fallback, review, label} = listingLinks(j);
   const prior = earlierListing(j);
-  const original = href ? `<a class="pill-btn" href="${href}" target="_blank" rel="noopener noreferrer" data-event="apply">${label} ${ICON.ext}</a>` : '';
+  const example = isExampleJob(j);
+  const note = sourceCheckNote(j, true);
+  const caution = !example && !review && !!(note || fallback);
+  const tone = example ? 'example' : review ? 'review' : caution ? 'caution' : 'direct';
+  const [statusTitle, statusDetail] = {
+    example: ['Example only', 'Not a confirmed opening'],
+    review: ['Review before applying', note || 'Job-specific link unavailable'],
+    caution: ['Confirm availability', note || 'Match the employer’s job ID before applying'],
+    direct: ['Employer listing link', 'From the employer’s ATS feed']
+  }[tone];
+  const seen = atsTime(j.last_seen_at);
+  const observed = seen === null ? 'Unavailable' : new Date(seen).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+  const original = review && href ? `<a class="pill-btn" href="${href}" target="_blank" rel="noopener noreferrer" data-event="apply">${label} ${ICON.ext}</a>` : '';
+  const direct = !review && href ? `<a class="pill-btn primary" href="${href}" target="_blank" rel="noopener noreferrer" data-event="apply">Direct ATS Apply ${ICON.ext}</a>` : '';
   const dm = `Hi! I saw the ${j.title} opening at ${j.company_name}${j.location ? ` (${j.location})` : ''}. Would you be open to a referral? ${j.url}`;
 
   const html = `
-    <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+    <div class="evidence-receipt">
+    <div class="receipt-meta">
       ${freshnessBadge(j)}
       ${S.view !== 'tracker' && j.work_mode ? `<span class="tag t-neutral">${esc(j.work_mode)}</span>` : '<span class="tag t-neutral">Work mode unverified</span>'}
       <span class="tag t-neutral">${esc(j.ats_type || 'ats')}</span>
       ${j.department ? `<span class="tag t-neutral">${esc(j.department)}</span>` : ''}
       ${salaryLabel(j)}
     </div>
+    <p class="receipt-status" data-tone="${tone}">
+      <span class="receipt-kicker">Source status</span>
+      <strong>${statusTitle}</strong>
+      <span>${esc(statusDetail)}</span>
+    </p>
     ${guestRow ? `<button type="button" class="pill-btn" id="sheetSave">${ICON.bookmark}<span></span></button>` : ''}
 
-    ${review || fallback ? `<div class="panel">
-      <div class="panel-title">Find this role</div>
+    <div class="panel receipt-route">
+      <div class="panel-title">${review || caution ? 'Find this role' : 'Employer route'}</div>
+      ${example ? '<p class="saved-search-note">Example only, not an available application.</p>' : `
       ${reference ? `<p class="listing-evidence">Posting reference: <strong>${esc(reference)}</strong></p>` : ''}
-      <p class="listing-evidence">${review ? esc(sourceCheckNote(j)) : ''} ${!href ? 'Job-specific link unavailable.' : ''}
-        If the link fails or shows another job, search by title and location. Match the employer’s job ID before applying.</p>
-      <div class="card-actions">${fallback}${review ? original : ''}</div>
-    </div>` : ''}
+      ${review || caution ? `<p class="listing-evidence">${review ? esc(sourceCheckNote(j)) : ''} ${!href ? 'Job-specific link unavailable.' : ''}
+        If the link fails or shows another job, search by title and location. Match the employer’s job ID before applying.</p>` : ''}
+      <div class="card-actions">${direct}${fallback}${original}</div>`}
+    </div>
 
-    <div class="panel">
+    <div class="panel receipt-dates">
       <div class="panel-title">Listing date evidence</div>
-      <p class="listing-evidence">${esc(freshnessExplanation(j))} ${esc(sourceCheckExplanation(j, !review))}</p>
-      ${isExampleJob(j) ? '' : listingTimeline(j.first_published_at, j.updated_at)}
+      <p class="listing-evidence">${esc(freshnessExplanation(j))} ${esc(sourceCheckExplanation(j, !review && !note))}</p>
+      ${example ? '' : `${listingTimeline(j.first_published_at, j.updated_at)}
+      <dl class="receipt-observed"><div><dt>Last observed by Ghostless</dt><dd>${observed}</dd></div></dl>`}
       ${observationHistory(j)}
       <div class="xray-grid">
         <div class="xray-cell"><div class="k">${prior === 'unconfirmed' ? 'Last recorded age signal' : prior ? 'Earlier age signal' : 'ATS Age Signal'}</div><div class="v">${hasAtsDate(j) && listingAge(j) !== null ? listingAge(j) + (j.age_clamped ? '+ days' : ' days') : 'Unknown'}</div></div>
@@ -156,9 +177,8 @@ export function openJobDetail(jobHash, trigger, guestRow = null) {
       </div>` : ''}
 
     <div class="panel">
-      <div class="panel-title">${review ? 'Warm Referral' : 'Direct Apply &amp; Warm Referral'}</div>
+      <div class="panel-title">Warm Referral</div>
       <div class="card-actions">
-        ${isExampleJob(j) ? '<p class="saved-search-note">Example only, not an available application.</p>' : !review ? `<a class="pill-btn primary" href="${href}" target="_blank" rel="noopener noreferrer" data-event="apply">Direct ATS Apply ${ICON.ext}</a>` : ''}
         <a class="pill-btn" href="${esc(referrerUrl(j.company_name, j.location))}" target="_blank" rel="noopener noreferrer" data-event="referral_click">${ICON.users} Find Engineers ${ICON.ext}</a>
         <a class="pill-btn" href="${esc(recruiterUrl(j.company_name))}" target="_blank" rel="noopener noreferrer" data-event="referral_click">Recruiters &amp; EMs ${ICON.ext}</a>
         <button class="pill-btn" data-dm="${esc(dm)}">${ICON.copy} Copy DM</button>
@@ -169,6 +189,7 @@ export function openJobDetail(jobHash, trigger, guestRow = null) {
       <label class="panel-title" for="jobNotes">Private browser notes</label>
       <textarea id="jobNotes" class="notes-area" aria-describedby="jobNotesStatus" rows="3" placeholder="Referral contact, interview prep, compensation notes (saved only in your browser)…">${esc(notes)}</textarea>
       <p class="saved-search-note" id="jobNotesStatus" role="status"></p>
+    </div>
     </div>
   `;
   openSheet(j.title, `${j.company_name} · ${displayLocation(j.location) || 'Global'}`, html, trigger);

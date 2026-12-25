@@ -9,6 +9,22 @@ export let debounceTimer = null;
 export let pendingEdit = null;
 let finishEdit;
 
+const compactSearch = matchMedia('(max-width: 1199px)');
+const tinySearch = matchMedia('(max-width: 374px), (min-width: 601px) and (max-width: 699px)');
+
+function searchPlaceholder() {
+  if (tinySearch.matches) return 'Job / URL';
+  return compactSearch.matches ? 'Role, city or URL' : 'Role, company, city or job URL';
+}
+
+function syncSearchPlaceholder() {
+  const field = document.querySelector('.search-form #searchInput');
+  if (field) field.placeholder = searchPlaceholder();
+}
+
+compactSearch.addEventListener('change', syncSearchPlaceholder);
+tinySearch.addEventListener('change', syncSearchPlaceholder);
+
 export function renderHero() {
   const el = document.getElementById('heroStrip');
   const m = S.liveMetrics || {};
@@ -43,9 +59,9 @@ export function renderHero() {
       </div>`;
   } else {
     el.innerHTML = `
-      <div>
-        <h1 class="hero-title">See how old a job really is before you apply.</h1>
-        <p class="hero-sub">${S.mode === 'demo' ? 'Explore sample openings' : '<span class="hero-long">Search openings across five ATS platforms</span><span class="hero-short">Search official ATS feeds</span>'} with listing-age X-Ray, without a login or resume.</p>
+      <div class="gl-firstlight">
+        <h1 class="hero-title"><span>New job or</span> <span>just an update?</span></h1>
+        <p class="hero-sub">${S.mode === 'demo' ? 'Explore sample openings and compare listing dates' : '<span class="hero-long">Compare the dates employers publish across five ATS platforms</span><span class="hero-short">Compare official employer dates</span>'}, without a login or resume.</p>
         ${(m.example_jobs || 0) > 0 ? `<p class="listing-evidence" role="status">Index includes ${m.example_jobs} illustrative example(s), not confirmed openings. Examples have no application links and are included in these counts.</p>` : ''}
         <p class="index-context tnum" role="status"><span class="live-dot ${m.active_jobs && S.mode === 'live_index' ? 'online' : 'idle'}" aria-hidden="true"></span>${S.mode === 'demo' ? 'Demo sandbox · illustrative listings' : Number.isFinite(m.active_jobs) ? `${m.active_jobs.toLocaleString()} indexed · ${m.companies_indexed ?? m.companies ?? 0} ATS feeds · ${S.freshness === 'no_ghost' ? `${(m.ghost_jobs ?? 0).toLocaleString()} older/flagged hidden` : `${(m.fresh_72h_jobs ?? 0).toLocaleString()} fresh ≤3d`}` : 'Direct from company career feeds'}</p>
       </div>`;
@@ -166,13 +182,14 @@ export function renderDock() {
         <form class="search-form" role="search" method="post">
           <div class="search-box">
             <span class="ico">${ICON.search}</span>
-            <input id="searchInput" name="url" class="search-input" aria-label="Search openings" aria-describedby="searchHelp urlCheckStatus" placeholder="Search roles, companies, or paste a job URL…" value="${esc(S.q)}" autocomplete="off" />
+            <input id="searchInput" name="url" class="search-input" aria-label="Search openings" aria-describedby="searchHelp urlCheckStatus" placeholder="${searchPlaceholder()}" value="${esc(S.q)}" autocomplete="off" />
             <span class="kbd" aria-hidden="true">/</span>
           </div>
           <button type="submit" class="pill-btn primary">Search</button>
         </form>
         <div class="utility-row">
           <button class="pill-btn" id="resumeBtn" aria-label="Match Resume (100% Local PDF)" data-command="resume">
+            <svg class="resume-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>
             <span id="resumeBtnTxt">Match Resume (100% Local PDF)</span><span class="compact">Match PDF</span>
           </button>
         </div>

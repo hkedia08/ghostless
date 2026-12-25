@@ -16,6 +16,47 @@ def tab_to(page, target):
     expect(target).to_be_focused()
 
 
+@pytest.mark.parametrize("browser_app", ["touch"], indirect=True)
+def test_hero_keeps_search_and_first_result_reachable(browser_app):
+    page, _ = browser_app
+    page.emulate_media(reduced_motion="reduce")
+    page.set_viewport_size({"width": 1366, "height": 768})
+    with page.expect_response("**/static/first-light.svg*", timeout=5000) as artwork:
+        guest.open_app(page)
+    assert artwork.value.ok and artwork.value.headers["content-type"].startswith("image/svg+xml")
+
+    query = page.get_by_label("Search openings")
+    submit = page.locator(".search-form button[type=submit]")
+    role = page.locator("#main .job-card .role-btn").first
+    for theme in ("dark", "light"):
+        if theme == "light":
+            page.locator("#themeBtn").tap()
+        expect(page.locator("html")).to_have_attribute("data-theme", theme)
+        for width in (320, 390):
+            page.set_viewport_size({"width": width, "height": 844})
+            expect(page.locator("#heroStrip h1")).to_be_in_viewport(ratio=1)
+            for target in (query, submit, role):
+                # Check before Playwright can scroll a covered or displaced control into view.
+                expect(target).to_be_in_viewport(ratio=1)
+                assert target.evaluate("""el => {
+                    const r = el.getBoundingClientRect();
+                    return [r.left + 3, r.left + r.width / 2, r.right - 3].every(
+                        x => el.contains(document.elementFromPoint(x, r.top + r.height / 2)));
+                }"""), (theme, width, target)
+            for control in (query, submit):
+                box = control.bounding_box()
+                assert min(box["width"], box["height"]) >= 44
+
+    query.tap()
+    expect(query).to_be_focused()
+    page.keyboard.insert_text("Ledger")
+    submit.tap()
+    expect(role).to_contain_text("Ledger")
+    expect(role).to_be_in_viewport(ratio=1)
+    role.tap()
+    expect(page.locator("#s-title")).to_contain_text("Ledger")
+
+
 @pytest.mark.parametrize("browser_app,width", [("touch", 320), ("touch", 390)], indirect=["browser_app"])
 def test_phone_saves_criteria_then_reopens_and_tracks_one_role(browser_app, width):
     page, requests = browser_app
