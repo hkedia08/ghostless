@@ -206,6 +206,8 @@ def _lookup_ats(ats: str, slug: str, job_id: str, request: Request, *, submitted
     except ValueError as exc:
         raise HTTPException(404, _INVALID) from exc
     key = (ats, slug.lower(), job_id)
+    if _catalog().get(key[:2], {}).get("link_only"):
+        raise HTTPException(422, "Careers link only. Automatic listing checks are unavailable for this employer.")
     # Coalesce simultaneous misses; Ashby returns a whole board for every ID.
     lane = key[:2] if ats == "ashby" else key
     with _fetch_locks[hash(lane) % len(_fetch_locks)]:

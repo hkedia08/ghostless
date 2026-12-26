@@ -2,6 +2,7 @@
 
 import pytest
 
+import test_application_journey as tracker
 import test_saved_searches as guest
 
 browser_app = guest.browser_app
@@ -156,6 +157,113 @@ def test_job_picker_is_local_idempotent_and_unlinks_only_deleted_versions(browse
     expect(pickers.first.get_by_role("status")).to_have_text("Link removed.")
     assert versions(page)["jobs"] == {}
     assert not any("PRIVATE_" in value or "unsafe-job" in value for value in requests + bodies)
+
+
+def test_chrome_import_keeps_unsaved_public_resume_link_in_both_pickers(browser_app):
+    page, _ = browser_app
+    traffic = []
+    page.on("request", lambda req: traffic.append(req.url + (req.post_data or "")))
+    job = {**tracker.role(42)["job"], "job_hash": "public-42",
+           "url": "https://boards.greenhouse.io/EXAMPLE/jobs/42?ref=PRIVATE_SOURCE"}
+    page.route("**/api/jobs?**", lambda route: route.fulfill(json={
+        "items": [job], "total": 1, "page_size": 40, "mode": "live_index", "index_state": "ready",
+    }))
+
+    def open_public_picker():
+        tracker.row(page, "public-42").get_by_role("button", name="Date evidence").click()
+        page.locator("#sheet [data-command=resume]").click()
+
+    guest.open_app(page)
+    open_public_picker()
+    version_id = save_version(page, "PRIVATE_LABEL", "PRIVATE_RESUME Python")
+    picker = page.locator("#sheet [data-resume-picker]")
+    picker.locator("select").select_option(version_id)
+    picker.get_by_role("button", name="Link version").click()
+    expect(picker.get_by_role("status")).to_have_text("Linked on this browser.")
+    assert page.evaluate("key => localStorage.getItem(key)", guest.TRACKER_KEY) is None
+    assert "PRIVATE_SOURCE" not in str(versions(page))
+    page.keyboard.press("Escape")
+    page.locator("#navTracker").click()
+    page.locator("#importChrome").click()
+    review = tracker.chrome_file(page, [{
+        "title": "My Chrome copy", "company": "Example", "url": tracker.role(42)["job"]["url"],
+    }])
+    review.get_by_role("button", name="Import selected").click()
+    expect(review).to_be_hidden()
+    [(key, entry)] = tracker.stored(page).items()
+    assert entry["chromeSave"] and key != "public-42"
+    page.reload()
+    editor = tracker.edit(page, key)
+    editor.get_by_text("Preparation checklist & resume").click()
+    expect(picker.locator("select")).to_have_value(version_id)
+    page.keyboard.press("Escape")
+    page.get_by_role("link", name="Discover", exact=True).click()
+    open_public_picker()
+    expect(picker.locator("select")).to_have_value(version_id)
+    picker.locator("select").select_option(value="")
+    picker.get_by_role("button", name="Unlink version").click()
+    expect(picker.get_by_role("status")).to_have_text("Link removed.")
+    assert versions(page)["jobs"] == {}
+    assert tracker.stored(page) == {key: entry}
+    assert not any("PRIVATE_" in value or "greenhouse.io" in value for value in traffic)
+
+
+def test_clear_resume_preserves_unsaved_matches_criteria(browser_app):
+    page, _ = browser_app
+    guest.open_app(page)
+    guest.open_resume(page)
+    page.locator("#resumeTextarea").fill("Python")
+    page.get_by_role("button", name="Score & Rank Jobs Locally").click()
+    expect(page.locator("#resultMeta")).to_contain_text("Ranked by local resume keywords")
+    page.get_by_role("link", name="Matches", exact=True).click()
+    page.get_by_label("Required phrases").fill("ledger")
+    page.get_by_label("Preferred phrases").fill("PRIVATE_PREFERENCE")
+    page.locator("#matchesResume").click()
+    expect(page.locator("#resumeTextarea")).to_have_value("Python")
+    page.get_by_role("button", name="Clear Resume").click()
+    expect(page.locator("#sheet")).to_have_attribute("aria-hidden", "true")
+    expect(page.get_by_label("Required phrases")).to_have_value("ledger")
+    expect(page.get_by_label("Preferred phrases")).to_have_value("PRIVATE_PREFERENCE")
+    expect(page.locator("[data-command=recommendations]")).to_have_count(0)
+    assert page.evaluate("key => localStorage.getItem(key)", guest.SCOUT_KEY) is None
+    assert page.evaluate("key => localStorage.getItem(key)", ACTIVE) is None
+
+
+def test_cross_tab_resume_clear_refreshes_prepare_without_erasing_draft(browser_app):
+    page, _ = browser_app
+    traffic = []
+    page.on("request", lambda req: traffic.append(req.url + (req.post_data or "")))
+    job = tracker.role(42, title="Python Engineer")["job"]
+    page.route("**/api/jobs?**", lambda route: route.fulfill(json={
+        "items": [job], "total": 1, "page_size": 40, "mode": "live_index", "index_state": "ready",
+    }))
+    guest.open_app(page)
+    guest.open_resume(page)
+    page.locator("#resumeTextarea").fill("Python")
+    page.get_by_role("button", name="Score & Rank Jobs Locally").click()
+    page.locator(".match-summary").click()
+    expect(page.locator("#sheet .match-rank summary")).to_contain_text("keyword points")
+    description = "Required: Python; 3 years of experience. Preferred: Rust."
+    page.locator("#prepDescription").fill(description)
+    expect(page.locator("#prepEvidence")).to_contain_text("In resume text: python")
+    page.locator("#prepGap").select_option(label="rust")
+    page.locator("#prepEvidence [data-min-years]").fill("2")
+    page.locator("#prepDraft").fill("PRIVATE_REFERRAL_DRAFT")
+
+    other = page.context.new_page()
+    guest.open_app(other)
+    guest.open_resume(other)
+    expect(other.locator("#resumeTextarea")).to_have_value("Python")
+    other.get_by_role("button", name="Clear Resume").click()
+    expect(page.locator("#resumeBtnTxt")).to_contain_text("Match Resume")
+    expect(page.locator("#sheet .match-rank, #sheet .resume-suggestion")).to_have_count(0)
+    expect(page.locator("#prepEvidence")).not_to_contain_text("resume text:")
+    expect(page.locator("#prepDescription")).to_have_value(description)
+    expect(page.locator("#prepGap")).to_have_value("rust")
+    expect(page.locator("#prepEvidence [data-min-years]")).to_have_value("2")
+    expect(page.locator("#prepDraft")).to_have_value("PRIVATE_REFERRAL_DRAFT")
+    assert "PRIVATE_REFERRAL_DRAFT" not in page.evaluate("JSON.stringify([localStorage, sessionStorage, history.state])")
+    assert not any("PRIVATE_REFERRAL_DRAFT" in value for value in traffic)
 
 
 @pytest.mark.parametrize("raw", ["{broken", '{"version":1,"items":[],"jobs":{"a":"missing"}}'])

@@ -6,10 +6,10 @@ import asyncio
 import logging
 import random
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
-from datetime import UTC, datetime
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 
 import httpx
@@ -19,6 +19,7 @@ MAX_RETRY_DELAY = 5.0
 MAX_ATTEMPTS = 3
 FAILURE_THRESHOLD = 3
 COOLDOWN = 60.0
+CHALLENGE_COOLDOWN = 15 * 60
 
 
 class Oversized(ValueError):
@@ -56,12 +57,22 @@ class Provider:
     last_good_at: str | None = None
     failures: int = 0
     until: float = 0
+    deadline: str | None = None
     skipped: int = 0
+    partial: int = 0
+    partial_errors: int = 0
+    link_only: int = 0
+    http_statuses: Counter[int] = field(default_factory=Counter)
 
     def report(self) -> dict:
-        observed = self.boards_ok + self.boards_err - self.skipped
+        observed = self.boards_ok + self.boards_err
         return {
+            "total": observed + self.skipped + self.link_only,
             "boards_ok": self.boards_ok, "boards_err": self.boards_err,
+            "attempted": observed, "complete": self.boards_ok - self.partial + self.partial_errors,
+            "partial": self.partial, "partial_errors": self.partial_errors,
+            "failed": self.boards_err - self.partial_errors, "link_only": self.link_only,
+            "http_statuses": {str(k): v for k, v in self.http_statuses.items()},
             "retries": self.retries, "parse_errors": self.parse_errors,
             "avg_duration_ms": round(self.elapsed * 1000 / observed, 2) if observed else 0,
             "cooldown_tripped": bool(self.until), "skipped": self.skipped, "last_good_at": self.last_good_at,
@@ -77,38 +88,58 @@ class CrawlPolicy:
         self.providers: dict[str, Provider] = {}
         self.lanes = defaultdict(asyncio.Lock)
         self.circuits = defaultdict(Provider)
+        self.on_pause: Callable[[str, str, str], Awaitable[None]] | None = None
 
     def metrics(self) -> dict:
         return {key: state.report() for key, state in self.providers.items()}
 
+    def circuit(self, provider: str, cluster: str = "") -> Provider:
+        return self.circuits[cluster] if cluster else self.providers.setdefault(provider, Provider())
+
+    def restore_pause(self, provider: str, cluster: str, deadline: str) -> None:
+        remaining = (datetime.fromisoformat(deadline) - self.utc()).total_seconds()
+        if remaining > 0:
+            circuit = self.circuit(provider, cluster)
+            circuit.until = max(circuit.until, self.clock() + remaining)
+            circuit.deadline = max(circuit.deadline or "", deadline)
+
+    def cooldown_until(self, provider: str, cluster: str = "") -> str | None:
+        circuit = self.circuit(provider, cluster)
+        return circuit.deadline if circuit.until > self.clock() else None
+
     async def fetch(self, provider: str, board: str, attempt: Callable[[int], Awaitable[list]],
-                    *, cluster: str = "", on_failure: Callable[[str, str], None] | None = None) -> list | None:
+                    *, cluster: str = "", on_failure: Callable[[str, str, int | None], None] | None = None,
+                    partial: Callable[[], bool] | None = None) -> list | None:
         state = self.providers.setdefault(provider, Provider())
-        circuit = self.circuits[cluster] if cluster else state
+        circuit = self.circuit(provider, cluster)
         start = self.clock()
         if circuit.until > start:
             state.skipped += 1
-            state.boards_err += 1
+            state.until = max(state.until, circuit.until)
             return None
         transient = False
         reason = code = "unavailable"
+        status = None
+        pause = 0
         try:
             for index in range(MAX_ATTEMPTS):
                 if index:
                     if circuit.until > self.clock():
                         break
                     if on_failure:
-                        on_failure("retry", code)
+                        on_failure("retry", code, status)
                     state.retries += 1
                 delay = None
+                status = None
                 try:
                     jobs = await attempt(index)
                 except httpx.HTTPStatusError as exc:
                     status = exc.response.status_code
+                    state.http_statuses[status] += 1
                     reason = f"HTTP {status}"
                     if cluster and exc.response.headers.get("cf-mitigated", "").lower() == "challenge":
                         code = "challenge"
-                        circuit.until = self.clock() + 900
+                        pause = CHALLENGE_COOLDOWN
                         break
                     transient = status == 429 or 500 <= status < 600
                     code = "rate_limited" if status == 429 else "server_error" if transient else "rejected"
@@ -131,7 +162,10 @@ class CrawlPolicy:
                 else:
                     state.boards_ok += 1
                     circuit.failures = 0
-                    state.last_good_at = self.utc().isoformat()
+                    if partial and partial():
+                        state.partial += 1
+                    else:
+                        state.last_good_at = self.utc().isoformat()
                     return jobs
                 if index + 1 < MAX_ATTEMPTS:
                     backoff = self.jitter(0.25, 0.5) * 2**index
@@ -144,11 +178,20 @@ class CrawlPolicy:
         if circuit.until <= now:
             circuit.failures = circuit.failures + 1 if transient else 0
             if circuit.failures >= FAILURE_THRESHOLD:
-                circuit.until = now + COOLDOWN
-                circuit.failures = 0
+                pause = max(pause, COOLDOWN)
+        if pause:
+            circuit.failures = 0
+            circuit.until = now + pause
+            # Round once, outwards. Restoring or skipping must not extend the pause.
+            deadline = self.utc().astimezone(UTC) + timedelta(seconds=pause)
+            if deadline.microsecond:
+                deadline += timedelta(seconds=1)
+            circuit.deadline = deadline.strftime("%Y-%m-%dT%H:%M:%SZ")
+            if self.on_pause:
+                await self.on_pause(provider, cluster, circuit.deadline)
         state.until = max(state.until, circuit.until)
         if on_failure:
-            on_failure("terminal", code)
+            on_failure("terminal", code, status)
         else:
             logger.warning("ATS board %s failed (%s)", board, reason)
         return None

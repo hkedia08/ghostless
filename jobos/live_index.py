@@ -10,7 +10,7 @@ import sqlite3
 import statistics
 import tempfile
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import datetime, UTC, timedelta
 from functools import lru_cache
@@ -22,7 +22,7 @@ import httpx
 
 from . import workday_cxs
 from .bootstrap import norm_name
-from .crawl import CrawlPolicy, Oversized, Provider
+from .crawl import CHALLENGE_COOLDOWN, CrawlPolicy, Oversized, Provider
 from .db import ROOT_DIR, get_conn, init_db, utc_now, visible_jobs_sql
 from .ghost_xray import (
     ALLOWED_ATS_HOSTS,
@@ -33,6 +33,7 @@ from .ghost_xray import (
     parse_iso_datetime,
     validate_ats_url,
 )
+from .http_policy import career_host
 from .scanner import (
     classify_region,
     make_job_hash,
@@ -54,12 +55,13 @@ DEFAULT_CONCURRENCY = 10
 PUBLIC_PROVIDERS = ("greenhouse", "ashby", "lever", "smartrecruiters", "workday")
 # A bounded check marks the board unhealthy but still confirms the rows it actually saw.
 # Failure preserves the preceding truncation flag. Neither case authorizes closing unseen jobs.
-RETAINED_SQL = """CASE WHEN c.fail_streak > 0 THEN 1
+RETAINED_SQL = """CASE WHEN c.check_status IN ('skipped','link_only') OR c.fail_streak > 0 THEN 1
     WHEN c.truncated = 1 THEN CASE WHEN j.last_seen_at = c.last_checked_at
-        AND (c.ats_type <> 'workday' OR j.window_seen = 1)
+        AND (c.ats_type NOT IN ('workday','smartrecruiters') OR j.window_seen = 1)
         AND julianday(j.last_seen_at) <= julianday('now') THEN 0 ELSE 1 END
     ELSE c.health_ok IS NOT 1 END"""
-WINDOW_UNKNOWN_SQL = """c.ats_type='workday' AND c.truncated=1 AND c.fail_streak=0 AND c.jobs_found>0
+WINDOW_UNKNOWN_SQL = """c.ats_type IN ('workday','smartrecruiters') AND c.truncated=1 AND c.fail_streak=0 AND c.jobs_found>0
+    AND c.check_status NOT IN ('skipped','link_only')
     AND j.window_seen IS NULL AND j.last_seen_at=c.last_checked_at"""
 MAX_BOARD_BYTES = 15 * 1024 * 1024
 logger = logging.getLogger(__name__)
@@ -70,6 +72,9 @@ LIVE_INDEX_STATE: dict[str, Any] = {
     "boards_done": 0,
     "boards_ok": 0,
     "boards_err": 0,
+    "boards_skipped": 0,
+    "boards_partial": 0,
+    "boards_link_only": 0,
     "live_jobs_indexed": 0,
     "last_started_at": None,
     "last_finished_at": None,
@@ -89,6 +94,13 @@ def load_public_catalog(catalog_path: Path | None = None) -> list[dict[str, Any]
     validated: list[dict[str, Any]] = []
     for b in boards:
         url = str(b.get("url") or "").strip()
+        if b.get("link_only") is True:
+            # The original identity keeps prior observations addressable. Never turn a
+            # careers link into an API endpoint, even when the employer changes ATS.
+            if (not url and b.get("ats_type") in PUBLIC_PROVIDERS and b.get("slug") and b.get("name")
+                    and career_host(_safe_http_url(b.get("career_url")))):
+                validated.append(dict(b))
+            continue
         try:
             clean_url = validate_ats_url(url)
             if b.get("ats_type") == "workday":
@@ -107,7 +119,7 @@ def load_public_catalog(catalog_path: Path | None = None) -> list[dict[str, Any]
 
 @lru_cache(maxsize=1)
 def public_ats_hosts() -> tuple[str, ...]:
-    return tuple(sorted({urlsplit(b["url"]).hostname for b in load_public_catalog()}))
+    return tuple(sorted({urlsplit(b["url"]).hostname for b in load_public_catalog() if not b.get("link_only")}))
 
 
 def ensure_catalog_companies(boards: list[dict[str, Any]], *, connection: sqlite3.Connection | None = None) -> int:
@@ -124,15 +136,19 @@ def ensure_catalog_companies(boards: list[dict[str, Any]], *, connection: sqlite
             slug = canonical_slug(name)
             raw_slug = str(b.get("slug") or "")
             ats_type = str(b["ats_type"]).strip().lower()
-            cfg = [{"type": ats_type, "slug": b.get("slug", ""), "url": b["url"], "region": "Global"}]
+            link_only = bool(b.get("link_only"))
+            cfg = [] if link_only else [{"type": ats_type, "slug": raw_slug, "url": b["url"], "region": "Global"}]
             conn.execute(
                 """
                 INSERT INTO companies (
                     name, norm_name, tier, domain, comp_band, market, career_url,
-                    ats_type, ats_configs_json, regions, tracker_status, health_ok, updated_at, slug, ats_slug
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Not Applied', 1, ?, ?, ?)
+                    ats_type, ats_configs_json, regions, tracker_status, health_ok, updated_at, slug, ats_slug, check_status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Not Applied', ?, ?, ?, ?, ?)
                 ON CONFLICT(name) DO UPDATE SET
                     slug=excluded.slug, ats_slug=excluded.ats_slug,
+                    health_ok=CASE WHEN excluded.check_status='link_only' THEN 0 ELSE companies.health_ok END,
+                    check_status=CASE WHEN excluded.check_status='link_only' OR companies.check_status='link_only'
+                                      THEN excluded.check_status ELSE companies.check_status END,
                     tier=excluded.tier,
                     domain=excluded.domain,
                     comp_band=excluded.comp_band,
@@ -154,11 +170,15 @@ def ensure_catalog_companies(boards: list[dict[str, Any]], *, connection: sqlite
                     ats_type,
                     json.dumps(cfg),
                     b.get("regions", "Global"),
+                    not link_only,
                     now,
                     slug,
                     raw_slug,
+                    "link_only" if link_only else "",
                 ),
             )
+            if link_only:
+                conn.execute("UPDATE jobs SET is_new_this_run=0 WHERE company_name=? AND is_new_this_run=1", (name,))
             if raw_slug and raw_slug != slug:
                 conn.execute("INSERT INTO company_slug_aliases VALUES (?, ?, ?) ON CONFLICT(alias)"
                              " DO UPDATE SET company_slug=excluded.company_slug, source=excluded.source",
@@ -184,10 +204,14 @@ async def _fetch_single_board(
     board: dict[str, Any],
     policy: CrawlPolicy | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], bool]:
-    url = validate_ats_url(board["url"])
     ats_type = str(board["ats_type"]).lower()
+    policy = policy or CrawlPolicy()
+    if board.get("link_only"):
+        policy.providers.setdefault(ats_type, Provider()).link_only += 1
+        return board, [], False
+    url = validate_ats_url(board["url"])
     if ats_type == "workday":
-        return await workday_cxs.fetch_board(board, policy or CrawlPolicy(), sem)
+        return await workday_cxs.fetch_board(board, policy, sem)
     if urlsplit(url).hostname not in ALLOWED_ATS_HOSTS:
         raise ValueError("Mismatched ATS endpoint")
     cfg = {"type": ats_type, "slug": board.get("slug", ""), "url": url}
@@ -221,12 +245,50 @@ async def _fetch_single_board(
         return parse_jobs_from_response(ats_type, cfg, await read_page(url), 200, strict=True)
 
     async with sem:
-        jobs = await (policy or CrawlPolicy()).fetch(ats_type, board["name"], attempt)
+        jobs = await policy.fetch(ats_type, board["name"], attempt, partial=lambda: truncated)
         if not attempted:
-            board = {**board, "_skipped": True}
+            board = {**board, "_skipped": True, "_cooldown_until": policy.cooldown_until(ats_type)}
         elif truncated:
             board = {**board, "truncated": True}
         return board, jobs or [], jobs is not None
+
+
+def _outcome(board: dict, jobs: list, ok: bool) -> str:
+    if board.get("link_only"):
+        return "link_only"
+    if board.get("_skipped"):
+        return "skipped"
+    if not ok:
+        return "partial_error" if workday_cxs.verified_prefix(board, jobs) else "failed"
+    return "partial" if board.get("truncated") else "complete"
+
+
+def _counts(outcomes: Counter) -> dict:
+    return {
+        "boards_ok": outcomes["complete"] + outcomes["partial"],
+        "boards_err": outcomes["failed"] + outcomes["partial_error"],
+        "boards_complete": outcomes["complete"], "boards_failed": outcomes["failed"],
+        "boards_partial": outcomes["partial"] + outcomes["partial_error"],
+        "boards_partial_errors": outcomes["partial_error"],
+        "boards_skipped": outcomes["skipped"], "boards_link_only": outcomes["link_only"],
+    }
+
+
+def adopt_coverage(version: dict) -> None:
+    """Readers know committed board outcomes, not request timing or retry counts."""
+    totals = Counter()
+    providers = {}
+    for name, row in version["coverage"].items():
+        outcomes = Counter(complete=row["complete"], failed=row["failed"], skipped=row["skipped"],
+                           partial=row["partial"] - row["partial_errors"], partial_error=row["partial_errors"],
+                           link_only=row["link_only"])
+        counts = _counts(outcomes)
+        totals.update(outcomes)
+        providers[name] = {**row, "boards_ok": counts["boards_ok"], "boards_err": counts["boards_err"],
+                           "attempted": counts["boards_ok"] + counts["boards_err"]}
+    LIVE_INDEX_STATE.update(scope="snapshot", last_error=None, boards_done=totals.total(), boards_total=totals.total(),
+                            by_ats=providers, last_started_at=None, last_duration_sec=None,
+                            last_finished_at=version["last_sweep_at"], **_counts(totals))
 
 
 def _persist_batch_results(
@@ -249,25 +311,28 @@ def _persist_batch_results(
         for board, raw_jobs, ok in batch_results:
             cname = str(board["name"]).strip()
             ats_type = str(board["ats_type"]).strip().lower()
+            # A retained observation is still in inventory, not new in this run.
+            cur.execute("UPDATE jobs SET is_new_this_run=0 WHERE company_name=? AND is_new_this_run=1", (cname,))
+            status = _outcome(board, raw_jobs, ok)
+            if status in ("link_only", "skipped"):
+                cur.execute("UPDATE companies SET health_ok=0, check_status=? WHERE name=?", (status, cname))
+                continue
             if ok:
                 ok_boards += 1
             else:
                 err_boards += 1
-            # A retained observation is still in inventory, not new in this run.
-            cur.execute("UPDATE jobs SET is_new_this_run=0 WHERE company_name=? AND is_new_this_run=1", (cname,))
-            if not ok and not workday_cxs.verified_prefix(board, raw_jobs):
-                checked = None if board.get("_skipped") else now
+            if status == "failed":
                 cur.execute(
-                    "UPDATE companies SET health_ok=0, fail_streak=fail_streak+1, "
-                    "last_checked_at=COALESCE(?, last_checked_at) WHERE name=?",
-                    (checked, cname),
+                    "UPDATE companies SET health_ok=0, fail_streak=fail_streak+1, check_status='failed', "
+                    "last_checked_at=? WHERE name=?",
+                    (now, cname),
                 )
                 continue
 
             comp_matched = 0
             previous = {r["job_hash"]: r for r in cur.execute(
                 "SELECT job_hash, status, external_job_id, first_seen_at, last_seen_at, first_published_at, updated_at, repost_count, age_floor_since"
-                " FROM jobs WHERE company_name = ?", (cname,))}
+                " FROM jobs WHERE company_name = ? ORDER BY inventory_visible, status='NEW'", (cname,))}
             by_external = {r["external_job_id"]: r["job_hash"] for r in previous.values() if r["external_job_id"]}
             unseen = {key for key, row in previous.items() if row["status"] == "NEW"}
             processed = set()
@@ -419,11 +484,12 @@ def _persist_batch_results(
 
             truncated = bool(board.get("truncated"))
             cur.execute(
-                "UPDATE companies SET health_ok=?, truncated=?, fail_streak=0, last_checked_at=?, jobs_found=? WHERE name=?",
-                (not truncated, truncated, now, comp_matched, cname),
+                "UPDATE companies SET health_ok=?, truncated=?, fail_streak=0, last_checked_at=?, jobs_found=?, "
+                "check_status=? WHERE name=?",
+                (not truncated, truncated, now, comp_matched, status, cname),
             )
             if truncated:
-                if ats_type == "workday":
+                if ats_type in ("workday", "smartrecruiters"):
                     # Timestamps are evidence of age, not unique check IDs.
                     cur.executemany("UPDATE jobs SET window_seen=1 WHERE job_hash=?", ((key,) for key in processed))
                     cur.executemany("UPDATE jobs SET window_seen=0 WHERE job_hash=?",
@@ -447,7 +513,7 @@ def _order_workday_boards(boards: list[dict[str, Any]], priority_boards: frozens
     # Keep each cluster's existing slots and batch budget. A cooldown skip isn't a new attempt.
     slots = defaultdict(list)
     for index, board in enumerate(boards):
-        if board["ats_type"] == "workday":
+        if board["ats_type"] == "workday" and not board.get("link_only"):
             cluster = workday_cxs.parse_workday_cxs_url(board["url"]).wd_cluster
             slots[cluster].append(index)
     if not slots:
@@ -470,6 +536,7 @@ async def refresh_live_index(
     policy: CrawlPolicy | None = None,
     priority_boards: frozenset[str] = frozenset(),
     owner: Owner | None = None,
+    catch_up: bool = False,
 ) -> dict[str, Any]:
     """Crawl curated public ATS boards with bounded concurrency and SSRF allowlisting."""
     from . import history, inventory
@@ -480,11 +547,25 @@ async def refresh_live_index(
             if lease is None:
                 raise inventory.OwnershipLost("A public refresh owner is already active")
             return await refresh_live_index(concurrency=concurrency, catalog_path=catalog_path, max_boards=max_boards,
-                                            client=client, policy=policy, priority_boards=priority_boards, owner=lease)
+                                            client=client, policy=policy, priority_boards=priority_boards, owner=lease,
+                                            catch_up=catch_up)
     if owner is not None and owner.db is not durable:
         raise inventory.OwnershipLost
     start_revision = LIVE_INDEX_STATE["inventory"]["revision"]
     boards = load_public_catalog(catalog_path)
+    policy = policy or CrawlPolicy()
+    previous_sweep = None
+    if catch_up:
+        if owner is None or not start_revision or LIVE_INDEX_STATE.get("last_error"):
+            raise inventory.OwnershipLost("Catch-up requires a published inventory and its current owner")
+        recovery = await inventory.blocking(owner.take_recovery, start_revision, history._stamp(policy.utc()))
+        catalog = {(b["ats_type"], b["name"], b.get("slug", "")): b for b in boards if not b.get("link_only")}
+        boards = [b for row in recovery
+                  if (b := catalog.get((row["ats_type"], row["company_name"], row["ats_slug"])))]
+        if not boards:
+            return {"published": False, "scope": "catch_up", "boards_total": 0, "reason": "no_eligible_boards"}
+        previous_sweep = recovery[0]["sweep_at"]
+        concurrency = 1
     if priority_boards:
         boards.sort(key=lambda board: board["name"] not in priority_boards)
     if max_boards is not None:
@@ -493,24 +574,38 @@ async def refresh_live_index(
     if owner is None:
         await asyncio.to_thread(ensure_catalog_companies, boards)
         await asyncio.to_thread(_prune_closed)
-    else:
-        await inventory.blocking(owner.check)
     await asyncio.to_thread(_order_workday_boards, boards, priority_boards)
     t0 = time.time()
     started = utc_now()
     bounded = max(1, min(12, int(concurrency)))
-    policy = policy or CrawlPolicy()
     previous = LIVE_INDEX_STATE["by_ats"]
     for name in PUBLIC_PROVIDERS:
         policy.providers[name] = Provider(last_good_at=previous.get(name, {}).get("last_good_at"))
 
+    if owner:
+        for pause in await inventory.blocking(owner.pauses):
+            policy.restore_pause(**pause)
+        pause_lock = asyncio.Lock()
+
+        async def save_pause(provider: str, cluster: str, deadline: str) -> None:
+            # One lease holds one database session, including when multiple providers trip.
+            async with pause_lock:
+                try:
+                    await inventory.blocking(owner.pause, provider, cluster, deadline)
+                except history.database_errors() as exc:
+                    raise inventory.OwnershipLost("Could not persist the provider cooldown") from exc
+
+        policy.on_pause = save_pause
+
+    scope = "catch_up" if catch_up else "selection" if max_boards is not None else "sweep"
+    outcomes = Counter()
     LIVE_INDEX_STATE.update(
         {
             "running": True,
+            "scope": scope,
             "boards_total": len(boards),
             "boards_done": 0,
-            "boards_ok": 0,
-            "boards_err": 0,
+            **_counts(outcomes),
             "live_jobs_indexed": 0,
             "last_started_at": started,
             "last_error": None,
@@ -533,8 +628,6 @@ async def refresh_live_index(
             limits=httpx.Limits(max_connections=bounded * 2, max_keepalive_connections=bounded),
         )
 
-    total_ok = 0
-    total_err = 0
     total_jobs = 0
     total_new = 0
     pending = tempfile.SpooledTemporaryFile(max_size=4 * 1024 * 1024, mode="w+t", encoding="utf-8") if owner else None
@@ -548,22 +641,22 @@ async def refresh_live_index(
                                            return_exceptions=True)
             batch_res = []
             for board, result in zip(batch, results, strict=True):
-                if isinstance(result, asyncio.CancelledError):
+                if isinstance(result, (asyncio.CancelledError, inventory.OwnershipLost)):
                     raise result
                 if isinstance(result, Exception):
                     logger.warning("Board fetch failed (%s)", type(result).__name__)
                     policy.providers.setdefault(board["ats_type"].lower(), Provider()).boards_err += 1
                     result = (board, [], False)
                 batch_res.append(result)
+            outcomes.update(_outcome(*result) for result in batch_res)
             if owner and pending:
                 # Bound memory without exposing in-flight batches or holding a SQL transaction
                 # across network I/O. Preserve the check time, not the eventual commit time.
                 await inventory.blocking(_stage_batch, owner, pending, utc_now(), batch_res)
-                ok_b = sum(ok for _, _, ok in batch_res)
-                err_b, upserted, new_j = len(batch_res) - ok_b, 0, 0
+                upserted = new_j = 0
             else:
                 try:
-                    ok_b, err_b, upserted, new_j = await asyncio.to_thread(_persist_batch_results, batch_res)
+                    _, _, upserted, new_j = await asyncio.to_thread(_persist_batch_results, batch_res)
                 except sqlite3.Error:
                     # The batch transaction rolled back. Do not publish uncommitted successes.
                     for board, _, ok in batch_res:
@@ -572,31 +665,30 @@ async def refresh_live_index(
                             state = policy.providers[provider]
                             state.boards_ok -= 1
                             state.boards_err += 1
+                            if board.get("truncated"):
+                                state.partial -= 1
                             state.last_good_at = LIVE_INDEX_STATE["by_ats"].get(provider, {}).get("last_good_at")
-                    LIVE_INDEX_STATE.update(boards_err=total_err + len(batch), boards_done=idx + len(batch))
+                    LIVE_INDEX_STATE.update(boards_err=LIVE_INDEX_STATE["boards_err"] + len(batch), boards_done=idx + len(batch))
                     raise
             LIVE_INDEX_STATE["by_ats"] = policy.metrics()
-            total_ok += ok_b
-            total_err += err_b
             total_jobs += upserted
             total_new += new_j
             LIVE_INDEX_STATE["boards_done"] = min(len(boards), idx + len(batch))
-            LIVE_INDEX_STATE["boards_ok"] = total_ok
-            LIVE_INDEX_STATE["boards_err"] = total_err
+            LIVE_INDEX_STATE.update(_counts(outcomes))
             LIVE_INDEX_STATE["live_jobs_indexed"] = total_jobs
         from .seo import rebuild_seo_snapshot
 
         if owner and pending:
             try:
                 total_jobs, total_new = await inventory.blocking(
-                    _publish, owner, pending, boards, started, t0, total_ok, total_err)
+                    _publish, owner, pending, boards, started, t0, _counts(outcomes), previous_sweep)
                 LIVE_INDEX_STATE["live_jobs_indexed"] = total_jobs
                 published = True
             except history.database_errors() as exc:
                 await inventory.blocking(inventory.record_failure, start_revision, "publication_failed")
                 logger.warning("Publication failed; retaining the previous inventory (%s)", type(exc).__name__)
         else:
-            await asyncio.to_thread(_finish_crawl, started, t0, len(boards), total_ok, total_err, total_new)
+            await asyncio.to_thread(_finish_crawl, started, t0, _counts(outcomes), total_new)
             await asyncio.to_thread(rebuild_seo_snapshot)
             published = True
     except Exception as exc:
@@ -604,6 +696,7 @@ async def refresh_live_index(
         logger.error("Live index refresh failed (%s)", type(exc).__name__)
         raise
     finally:
+        policy.on_pause = None
         if pending:
             pending.close()
         LIVE_INDEX_STATE["by_ats"] = policy.metrics()
@@ -617,10 +710,10 @@ async def refresh_live_index(
 
     return {
         "published": published,
+        "scope": scope,
         "boards_total": len(boards),
         "by_ats": policy.metrics(),
-        "boards_ok": total_ok,
-        "boards_err": total_err,
+        **_counts(outcomes),
         "jobs_indexed": total_jobs,
         "new_jobs": total_new,
         "duration_sec": duration,
@@ -633,12 +726,13 @@ def _stage_batch(owner, pending, checked_at, results):
     pending.write(json.dumps((checked_at, results), separators=(",", ":")) + "\n")
 
 
-def _publish(owner, pending, boards, started, t0, total_ok, total_err):
+def _publish(owner, pending, boards, started, t0, counts, previous_sweep):
     from . import history, inventory, seo
 
     if not boards:
         raise ValueError("Cannot publish an empty catalog")
     total_jobs = total_new = 0
+    sweep_at = previous_sweep or utc_now()
     with inventory._local_writer, closing(get_conn()) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
         ensure_catalog_companies(boards, connection=conn)
@@ -647,6 +741,8 @@ def _publish(owner, pending, boards, started, t0, total_ok, total_err):
             pending.seek(0)
             for line in pending:
                 checked_at, batch = json.loads(line)
+                for source, _, _ in batch:
+                    source.update(_sweep_at=sweep_at, _catch_up=previous_sweep is not None)
                 _, _, jobs, _ = _persist_batch_results(batch, connection=conn, checked_at=checked_at)
                 total_jobs += jobs
                 history.sync_board_batch_to_history(owner.db, batch, conn, tx)
@@ -655,7 +751,7 @@ def _publish(owner, pending, boards, started, t0, total_ok, total_err):
                 "SELECT COUNT(*) FROM jobs WHERE status='NEW' AND is_synthetic=0 AND inventory_visible=1"
                 " AND is_new_this_run=1 AND company_name IN (" + ",".join("?" for _ in boards) + ")",
                 [b["name"] for b in boards]).fetchone()[0]
-            _finish_crawl(started, t0, len(boards), total_ok, total_err, total_new, conn)
+            _finish_crawl(started, t0, counts, total_new, conn, catch_up=previous_sweep is not None)
             history.compute_and_store_daily_metrics(owner.db, conn, tx)
             snap = seo.build_seo_snapshot(conn)
             version = inventory.publish(tx)
@@ -677,7 +773,7 @@ def _prune_closed(connection=None):
             conn.close()
 
 
-def _finish_crawl(started, t0, count, total_ok, total_err, total_new, connection=None):
+def _finish_crawl(started, t0, counts, total_new, connection=None, *, catch_up=False):
     conn = connection or get_conn()
     try:
         active_total = conn.execute(f"SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND {visible_jobs_sql()}").fetchone()[0]
@@ -686,10 +782,14 @@ def _finish_crawl(started, t0, count, total_ok, total_err, total_new, connection
             """
             INSERT INTO runs (
                 run_type, started_at, finished_at, duration_sec,
-                companies_scanned, feeds_ok, feeds_err, total_jobs, new_jobs, hot_jobs
-            ) VALUES ('live_index', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                companies_scanned, feeds_ok, feeds_err, total_jobs, new_jobs, hot_jobs,
+                feeds_skipped, feeds_partial, feeds_partial_errors, feeds_link_only
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (started, utc_now(), round(time.time() - t0, 2), count, total_ok, total_err, active_total, total_new, hot_total),
+            ("catch_up" if catch_up else "live_index", started, utc_now(), round(time.time() - t0, 2),
+             counts["boards_ok"] + counts["boards_err"], counts["boards_ok"], counts["boards_err"],
+             active_total, total_new, hot_total, counts["boards_skipped"], counts["boards_partial"],
+             counts["boards_partial_errors"], counts["boards_link_only"]),
         )
         if connection is None:
             conn.commit()
@@ -702,6 +802,14 @@ def initial_crawl_delay(interval_hours: float, snapshot_age: float | None, *, ca
     if catalog_complete and snapshot_age is not None and 0 <= snapshot_age < 4 * 3600:
         return max(60.0, interval_hours * 3600 - snapshot_age)
     return 5.0
+
+
+def unattempted_boards() -> frozenset[str]:
+    from .seo import get_seo_snapshot
+
+    # Cooldown skips and link-only employers are not uninitialized catalog entries.
+    snap = get_seo_snapshot()
+    return frozenset(c.name for c in snap.companies.values() if not c.last_checked_at and c.health_ok) if snap else frozenset()
 
 
 async def live_index_background_loop(interval_hours: float = DEFAULT_REFRESH_INTERVAL_HOURS, *, snapshot_age=None,
@@ -719,6 +827,7 @@ async def live_index_background_loop(interval_hours: float = DEFAULT_REFRESH_INT
     next_scan = loop.time() + initial_crawl_delay(interval_hours, snapshot_age, catalog_complete=not missing_boards)
     interval = timedelta(minutes=max(5.0, float(os.getenv("SAAS_INBOX_CHECK_MINUTES", "30") or "30")))
     next_check = loop.time() + float(os.getenv("SAAS_INBOX_FIRST_DELAY_SECONDS", "60") or "60")
+    recovery_checked = None
     try:
         while True:
             local_revision = LIVE_INDEX_STATE["inventory"]["revision"]
@@ -739,6 +848,13 @@ async def live_index_background_loop(interval_hours: float = DEFAULT_REFRESH_INT
                                 local_revision = LIVE_INDEX_STATE["inventory"]["revision"]
                                 missing_boards = frozenset()
                             next_scan = loop.time() + sleep_sec
+                        elif (not LIVE_INDEX_STATE.get("last_error") and local_revision and recovery_checked != local_revision
+                              and next_scan - loop.time() > CHALLENGE_COOLDOWN
+                              and (due := LIVE_INDEX_STATE["inventory"].get("next_recovery_at")) and due <= utc_now()):
+                            # Never shift the regular sweep or trigger delivery from the catch-up itself.
+                            recovery_checked = local_revision
+                            await refresh_live_index(owner=owner, catch_up=True)
+                            local_revision = LIVE_INDEX_STATE["inventory"]["revision"]
                         if saas.RUNTIME.ready and saas.RUNTIME.db is db and loop.time() >= next_check:
                             await inventory.blocking(inventory.notify, owner, interval, LIVE_INDEX_STATE)
                             next_check = loop.time() + interval.total_seconds()
@@ -746,8 +862,9 @@ async def live_index_background_loop(interval_hours: float = DEFAULT_REFRESH_INT
                 age = await inventory.blocking(inventory.follow, db)
                 if age is not None:
                     LIVE_INDEX_STATE["running"] = False
-                    missing_boards = frozenset()
-                    next_scan = loop.time() + initial_crawl_delay(interval_hours, age)
+                    missing_boards = unattempted_boards()
+                    due = loop.time() + initial_crawl_delay(interval_hours, age, catalog_complete=not missing_boards)
+                    next_scan = min(next_scan, due) if missing_boards else due
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -868,7 +985,7 @@ def company_summaries(conn, *, public: bool = False) -> list[dict[str, Any]]:
 def query_ghost_index(
     *, q: str = "", sort: str = "ghost_pct", min_jobs: int = 1, limit: int = 100,
 ) -> dict[str, Any]:
-    conn = get_conn()
+    conn = get_conn(read_only=True)
     try:
         if visible_jobs_sql() == "1=1" or conn.execute("SELECT dirty FROM index_cache WHERE id=1").fetchone()[0]:
             summaries = company_summaries(conn)

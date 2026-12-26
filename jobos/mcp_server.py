@@ -20,9 +20,9 @@ from functools import wraps
 from typing import Any
 
 from . import __version__, scout
-from .db import get_conn, init_db, visible_jobs_sql
+from .db import active_db_path, get_conn, visible_jobs_sql
 from .ghost_xray import GHOST_AGE_THRESHOLD_DAYS, HIDDEN_REPOST_GAP_DAYS, _safe_http_url, parse_iso_datetime
-from .live_index import initialize_public_index, load_public_catalog, public_ats_hosts, query_ghost_index
+from .live_index import RETAINED_SQL, load_public_catalog, public_ats_hosts, query_ghost_index
 from .scanner import search_terms
 
 SERVER_INFO = {
@@ -294,14 +294,8 @@ def _tool(fn):
 
 
 def _ensure_index_ready() -> None:
-    init_db()
-    conn = get_conn()
-    try:
-        cnt = conn.execute("SELECT COUNT(*) FROM companies").fetchone()[0]
-    finally:
-        conn.close()
-    if cnt == 0:
-        initialize_public_index()
+    if not active_db_path().is_file():
+        raise ValueError("No local index found. Set JOBOS_DB_PATH to an existing Ghostless index.")
 
 
 @_tool
@@ -336,9 +330,7 @@ def tool_search_fresh_jobs(args: dict[str, Any]) -> dict[str, Any]:
     if loc == "india":
         where.append("(j.region = 'India' OR indian_location(j.location))")
     elif loc == "us":
-        where.append(
-            "(j.region = 'US' OR LOWER(j.location) LIKE '%united states%' OR LOWER(j.location) LIKE '%san francisco%' OR LOWER(j.location) LIKE '%new york%' OR LOWER(j.location) LIKE '%seattle%' OR LOWER(j.location) LIKE '%austin%')"
-        )
+        where.append("(j.region = 'US' OR us_location(j.location))")
     elif loc == "europe":
         where.append(
             "(j.region = 'Europe' OR LOWER(j.location) LIKE '%london%' OR LOWER(j.location) LIKE '%berlin%' OR LOWER(j.location) LIKE '%amsterdam%' OR LOWER(j.location) LIKE '%dublin%' OR LOWER(j.location) LIKE '%paris%' OR LOWER(j.location) LIKE '%zurich%')"
@@ -349,7 +341,7 @@ def tool_search_fresh_jobs(args: dict[str, Any]) -> dict[str, Any]:
         )
 
     where_sql = " AND ".join(where)
-    conn = get_conn()
+    conn = get_conn(read_only=True)
     try:
         total = conn.execute(
             f"SELECT COUNT(*) FROM jobs j JOIN companies c ON c.name = j.company_name WHERE {where_sql}",
@@ -361,11 +353,12 @@ def tool_search_fresh_jobs(args: dict[str, Any]) -> dict[str, Any]:
                    j.ats_type, j.url, j.days_open, j.freshness_tier, j.repost_count,
                    j.ghost_reason, j.first_published_at, j.updated_at, j.first_seen_at, j.last_seen_at, j.fit_score, j.salary_text,
                    j.date_known, j.description_snippet, j.age_floor_since <> '' AS age_clamped,
-                   c.health_ok AS source_health_ok, c.last_checked_at AS source_last_checked_at
+                   c.health_ok AS source_health_ok, c.last_checked_at AS source_last_checked_at,
+                   c.check_status AS source_check_status, {RETAINED_SQL} AS source_retained
             FROM jobs j
             JOIN companies c ON c.name = j.company_name
             WHERE {where_sql}
-            ORDER BY j.days_open ASC NULLS LAST, tech_priority(j.title) DESC, j.fit_score DESC, j.job_hash
+            ORDER BY source_retained, j.days_open ASC NULLS LAST, tech_priority(j.title) DESC, j.fit_score DESC, j.job_hash
             LIMIT ?
             """,
             params + [limit],
@@ -401,27 +394,28 @@ def tool_check_company_jobs(args: dict[str, Any]) -> dict[str, Any]:
     include_ghosts = bool(args.get("include_ghosts", True))
     limit = max(1, min(100, int(args.get("limit") or 30)))
 
-    conn = get_conn()
+    conn = get_conn(read_only=True)
     try:
         comp = conn.execute(
-            "SELECT name, tier, domain, comp_band, market, ats_type, career_url, health_ok, last_checked_at FROM companies"
+            "SELECT name, tier, domain, comp_band, market, ats_type, career_url, health_ok, last_checked_at, check_status FROM companies"
             " WHERE instr(LOWER(name), ?) > 0 ORDER BY (LOWER(name) = ?) DESC, name LIMIT 1",
             (company_name.lower(), company_name.lower()),
         ).fetchone()
         target_name = comp["name"] if comp else company_name
-        where = ["status = 'NEW'", "LOWER(company_name) = ?", visible_jobs_sql()]
+        where = ["j.status = 'NEW'", "LOWER(j.company_name) = ?", visible_jobs_sql("j")]
         params: list[Any] = [target_name.lower()]
         if not include_ghosts:
             where.append("freshness_tier != 'GHOST'")
         rows = conn.execute(
             f"""
-            SELECT job_hash, title, location, region, work_mode, ats_type, url,
+            SELECT job_hash, title, location, region, work_mode, j.ats_type, url,
                    days_open, freshness_tier, repost_count, ghost_reason,
-                   first_published_at, updated_at, first_seen_at, last_seen_at, fit_score, salary_text, department,
+                   first_published_at, j.updated_at, first_seen_at, last_seen_at, fit_score, salary_text, department,
+                   c.health_ok AS source_health_ok, c.check_status AS source_check_status, {RETAINED_SQL} AS source_retained,
                    date_known, age_floor_since <> '' AS age_clamped, COUNT(*) OVER () AS matched_total
-            FROM jobs
+            FROM jobs j JOIN companies c ON c.name=j.company_name
             WHERE {" AND ".join(where)}
-            ORDER BY days_open ASC NULLS LAST, fit_score DESC, job_hash
+            ORDER BY source_retained, days_open ASC NULLS LAST, fit_score DESC, job_hash
             LIMIT ?
             """,
             params + [limit],
@@ -448,6 +442,8 @@ def tool_list_supported_ats(_args: dict[str, Any]) -> dict[str, Any]:
     catalog = load_public_catalog()
     by_ats: dict[str, int] = {}
     for b in catalog:
+        if b.get("link_only"):
+            continue
         k = str(b.get("ats_type") or "unknown").lower()
         by_ats[k] = by_ats.get(k, 0) + 1
     return {
@@ -468,7 +464,8 @@ def tool_list_supported_ats(_args: dict[str, Any]) -> dict[str, Any]:
         ],
         "local_scanner_additional_ats": ["workable", "oracle_hcm"],
         "allowed_ats_hosts": list(public_ats_hosts()),
-        "total_verified_public_boards": len(catalog),
+        "total_verified_public_boards": sum(by_ats.values()),
+        "link_only_employers": len(catalog) - sum(by_ats.values()),
         "ghost_xray_rules": {
             "fresh_max_days": 3,
             "active_max_days": 21,
@@ -496,7 +493,7 @@ def tool_scout_match_jobs(args: dict[str, Any]) -> dict[str, Any]:
     if freshness not in scout.FRESHNESS_OPTIONS:
         raise ValueError(f"freshness must be one of: {', '.join(scout.FRESHNESS_OPTIONS)}")
     limit = max(1, min(50, int(args.get("limit") or 20)))
-    with closing(get_conn()) as conn:
+    with closing(get_conn(read_only=True)) as conn:
         result = scout.match_snapshot(scout.read_snapshot(conn), must, want, avoid, freshness)
     return {
         "criteria": {"required": must, "preferred": want, "excluded": avoid, "freshness": freshness},
@@ -534,7 +531,7 @@ def tool_prepare_application_evidence(args: dict[str, Any]) -> dict[str, Any]:
     job_hash = str(args.get("job_hash") or "").strip()
     if not job_hash:
         raise ValueError("job_hash is required")
-    with closing(get_conn()) as conn:
+    with closing(get_conn(read_only=True)) as conn:
         row = conn.execute(
             f"""SELECT {scout.SNAPSHOT_COLUMNS} FROM jobs j JOIN companies c ON c.name = j.company_name
                 WHERE j.job_hash = ? AND j.status = 'NEW' AND {visible_jobs_sql("j")}""",

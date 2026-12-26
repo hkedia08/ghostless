@@ -145,6 +145,22 @@ def test_batch_lookup_four_tier_waterfall(client: TestClient):
     assert by_id["c_none"]["company_index"] is None
 
 
+def test_skipped_board_and_careers_only_employer_do_not_offer_fresh_receipts(client, monkeypatch):
+    monkeypatch.setattr(checker, "lookup", lambda *_: pytest.fail("unexpected live check"))
+    stripe = next(b for b in live_index.load_public_catalog() if b["name"] == "Stripe")
+    live_index._persist_batch_results([({**stripe, "_skipped": True}, [], False)])
+    seo.rebuild_seo_snapshot()
+    response = client.post("/api/ext/lookup", headers={"Origin": ALLOWED_EXT_ORIGIN},
+                           json={"surface": "ats", "items": [
+                               {"client_id": "a", "url": "https://boards.greenhouse.io/stripe/jobs/6123456"},
+                               {"client_id": "b", "url": "https://boards.greenhouse.io/coursera/jobs/42"}]})
+    older, link = response.json()["results"]
+    assert older["job"]["badge_label"] == "UNCONFIRMED" and not older["job"]["receipt_url"]
+    assert older["company_index"]["check_status"] == "skipped" and not older["company_index"]["health_grade"]
+    assert link["company_index"]["grade_limit"] == "Careers link only"
+    assert not link["needs_live_check"] and not link["ats_target"] and not link["job"]
+
+
 def test_batch_lookup_never_calls_live_checker_on_unindexed_ats_url(client, monkeypatch):
     monkeypatch.setattr(checker, "lookup", lambda *_: pytest.fail("unexpected live check"))
     monkeypatch.setattr(seo, "get_conn", lambda: pytest.fail("unexpected SQL read"))

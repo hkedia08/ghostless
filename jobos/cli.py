@@ -12,7 +12,7 @@ from .bootstrap import sync_master_and_existing_feeds, run_ats_discovery
 from .scanner import run_full_scan
 from .applier import run_auto_apply
 from .dashboard import generate_dashboard
-from .doctor import init_profile, run_doctor
+from .doctor import init_profile, run_doctor, scan_workbook_error
 
 
 def _accounts_report(days: int, feedback: int) -> None:
@@ -78,7 +78,7 @@ def main():
     p_init = sub.add_parser("init", help="Create a local gitignored jobos/profile.json from profile.example.json")
     p_init.add_argument("--force", action="store_true", help="Overwrite existing profile.json")
 
-    p_doc = sub.add_parser("doctor", help="Run 5 diagnostic checks (Python, SQLite DB, profile, feeds, Playwright)")
+    p_doc = sub.add_parser("doctor", help="Check Python, SQLite, profile, personal scan workbook, feeds and Playwright")
     p_doc.add_argument("--json", action="store_true", help="Output diagnostics as JSON")
 
     p_demo = sub.add_parser("demo", help="Launch instant offline synthetic demo (zero personal data)")
@@ -104,6 +104,10 @@ def main():
     requests.add_argument("--export-catalog-json", action="store_true")
 
     args = parser.parse_args()
+
+    # Standalone reports must resolve the same adjacent history file as `ghostless live`.
+    if args.cmd in {"live", "metrics-report", "requests-report"} and not os.environ.get("JOBOS_DB_PATH", "").strip():
+        os.environ["JOBOS_DB_PATH"] = os.path.join(tempfile.gettempdir(), "ghostless_live.db")
 
     if args.cmd in {"metrics-report", "requests-report"}:
         from . import analytics, company_requests, history
@@ -133,7 +137,8 @@ def main():
     if args.cmd == "init":
         try:
             written = init_profile(force=args.force)
-            print(f"Created {written} (gitignored). Edit your details & preferences, then run `jobos doctor`.")
+            print(f"Created {written} (gitignored). For personal scans, edit your profile and configure "
+                  "the master workbook (state/master_companies.xlsx or JOBOS_MASTER_XLSX), then run `jobos doctor`.")
         except FileExistsError as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             raise SystemExit(1) from exc
@@ -149,7 +154,10 @@ def main():
             for item in report["checks"]:
                 print(f"[{item['status']:4s}] {item['name']:11s} - {item['detail']}")
             print("-" * 64)
-            print("Status: READY" if report["ok"] else "Status: ACTION REQUIRED")
+            if report["ok"]:
+                print("Status: READY" if report["scan_ready"] else "Status: GUEST ONLY")
+            else:
+                print("Status: ACTION REQUIRED")
         if not report["ok"]:
             raise SystemExit(1)
         return
@@ -171,7 +179,6 @@ def main():
         import uvicorn
 
         os.environ["JOBOS_LIVE_INDEX"] = "1"
-        os.environ.setdefault("JOBOS_DB_PATH", os.path.join(tempfile.gettempdir(), "ghostless_live.db"))
         print(f"[Ghostless Live Public Index] http://{args.host}:{args.port} (200+ verified ATS boards, zero PII)")
         uvicorn.run("jobos.server:app", host=args.host, port=args.port, log_level="warning", proxy_headers=False)
         return
@@ -185,6 +192,10 @@ def main():
 
         mcp_main()
         return
+
+    if args.cmd in {"discover", "scan", "run", "daemon"} and (error := scan_workbook_error()):
+        print(f"ERROR: {error}", file=sys.stderr)
+        raise SystemExit(1)
 
     init_db()
 

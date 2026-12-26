@@ -140,7 +140,7 @@ class IndexedJob:
 
     def wire(self, base: str) -> dict:
         card = self.card
-        return _job(
+        result = _job(
             base,
             card.ats_type,
             self.board,
@@ -155,6 +155,10 @@ class IndexedJob:
             self.repost_count,
             card.age_clamped,
         )
+        if card._retained:
+            result.update(tier="UNKNOWN", badge_label="UNCONFIRMED", verdict=card._retained,
+                          days_open=None, repost_gap_days=0, source_retained=True, receipt_url="", card_png_url="")
+        return result
 
 
 def _job(base, ats, board, job_id, company, title, published, updated, days, tier, gap, reposts, clamped=False):
@@ -320,6 +324,8 @@ class ExtLookupIndex:
         company = _company(snap, slug)
         if company and not job:
             confidence, method = "company_only", "company_alias"
+            if company["check_status"] in ("link_only", "skipped"):
+                target = None
         return dict(
             client_id=item.client_id,
             match_confidence=confidence,
@@ -339,7 +345,9 @@ def _company(snap: SeoSnapshot, slug: str | None):
         name=c.name,
         slug=c.slug,
         ats=c.ats_type,
-        health_grade=c.health_grade,
+        health_grade=None if c.grade_limit else c.health_grade,
+        grade_limit=c.grade_limit,
+        check_status=c.check_status,
         total_open=c.total_open,
         fresh_pct=c.fresh_pct,
         stale_over45_pct=c.stale_over45_pct,

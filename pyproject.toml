@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ghostless"
 version = "3.3.0"
-description = "Direct ATS job search across 314 employer boards with listing date checks, local résumé matching, private application tracking, RSS, a CLI and six read-only MCP tools."
+description = "Direct ATS job search with listing date checks, local résumé matching, private application tracking, RSS, a CLI and six read-only MCP tools."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"

@@ -178,6 +178,15 @@ In **Workspace → Profile & data**, save an address you control and click **Ver
 
 Requests are limited to five per minute per IP, three confirmations per 15 minutes per mailbox, and three active alerts per mailbox. Quota keys ignore plus tags and, for Gmail and Googlemail, dots in the local part. Global rolling caps are `SAAS_ALERT_GLOBAL_HOURLY_CAP` (default 60) and `SAAS_ALERT_GLOBAL_DAILY_CAP` (default 250); set either to zero to pause new verification mail. The database reserves capacity before contacting the provider. Confirmation links expire after 24 hours. GET only displays a form; the same-origin confirmation POST activates the alert and sends up to three current matches. The Scout worker checks every 30 minutes by default, combining up to ten fresh listings per digest and limiting digests to two per rolling day per mailbox. Unsubscribe requires a form POST or the mail client's one-click POST. Disable URL logging for `/alerts/` paths in proxies and observability tools, and configure sender-domain DKIM signing for both unsubscribe headers.
 
+An interrupted guest digest draft (`digest_pending`) consumes no quota and marks no jobs sent.
+The next check rebuilds it from currently eligible jobs and verified alerts, not a stored email.
+Immediately before contacting the provider, the worker rechecks consent, duplicates and the
+mailbox limit, then commits the normal v7 `digest` receipt and matches together. A definite
+rejection releases that attempt for a later check. A crash after this final commit or an
+uncertain provider response leaves the receipt in place: the message may have been accepted,
+so Ghostless does not resend it automatically. This can miss a delivery, including if the
+process stops between the final commit and the provider call.
+
 `POST /api/alerts/subscribe`, `/api/check-url`, and `/api/events` require a configured browser Origin. Public event counters are buffered by UTC day, flushed about every 20 seconds and at graceful shutdown, and included immediately in live stats. An abrupt restart can lose the last unflushed batch. Board discovery stores at most 5,000 distinct normalized boards and counts uncached lookups only.
 
 Enable background checks and digests separately. Each scheduled batch combines new matches across Scouts into one email per account (up to 25 titles, at most 10 digest attempts per rolling 24 hours). The first baseline, failed sources, duplicates and paused checks send nothing. Delivery runs after the inbox commit and rechecks consent and entitlement. A provider error never rolls back the inbox. Delivery is best effort, with no retry queue. Use the unsubscribe link to change preferences.

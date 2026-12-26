@@ -39,7 +39,9 @@ def _sync(db, jobs, when, monkeypatch, *, ok=True, partial=False):
 def test_verified_catalog_and_indiana():
     boards = live.load_public_catalog()
     assert len({norm_name(b["name"]) for b in boards}) == len({(b["ats_type"], b["slug"].lower()) for b in boards}) == 314
-    assert Counter(b["ats_type"] for b in boards) == dict(greenhouse=166, ashby=82, lever=19, smartrecruiters=12, workday=35)
+    assert [b["name"] for b in boards if b.get("link_only")] == ["Coursera"]
+    assert Counter(b["ats_type"] for b in boards if not b.get("link_only")) == dict(
+        greenhouse=165, ashby=82, lever=19, smartrecruiters=12, workday=35)
     for loc in ("Indianapolis, IN", "Indiana - Virtual", "Greenfield, IN", "Indiana, IN", "Indio, CA"):
         assert not scanner.INDIA_LOC_RE.search(loc)
     assert scanner.classify_region("Indianapolis, IN") == "US"

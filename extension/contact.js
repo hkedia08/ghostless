@@ -165,18 +165,22 @@
         }
       }
 
-      // An input handler can synchronously replace the form or populate the next field.
+      // A later input handler can silently overwrite an earlier field without a DOM mutation.
       const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      const filled = new Map();
       for (const [key, value] of entries) {
         if (!unchanged()) return stale();
         const input = blanks.get(key);
         blanks.delete(key);
         started = true;
         setValue.call(input, value);
+        filled.set(input, value);
         ownInput = new Event("input", { bubbles: true });
         input.dispatchEvent(ownInput);
         ownInput = null;
-        if (!input.isConnected || input.value !== value) return stale();
+        for (const [field, expected] of filled) {
+          if (!field.isConnected || field.value !== expected) return stale();
+        }
       }
       if (!unchanged()) return stale();
       finish({ type: "FILLED", count: entries.length });

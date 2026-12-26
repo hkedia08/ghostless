@@ -79,12 +79,15 @@ def visible_jobs_sql(alias: str = "") -> str:
     return f"{prefix}is_synthetic = 0 AND {prefix}inventory_visible = 1"
 
 
-def get_conn() -> sqlite3.Connection:
-    from .scanner import EUROPE_LOC_RE, INDIA_LOC_RE, is_tech_student, search_match, tech_priority
+def get_conn(*, read_only: bool = False) -> sqlite3.Connection:
+    from .scanner import EUROPE_LOC_RE, INDIA_LOC_RE, US_ONLY_RE, is_tech_student, search_match, tech_priority
 
-    conn = sqlite3.connect(str(active_db_path()), timeout=10.0)
+    path = active_db_path()
+    target = path.resolve().as_uri() + "?mode=ro" if read_only else str(path)
+    conn = sqlite3.connect(target, uri=read_only, timeout=10.0)
     conn.create_function("european_location", 1, lambda value: bool(EUROPE_LOC_RE.search(value or "")), deterministic=True)
     conn.create_function("indian_location", 1, lambda value: bool(INDIA_LOC_RE.search(value or "")), deterministic=True)
+    conn.create_function("us_location", 1, lambda value: bool(US_ONLY_RE.search(value or "")), deterministic=True)
     conn.create_function("search_match", 6, search_match, deterministic=True)
     conn.create_function("student_role", 1, is_tech_student, deterministic=True)
     conn.create_function("tech_priority", 1, tech_priority, deterministic=True)
@@ -93,6 +96,8 @@ def get_conn() -> sqlite3.Connection:
     conn.execute("PRAGMA busy_timeout=10000;")
     conn.execute("PRAGMA temp_store=MEMORY")
     conn.execute("PRAGMA cache_size=-16000")
+    if read_only:
+        conn.execute("PRAGMA query_only=ON")
     return conn
 
 
@@ -271,21 +276,30 @@ def init_db() -> None:
             conn.execute(f"ALTER TABLE jobs ADD COLUMN {col} {coldef}")
     company_cols = {r[1] for r in conn.execute("PRAGMA table_info(companies)")}
     for name, definition in (("slug", "TEXT"), ("ats_slug", "TEXT DEFAULT ''"),
+                             ("check_status", "TEXT NOT NULL DEFAULT ''"),
                              ("truncated", "INTEGER NOT NULL DEFAULT 0")):
         if name not in company_cols:
             conn.execute(f"ALTER TABLE companies ADD COLUMN {name} {definition}")
     if "truncated" not in company_cols:
         # Legacy SmartRecruiters observations fetched only the first 100 postings.
         conn.execute("UPDATE companies SET truncated=1 WHERE lower(ats_type)='smartrecruiters'")
+    run_cols = {r[1] for r in conn.execute("PRAGMA table_info(runs)")}
+    for name in ("feeds_skipped", "feeds_partial", "feeds_partial_errors", "feeds_link_only"):
+        if name not in run_cols:
+            conn.execute(f"ALTER TABLE runs ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0")
     if "window_seen" not in existing_cols:
         conn.execute("""UPDATE jobs SET window_seen=1 WHERE status='NEW' AND (company_name,last_seen_at) IN (
             SELECT c.name,c.last_checked_at FROM companies c JOIN jobs j
               ON j.company_name=c.name AND j.last_seen_at=c.last_checked_at
-            WHERE c.ats_type='workday' AND c.truncated=1 AND c.fail_streak=0 AND j.status='NEW'
+            WHERE c.ats_type IN ('workday','smartrecruiters') AND c.truncated=1 AND c.fail_streak=0 AND j.status='NEW'
             GROUP BY c.name,c.last_checked_at,c.jobs_found HAVING COUNT(*)=c.jobs_found)""")
     # Even an older writer reusing this local file must invalidate a previous window on a tie.
     conn.execute("""CREATE TRIGGER IF NOT EXISTS invalidate_window AFTER UPDATE OF last_checked_at ON companies
         WHEN NEW.ats_type='workday' AND NEW.truncated=1 AND NEW.fail_streak=0
+        BEGIN UPDATE jobs SET window_seen=NULL WHERE company_name=NEW.name AND status='NEW'
+            AND last_seen_at=NEW.last_checked_at AND window_seen IS NOT NULL; END""")
+    conn.execute("""CREATE TRIGGER IF NOT EXISTS invalidate_smart_window AFTER UPDATE OF last_checked_at ON companies
+        WHEN NEW.ats_type='smartrecruiters' AND NEW.truncated=1 AND NEW.fail_streak=0
         BEGIN UPDATE jobs SET window_seen=NULL WHERE company_name=NEW.name AND status='NEW'
             AND last_seen_at=NEW.last_checked_at AND window_seen IS NOT NULL; END""")
     if "date_known" not in existing_cols:
@@ -395,7 +409,8 @@ def get_stats() -> dict:
     cur = conn.cursor()
     res = {}
     res["total_companies"] = cur.execute("SELECT COUNT(*) FROM companies").fetchone()[0]
-    res["api_companies"] = cur.execute("SELECT COUNT(*) FROM companies WHERE ats_type != 'portal_only'").fetchone()[0]
+    res["api_companies"] = cur.execute("SELECT COUNT(*) FROM companies WHERE ats_type != 'portal_only'"
+                                      " AND check_status != 'link_only'").fetchone()[0]
     res["ats_breakdown"] = dict(
         cur.execute("SELECT ats_type, COUNT(*) FROM companies GROUP BY ats_type ORDER BY COUNT(*) DESC").fetchall()
     )

@@ -1607,7 +1607,7 @@
       "name": "Coursera",
       "ats_type": "greenhouse",
       "slug": "coursera",
-      "url": "https://boards-api.greenhouse.io/v1/boards/coursera/jobs?content=false",
+      "link_only": true,
       "tier": "Tier 2 - EdTech",
       "domain": "Online Learning Platform",
       "comp_band": "\u20b935L-\u20b968L",

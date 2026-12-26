@@ -18,6 +18,7 @@ an HR system sync. Confirm availability on the official listing.
 | `repost_count` | Count of observed update advances with a gap of at least seven days from publication or the previous update. This is not the number of proven reposts. |
 | `unknown` / `UNKNOWN` | No usable ATS age signal: null age, `date_known=0`. Never counted as fresh. Included in inventory denominators, excluded from median ages. |
 | `companies.truncated` | Incomplete SmartRecruiters or Workday coverage: a bounded sample or unverified page. A subsequent confirmed complete fetch clears the flag. Unseen jobs cannot be closed by a partial response. |
+| `companies.check_status` / `source_check_status` | `complete` is authoritative. `partial` confirms only returned IDs; `partial_error` is a verified prefix before an error. `failed` confirms no listings. `skipped` means no attempt during cooldown. `link_only` means a careers link without automation. Empty means no recorded outcome. |
 | `source_health_ok` / `source_truncated` / `source_fail_streak` | Both failed and partial checks can have `source_health_ok=0`. A successful bounded check sets `source_truncated=1` and resets the failure streak to zero. A later failure increments the streak but retains the prior coverage flag, so Openings shows the failure first. Neither state proves a role closed or changes its age evidence. |
 
 ## Tier precedence
@@ -48,6 +49,9 @@ not the latest board attempt or the day someone opens the page.
   brackets but preserves technical terms such as C++, C#, .NET and Node.js.
   Within equal ages, core software, AI, data, security and infrastructure roles
   precede non-core ones. Scout's required phrases remain literal.
+- With one result per company, `sort=company` orders the selected listings by
+  employer name in both Openings and CSV. Preferred experience is not a minimum:
+  a listing preferring 6+ years but requiring 2+ belongs in `2-4`.
 - `intern` matches whole title words intern, interns or internship, not “internal”
   or “international”. Internship programs qualify; roles managing or coordinating
   those programs and university recruiting roles do not.
@@ -71,17 +75,25 @@ not the latest board attempt or the day someone opens the page.
 ## Location
 
 `jobos/scanner.py` classifies ATS location evidence in order India, US, Europe,
-Remote, then Global. Hubs can overlap: remote labels can also match a geography.
+Remote, then Global. Hubs and search filters can overlap: a Pune / Chicago
+listing matches both India and US even though its primary region is India.
 These signals do not establish work authorization, residence or remote eligibility.
 
 | Key | Examples |
 | --- | --- |
 | `india` | India, uppercase IN alone, Bengaluru/Bangalore, Gurugram/Gurgaon, Hyderabad, Noida, Pune, Mumbai, Chennai, Delhi, Kolkata. Lever secondary locations and explicit `country=IN` contribute. US state suffixes such as Indianapolis, IN do not. |
-| `us` | United States, USA and recognized states or cities such as California, Seattle and New York. |
+| `us` | United States, US (including `Remote (US)`), U.S., USA and recognized states or cities such as California, Seattle and Chicago. Match whole words, not the `usa` in Lausanne. |
 | `europe` | European place names and regional labels such as London, Berlin, Paris, UK, Europe and EMEA. |
-| `remote` | Remote, anywhere, worldwide, global or a scanner work-mode hint. Scout uses only explicit title/location labels, not the inferred hint. |
+| `remote` | Remote, anywhere, worldwide, global or a scanner work-mode hint. “Distributed” in a title like Distributed Systems Engineer is not a remote hint. Scout uses only explicit title/location labels, not the inferred hint. |
 
 ## Operational scope
+
+### Local scans
+
+Numeric Greenhouse `gh_jid` values distinguish listings sharing a title and
+URL path. Tracking parameters do not. A returning listing marked `CLOSED` by
+the scanner returns to `NEW` without resetting `first_seen_at` or counting as
+a new ID. Scans preserve `SAVED`, `APPLIED` and `SKIPPED`.
 
 ### Published live inventory
 
@@ -103,7 +115,11 @@ This does not fetch boards, move the next crawl or clear a failed publication.
 A delayed failure from an older revision cannot invalidate a newer snapshot.
 `last_successful_check_at` is the latest successful, complete current board check,
 not the most recent attempt or the publication time. `failed_boards` counts
-board states with a failure streak; it is not a count of retry attempts.
+failed checks without a verified prefix, not retries or skips. `coverage` groups
+the committed states by provider: `complete + partial + failed + skipped + link_only`
+equals `total`; `partial_errors` is a subset of `partial`. `last_sweep_at` anchors
+the normal schedule; `next_recovery_at` is the earliest scheduled catch-up time,
+not evidence of a new check.
 `oldest_incomplete_at` is the oldest observation still visible on an incomplete
 or failed source. While that timestamp is beyond 72 hours, the previous view
 is flagged unsynchronized until a local expiry pass rebuilds it. This local
@@ -132,10 +148,12 @@ position, a deceptive repost or a hire. These signals do not rewrite the ATS tie
 `updated_at_changes` counts observed ATS timestamp advances of at least 24 hours.
 On complete feeds the durable heartbeat can lag by up to 24 hours; the board's
 last successful check provides the observation time for hydration. Partial
-Workday windows instead persist each returned ID's observation time on every
+Workday and SmartRecruiters windows instead persist each returned ID's observation time on every
 successful check, even when the listing text has not changed. A later sample
 cannot advance an omitted ID past its most recent observation or the preceding
-complete check that covered it.
+complete check that covered it. A title change does not replace a known native
+ID’s `job_hash`, even on a cold return after an explicit disappearance. Rechecking
+the same revision leaves local `only_new` membership intact.
 
 Daily samples use UTC. Weekly velocity is newly observed IDs minus disappeared IDs
 in the last seven days, not jobs created or hires. The 90-day median measures time
@@ -169,8 +187,8 @@ or failed address check publishes no prefix. Partial Workday checks never
 infer disappearances or new lineage links.
 Within each Workday cluster, each scheduled scan checks boards with the oldest
 attempt first (unattempted boards first), after explicit startup priorities.
-A cooldown skip counts as an unsuccessful refresh and leaves the board
-unverified, but does not advance its last attempt or any listing's last seen time.
+A cooldown skip leaves the board unverified but does not change its failure
+streak, last attempt or any listing's last seen time.
 Even when a cold owner has no local rows, a skip preserves the prior board
 check, last success and coverage without restoring expired listings. A skip
 before the first attempt is recorded with an empty `last_checked_at` in the
@@ -188,7 +206,7 @@ the cached tier. A matching Workday path keeps its full posting suffix, includin
 
 For `/api/jobs`, `source_retained=1` means earlier evidence, not a current
 observation. Check this field rather than comparing second-resolution times.
-The local index records actual Workday window membership, including verified
+The local index records actual Workday and SmartRecruiters window membership, including verified
 pages from a terminally failed check. Only those members update history.
 On a fresh restore, schema v7 has no window IDs: the count of raw observations
 stamped at the check must match the accepted count. If four rows tie for three
@@ -197,7 +215,10 @@ until checked again. A distinct check can restore unambiguous membership.
 A new UI receiving an older API response without `source_retained` cannot
 verify tied Workday rows and also treats them as unconfirmed.
 A complete board heartbeat can preserve a row's age, not prove partial membership.
-The account/history schema, 72-hour cutoff and alert rules are unchanged.
+The v7 migration marker and 72-hour cutoff are unchanged. Additive tables
+`board_refresh_v1` (outcomes and catch-up reservations) and `crawl_pauses_v1`
+(provider deadlines) coexist with legacy v7 reads. A legacy writer does not
+maintain them; drain writers and respect outstanding pauses before rollback.
 
 Company and regional cards and public RSS show one representative per normalized
 company, title and location (case and whitespace insensitive), preferring current
@@ -207,14 +228,15 @@ Company and Openings cards omit standalone comma-separated `BLANK` location
 segments only when displaying them, not during indexing, matching or deduplication.
 RSS item publication dates are omitted when the ATS supplies no publication time.
 
-`/healthz` → `indexing.by_ats` summarizes the current or last public crawl. `boards_err`
-includes `skipped` during cooldown. Attempted boards are
-`boards_ok + boards_err - skipped`; attempted failures are `boards_err - skipped`. Neither
-is a count of HTTP requests. `retries` counts additional attempts; `parse_errors`
+`/healthz` → `indexing.by_ats` summarizes the current or last local crawl, or the
+adopted snapshot on a reader. `attempted = boards_ok + boards_err`; `skipped` and
+`link_only` are separate. `boards_err = failed + partial_errors`. HTTP status
+counts (`http_statuses`) include rejected responses on retries; they are not board
+counts. Readers cannot reconstruct request-level metrics. On a writer, `retries` counts additional attempts; `parse_errors`
 counts invalid response attempts including over-limit feeds. `avg_duration_ms` includes
 retry waits, excluding skipped boards and semaphore queue time. `cooldown_tripped`
-records whether the circuit opened during the scan. `last_good_at` is the last successful
-board observation retained by the current process; null means none observed.
+records whether a pause was encountered during the scan. `last_good_at` is the last
+complete board observation retained by the current process; null means none observed.
 
 MCP `total` counts matches in scope, `returned` counts records actually emitted,
 `has_more` indicates omitted records and `truncated` flags safety clipping. Scout

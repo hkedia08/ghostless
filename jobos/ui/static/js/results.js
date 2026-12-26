@@ -55,8 +55,6 @@ export function saveButton(status) {
 
 export function renderJobCard(j, matchInfo, proof = '') {
   const key = trackerKey(j);
-  const localSt = S.mode === 'live_index' ? getLocalStatus(key) : (j.status || 'NEW');
-  const stage = trackedStageButton(key, key !== j.job_hash);
   const {href, reference, review, fallback} = listingLinks(j);
   const availability = isExampleJob(j) ? 'Illustrative example, not a confirmed opening'
     : sourceCheckNote(j, true) || (!hasAtsDate(j) ? 'Original listing age is unknown' : '');
@@ -89,20 +87,7 @@ export function renderJobCard(j, matchInfo, proof = '') {
           : !href && !fallback ? '<span>Link unavailable</span>'
           : review ? '<button type="button" class="pill-btn apply-link" data-detail data-review-link>Review link</button>'
           : `<a class="pill-btn primary apply-link" href="${href}" target="_blank" rel="noopener noreferrer" data-event="apply">Direct Apply ${ICON.ext}<span class="sr-only"> at ${esc(j.company_name)} (opens in a new tab)</span></a>`}
-        ${stage || saveButton(localSt)}
-        <details class="job-more">
-          <summary data-action="more" aria-label="More actions for ${esc(j.title)}"><span aria-hidden="true">⋯</span></summary>
-          <div class="more-actions">
-        ${isExampleJob(j) ? '' : `<a class="pill-btn" href="${esc(referrerUrl(j.company_name, j.location))}" target="_blank" rel="noopener noreferrer" data-event="referral_click" title="Find engineers &amp; recruiters at ${esc(j.company_name)}">
-          ${ICON.users} Referrer
-        </a>`}
-        ${stage ? '' : `<button class="pill-btn ${localSt==='APPLIED'?'matched':''}" data-set-status="${localSt==='APPLIED'?'NEW':'APPLIED'}" title="Mark Applied">
-          ${ICON.check} ${localSt==='APPLIED'?'Applied':'Done'}
-        </button>`}
-        <button class="pill-btn" data-set-status="SKIPPED" title="Hide role">Hide role</button>
-        ${W.authed && !isExampleJob(j) ? `<button class="pill-btn" data-ws="track" data-job="${esc(j.job_hash)}">Track in workspace</button>` : ''}
-          </div>
-        </details>
+        ${renderTrackingControls(j, key)}
       </div>
     <div class="card-foot">
       <button class="pill-btn subtle evidence-button" data-detail aria-haspopup="dialog" aria-controls="sheet" aria-label="Date evidence">
@@ -112,8 +97,37 @@ export function renderJobCard(j, matchInfo, proof = '') {
   </article>`;
 }
 
+export function renderTrackingControls(j, key = trackerKey(j)) {
+  const localSt = S.mode === 'live_index' ? getLocalStatus(key) : (j.status || 'NEW');
+  const stage = trackedStageButton(key, key !== j.job_hash);
+  return `${stage || saveButton(localSt)}
+    <details class="job-more">
+      <summary data-action="more" aria-label="More actions for ${esc(j.title)}"><span aria-hidden="true">⋯</span></summary>
+      <div class="more-actions">
+        ${isExampleJob(j) ? '' : `<a class="pill-btn" href="${esc(referrerUrl(j.company_name, j.location))}" target="_blank" rel="noopener noreferrer" data-event="referral_click" title="Find engineers &amp; recruiters at ${esc(j.company_name)}">
+          ${ICON.users} Referrer
+        </a>`}
+        ${stage ? '' : `<button class="pill-btn ${localSt==='APPLIED'?'matched':''}" data-set-status="${localSt==='APPLIED'?'NEW':'APPLIED'}" title="Mark Applied">
+          ${ICON.check} ${localSt==='APPLIED'?'Applied':'Done'}
+        </button>`}
+        <button class="pill-btn" data-set-status="SKIPPED" title="Hide role">Hide role</button>
+        ${W.authed && !isExampleJob(j) ? `<button class="pill-btn" data-ws="track" data-job="${esc(j.job_hash)}">Track in workspace</button>` : ''}
+      </div>
+    </details>`;
+}
+
 function loadingRows(message) {
   return `<div class="loading-rows" role="status"><span class="sr-only">${esc(message)}</span></div>`;
+}
+
+function renderPager(totalPages) {
+  return `<div class="pager tnum">
+    <span>Page ${S.page} of ${totalPages}</span>
+    <div class="card-actions">
+      <button class="pill-btn" ${S.page<=1?'disabled':''} data-page="-1">Previous</button>
+      <button class="pill-btn" ${S.page>=totalPages?'disabled':''} data-page="1">Next</button>
+    </div>
+  </div>`;
 }
 
 export async function renderMain(preferredHash, {reusePage = false} = {}) {
@@ -220,13 +234,7 @@ export async function renderMain(preferredHash, {reusePage = false} = {}) {
     }
 
     const totalPages = Math.max(1, Math.ceil(res.total / res.page_size));
-    const pager = `<div class="pager tnum">
-      <span>Page ${S.page} of ${totalPages}</span>
-      <div class="card-actions">
-        <button class="pill-btn" ${S.page<=1?'disabled':''} data-page="-1">Previous</button>
-        <button class="pill-btn" ${S.page>=totalPages?'disabled':''} data-page="1">Next</button>
-      </div>
-    </div>`;
+    const pager = renderPager(totalPages);
     if (!items.length) {
       if (hidden) {
         m.innerHTML = `<div class="empty" role="status"><strong>All roles on this page are hidden on this browser.</strong>
@@ -363,15 +371,38 @@ export async function renderMain(preferredHash, {reusePage = false} = {}) {
       </div>`;
   } else if (S.view === 'tracker') {
     if (S.mode === 'live_index') return renderTracker(m);
-    const res = await fetch(`/api/jobs?status=${encodeURIComponent(S.trackerTab)}&page_size=100`).then(r => r.json());
+    const rm = document.getElementById('resultMeta');
+    const qs = new URLSearchParams({status: S.trackerTab, page_size: 100, page: S.page});
+    S.loadedJobs = [];
+    rm.textContent = 'Loading Tracker…';
+    m.innerHTML = loadingRows('Loading tracked roles…');
+    let res;
+    try {
+      const response = await fetch('/api/jobs?' + qs);
+      if (!response.ok) throw new Error('Tracker request failed');
+      res = await response.json();
+      if (!Array.isArray(res.items) || !Number.isFinite(res.total) || !(res.page_size > 0)) {
+        throw new Error('Invalid tracker response');
+      }
+    } catch {
+      if (request !== renderRequest) return;
+      rm.textContent = 'Tracker unavailable';
+      m.innerHTML = '<div class="empty" role="alert">Could not load tracked roles. <button class="pill-btn" data-command="retry">Retry Tracker</button></div>';
+      return;
+    }
     if (request !== renderRequest) return;
-    const items = res.items || [];
+    const totalPages = Math.max(1, Math.ceil(res.total / res.page_size));
+    if (S.page > totalPages) {
+      // Moving the last role off this page can remove the page itself.
+      S.page = totalPages;
+      return renderMain();
+    }
+    const items = res.items;
     S.loadedJobs = items;
     const matchMap = computeMatchesForJobs(items);
-    const rm = document.getElementById('resultMeta');
-    if (rm) rm.textContent = `${items.length} ${S.trackerTab.toLowerCase()} role(s)`;
+    rm.textContent = `${res.total} ${S.trackerTab.toLowerCase()} role(s)`;
     m.innerHTML = items.length
-      ? items.map(j => renderJobCard(j, matchMap.get(j.job_hash))).join('')
+      ? items.map(j => renderJobCard(j, matchMap.get(j.job_hash))).join('') + (totalPages > 1 ? renderPager(totalPages) : '')
       : `<div class="empty">No ${S.trackerTab.toLowerCase()} roles yet. Save or mark roles from Openings to track them privately here.</div>`;
   } else {
     m.innerHTML = loadingRows('Loading companies…');

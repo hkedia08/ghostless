@@ -151,13 +151,23 @@ export async function markJobStatus(jobHash, status, undoVersion) {
     const expected = undoVersion || rendered?.dataset.trackerVersion || statusVersion(S.tracker[key]);
     if (!await setGuestStatus(key, status, {job, expected, undoVersion})) return;
   } else {
-    await fetch(`/api/jobs/${encodeURIComponent(jobHash)}/status`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status }),
-    });
+    try {
+      const response = await fetch(`/api/jobs/${encodeURIComponent(jobHash)}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status }),
+      });
+      if (!response.ok) throw new Error('Status request failed');
+      const result = await response.json();
+      if (result?.ok !== true || result.client_only || result.job_hash !== jobHash || result.status !== status) {
+        throw new Error('Status not confirmed');
+      }
+    } catch {
+      toast('Could not confirm the status change. Refresh and try again.');
+      return;
+    }
     toast(`Moved to ${status}`);
-    await loadLiveMetrics();
+    await loadLiveMetrics().catch(() => toast('Status saved. Counts could not be refreshed.'));
   }
   await renderMain(jobHash, {reusePage: S.view === 'jobs' && key !== jobHash});
   if (inspectorSave && document.activeElement === document.body) {

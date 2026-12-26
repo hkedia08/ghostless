@@ -1,7 +1,9 @@
-"""Opening filters on synthetic SQLite observations, without starting the crawler."""
+"""Opening filters and local scans using synthetic SQLite observations and no network."""
 
+import asyncio
 import csv
 import io
+import json
 import xml.etree.ElementTree as ET
 from contextlib import closing
 from datetime import datetime
@@ -14,7 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from fastapi.testclient import TestClient
 
-from jobos import db, discovery, seo, server
+from jobos import db, discovery, scanner, seo, server
 from jobos.saas.routes import Runtime
 
 FIRST = "2025-04-01T00:00:00Z"
@@ -65,6 +67,129 @@ def matches(client, **params):
     result = response.json()
     assert result["total"] == len(result["items"])
     return {job["job_hash"] for job in result["items"]}
+
+
+@pytest.fixture
+def local_scan(client, monkeypatch):
+    monkeypatch.setenv("JOBOS_LIVE_INDEX", "0")
+    monkeypatch.setattr(scanner, "_load_scoring_prefs", dict)
+    config = [{"type": "greenhouse", "url": "https://jobs.example.test/board"}]
+    with closing(db.get_conn()) as conn, conn:
+        conn.execute("UPDATE companies SET ats_type='greenhouse', ats_configs_json=? WHERE name='Acme'",
+                     (json.dumps(config),))
+
+    def scan(stamp, listings):
+        async def fetch(_client, _hosts, _sem, company, cfg, _policy):
+            payload = {"jobs": [
+                {"title": "Software Engineer", "location": {"name": place}, "absolute_url": url}
+                for place, url in listings
+            ]}
+            return company["name"], cfg, scanner.parse_jobs_from_response("greenhouse", cfg, payload, 200, strict=True), True
+
+        monkeypatch.setattr(scanner, "fetch_feed", fetch)
+        monkeypatch.setattr(scanner, "utc_now", lambda: stamp)
+        return asyncio.run(scanner.run_full_scan())
+
+    return scan
+
+
+def test_scanner_greenhouse_query_ids_keep_listing_pairs(client, local_scan):
+    path = "https://jobs.example.test/careers"
+    first = [("Pune", path + "?gh_jid=101"), ("Delhi", path + "?gh_jid=102")]
+    later = [("Delhi", path + "?ref=updated&gh_jid=102"), ("Pune", path + "?gh_jid=101&ref=updated")]
+    for stamp, listings, new in ((FIRST, first, 2), (LAST, later, 0)):
+        assert local_scan(stamp, listings)["new_jobs"] == new
+        result = client.get("/api/jobs?one_per_company=false").json()
+        assert result["total"] == 2
+        assert {(job["location"], job["url"]) for job in result["items"]} == set(listings)
+
+
+def test_scanner_preserves_legacy_saved_greenhouse_id(client, local_scan):
+    path = "https://jobs.example.test/careers"
+    legacy = scanner.make_job_hash("Acme", "Software Engineer", path)
+    add(legacy, url=path + "?gh_jid=101", status="SAVED", ats_type="greenhouse")
+    listings = [("Delhi", path + "?gh_jid=102"), ("Pune", path + "?gh_jid=101")]
+    assert local_scan(CHECK, listings)["new_jobs"] == 1
+    [saved] = client.get("/api/jobs?status=SAVED").json()["items"]
+    assert saved["job_hash"] == legacy and (saved["location"], saved["url"]) == listings[1]
+    [new] = client.get("/api/jobs").json()["items"]
+    assert (new["location"], new["url"]) == listings[0]
+
+
+def test_scanner_reopens_only_automatically_closed_jobs(client, local_scan):
+    statuses = {f"https://jobs.example.test/jobs/{i}": status
+                for i, status in enumerate(("NEW", "SAVED", "APPLIED", "SKIPPED"), 1)}
+    listings = [("Pune", url) for url in statuses]
+    assert local_scan(FIRST, listings)["new_jobs"] == 4
+    with closing(db.get_conn()) as conn, conn:
+        conn.executemany("UPDATE jobs SET status=? WHERE url=?", [(status, url) for url, status in statuses.items()])
+    assert local_scan(LAST, [])["closed_expired"] == 1
+    assert not matches(client)
+    assert local_scan(CHECK, listings)["new_jobs"] == 0
+    jobs = client.get("/api/jobs?status=ALL").json()["items"]
+    assert {job["url"]: job["status"] for job in jobs} == statuses
+    assert all(job["first_seen_at"] == FIRST and job["last_seen_at"] == CHECK for job in jobs)
+
+
+@pytest.mark.parametrize("location,region", [
+    ("Pune, India / Chicago, IL", "India"), ("Remote (US)", "Remote"), ("Remote (U.S.)", "Remote"),
+])
+def test_us_filter_agrees_with_regional_hub_and_rss(client, location, region):
+    from jobos import mcp_server
+
+    add("us", location=location, region=region)
+    add("swiss", location="Lausanne, Switzerland", region="Europe")
+    seo.rebuild_seo_snapshot()
+    params = {"loc": "us", "freshness": "no_ghost"}
+    [job] = client.get("/api/jobs", params=params).json()["items"]
+    assert job["job_hash"] == "us"
+    hub = client.get("/api/jobs/hubs/us").json()
+    assert hub["total_open"] == 1 and [item["url"] for item in hub["jobs"]] == [job["url"]]
+    feed = ET.fromstring(client.get("/api/feed.xml", params=params).content)
+    assert [link.text for link in feed.findall("./channel/item/link")] == [job["url"]]
+    assert not matches(client, loc="us", q="Lausanne")
+    assert [j["job_hash"] for j in mcp_server.tool_search_fresh_jobs({"location": "us"})["jobs"]] == ["us"]
+    assert scanner.classify_region(location) == ("India" if region == "India" else "US")
+
+
+def test_distributed_systems_is_not_a_work_mode(client):
+    title = "Distributed Systems Engineer"
+    for key, location, expected in (
+        ("office", "London", "On-site"), ("hybrid", "London (Hybrid)", "Hybrid"),
+        ("remote", "London (Remote)", "Remote"), ("distributed", "Distributed", "Remote"),
+    ):
+        mode = scanner.score_public_job({}, title, location, "greenhouse")[3]
+        assert mode == scanner.score_job({}, title, location, "greenhouse", prefs={})[3] == expected
+        add(key, title=title, location=location, region=scanner.classify_region(location), work_mode=mode)
+    assert matches(client, loc="remote") == {"remote", "distributed"}
+    seo.rebuild_seo_snapshot()
+    hub = client.get("/api/jobs/hubs/remote").json()
+    assert hub["total_open"] == 2 and {urlsplit(j["url"]).path for j in hub["jobs"]} == {"/remote", "/distributed"}
+
+
+def test_grouped_company_sort_orders_openings_and_csv(client):
+    with closing(db.get_conn()) as conn, conn:
+        conn.executemany("INSERT INTO companies(name,norm_name,tier,last_checked_at) VALUES (?,lower(?),'Tech',?)",
+                         [(name, name, LAST) for name in ("Alpha", "Zulu")])
+    add("alpha", company_name="Alpha", fit_score=70)
+    add("second", company_name="Alpha", fit_score=65)
+    add("zulu", company_name="Zulu", fit_score=90)
+    for sort, expected in (("company", ["Alpha", "Zulu"]), ("score", ["Zulu", "Alpha"])):
+        params = {"one_per_company": True, "sort": sort}
+        jobs = client.get("/api/jobs", params=params).json()["items"]
+        assert [job["company_name"] for job in jobs] == expected
+        assert {job["job_hash"] for job in jobs} == {"alpha", "zulu"}
+        rows = csv.DictReader(io.StringIO(client.get("/api/export/csv", params=params).text))
+        assert [row["company"] for row in rows] == expected
+
+
+def test_required_experience_beats_preferred_experience(client):
+    add("both", description_snippet="Preferred experience: 6+ years. Required: 2+ years of experience.")
+    add("inline", description_snippet="Preferred experience: 6+ years; Required experience: 2+ years.")
+    add("only", description_snippet="Preferred experience: 6+ years.")
+    add("plain", description_snippet="Preferred experience 6+ years.")
+    assert matches(client, experience="2-4") == {"both", "inline"}
+    assert matches(client, experience="6+") == set()
 
 
 def test_experience_buckets_use_only_the_stated_lower_endpoint(client):

@@ -40,7 +40,7 @@ SNAPSHOT_COLUMNS = """
     (SELECT median_time_to_close_days FROM company_history_cache WHERE company_slug=c.slug) AS company_median_close_days,
     c.domain, c.comp_band, c.conns, c.recs, c.tracker_status,
     c.health_ok AS source_health_ok, c.last_checked_at AS source_last_checked_at,
-    c.truncated AS source_truncated, c.fail_streak AS source_fail_streak
+    c.truncated AS source_truncated, c.fail_streak AS source_fail_streak, c.check_status AS source_check_status
 """
 
 _TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)")
@@ -67,7 +67,8 @@ def source_verified(job: dict[str, Any], ceiling: datetime) -> bool:
     """A listing counts only if its source check passed and it was seen no later than that valid check."""
     checked = parse_timestamp(job.get("source_last_checked_at"), ceiling)
     seen = parse_timestamp(job.get("last_seen_at"), ceiling)
-    return job.get("source_health_ok") == 1 and bool(checked and seen and seen <= checked)
+    return (job.get("source_health_ok") == 1 and not job.get("source_truncated") and not job.get("source_fail_streak")
+            and job.get("source_check_status") in (None, "", "complete") and bool(checked and seen and seen <= checked))
 
 
 # Characters XML 1.0 forbids, plus lone surrogates that cannot be encoded.

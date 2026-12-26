@@ -351,11 +351,15 @@ def test_live_changes_cancel_pending_approval(journey, change):
     expect(page.locator("#first_name")).to_have_value("")
 
 
-def test_synchronous_host_change_stops_remaining_writes(journey):
+@pytest.mark.parametrize("trigger,target,replacement", [
+    ("first_name", "email", "existing@example.test"),
+    ("email", "first_name", "Changed"),
+])
+def test_synchronous_host_change_stops_remaining_writes(journey, trigger, target, replacement):
     page, popup = journey()
-    page.evaluate("""() => document.querySelector('#first_name').addEventListener('input', () => {
-      document.querySelector('#email').value = 'existing@example.test';
-    })""")
+    page.evaluate("""([trigger, target, replacement]) => document.getElementById(trigger).addEventListener('input', () => {
+      document.getElementById(target).value = replacement;
+    })""", [trigger, target, replacement])
     popup.locator("#contactBtn").click()
     popup.get_by_label("First name").fill("Robin")
     popup.get_by_label("Email", exact=True).fill("robin@example.test")
@@ -364,7 +368,8 @@ def test_synchronous_host_change_stops_remaining_writes(journey):
     popup.get_by_label("Email: robin@example.test").check()
     popup.locator("#fillFields").click()
     expect(popup.locator("#contactStep")).to_contain_text("changed")
-    expect(page.locator("#email")).to_have_value("existing@example.test")
+    expect(popup.locator("#contactStep")).not_to_contain_text("Filled")
+    expect(page.locator("#" + target)).to_have_value(replacement)
     assert page.evaluate("fixture.submits") == 0
 
 

@@ -67,7 +67,8 @@ Only recognizable, visible, empty text, email and telephone inputs with matching
 English labels on a single supported top-level application form qualify. No
 profile lookup, sign-in fields, files, demographic fields or questionnaire answers.
 Embedded, hidden, completed or ambiguous fields stay manual. A changed tab, route
-or form cancels review. If the site redraws during fill, check any values already
+or form cancels review. If the site redraws or changes an earlier approved value
+during fill, the popup warns instead of reporting success. Check any values already
 inserted before starting again. Jobs marked applied cannot be filled.
 
 Hosted Chromium coverage: `python -m pytest -q tests/test_extension_journey.py tests/test_ext_api.py`

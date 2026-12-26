@@ -677,6 +677,7 @@
     }
     const ci = payload && payload.company_index;
     if (ci) {
+      if (ci.grade_limit) return `${ci.name} · ${ci.grade_limit}`;
       const med = ci.median_days_open != null ? ` · ${Math.round(ci.median_days_open)}d med` : "";
       return `${ci.name} · Grade ${ci.health_grade || "?"}${med}`;
     }
@@ -937,7 +938,7 @@
       const ciCard = el("div", "card");
       const ciHead = el("div", "card-head");
       ciHead.appendChild(el("span", "", `${companyIndex.name} · Ghost Index${companyIndex.truncated ? " (partial feed)" : ""}`));
-      ciHead.appendChild(el("span", "grade-pill", `Grade ${companyIndex.health_grade || "—"}`));
+      ciHead.appendChild(el("span", "grade-pill", companyIndex.grade_limit || `Grade ${companyIndex.health_grade || "—"}`));
       ciCard.appendChild(ciHead);
 
       const metrics = el("div", "ghost-index-grid");

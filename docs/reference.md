@@ -28,8 +28,15 @@ Live mode contacts the employers in the [public catalog](https://github.com/hked
 The first crawl may take time. No sample listings fill the gap. This starts
 your own index; it does not connect to the hosted website’s database.
 
-For a personal scan from a checkout, create a local profile, review it, then
-run the diagnostics and scan. Keep profile data and spreadsheets out of Git.
+For a personal scan from a checkout, `ghostless init` creates **only** a local
+profile. Supply your own master workbook at `state/master_companies.xlsx`,
+set `JOBOS_MASTER_XLSX`, or configure `paths.master_xlsx` in `jobos/profile.json`
+(the environment variable takes precedence). The importer expects the
+`All Master (Classified)` worksheet. `ghostless doctor` checks for the file,
+not its contents. A missing workbook gives a guest-only warning (`scan_ready: false`)
+before profile setup and fails diagnostics once a profile exists.
+Without a workbook, use `ghostless demo` or `ghostless live` instead.
+Keep profile data and spreadsheets out of Git.
 The `jobos` command is an alias for `ghostless`. Use `ghostless --help` for options.
 
 ```sh
@@ -72,6 +79,9 @@ The `ghostless-mcp` command (also `ghostless mcp`) runs a read-only Model Contex
 Protocol server over standard input and output. It reads the local index, not the
 hosted site. To share a live index, set `JOBOS_DB_PATH` to the same absolute SQLite
 path for the live server and the MCP process. A catalog alone is not a set of jobs.
+Index tools do not create, migrate or populate the database. An initialized empty
+index returns no matches; a missing index returns a tool error. `list_supported_ats`
+reads the bundled catalog even without a database.
 
 ### Claude Desktop and Cursor
 

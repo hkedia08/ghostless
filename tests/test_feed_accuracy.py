@@ -10,7 +10,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from jobos import live_index as live, scanner, seo, workday_cxs as wd
+from jobos import checker, history, live_index as live, scanner, seo, workday_cxs as wd
 from jobos.crawl import CrawlPolicy, Provider
 from jobos.db import get_conn
 from jobos.saas import alerts
@@ -18,6 +18,7 @@ from jobos.server import app
 from storage_fixtures import live_env as live_env
 
 COURSERA = next(b for b in live.load_public_catalog() if b["name"] == "Coursera")
+LEGACY = {**COURSERA, "link_only": False, "url": "https://boards-api.greenhouse.io/v1/boards/coursera/jobs?content=false"}
 WORKDAY = dict(name="Window Fixture", slug="window", ats_type="workday",
                url="https://window.wd1.myworkdayjobs.com/wday/cxs/window/Site/jobs")
 POST = dict(title="Software Engineer", externalPath="/job/Pune/Engineer_R1", locationsText="Pune")
@@ -38,7 +39,7 @@ def _fetch(monkeypatch, board, policy, handler):
 
 @pytest.mark.parametrize("fault", ["timeout", "missing", "cooldown", "error_envelope", "wrong_total"])
 def test_unverified_board_preserves_observations_not_new_badges_or_alerts(live_env, monkeypatch, fault):
-    board = WORKDAY if fault == "timeout" else COURSERA
+    board = WORKDAY if fault == "timeout" else LEGACY
     ats = board["ats_type"]
     now = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=10)
     first = now.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -72,7 +73,7 @@ def test_unverified_board_preserves_observations_not_new_badges_or_alerts(live_e
     failed = CrawlPolicy(clock=lambda: 0, utc=lambda: now, sleep=AsyncMock())
     if fault == "cooldown":
         failed.providers[ats] = Provider(until=60)
-    assert live._persist_batch_results([_fetch(monkeypatch, board, failed, unavailable)]) == (0, 1, 0, 0)
+    assert live._persist_batch_results([_fetch(monkeypatch, board, failed, unavailable)]) == (0, int(fault != "cooldown"), 0, 0)
     metrics = failed.metrics()[ats]
     assert metrics["last_good_at"] is None
     assert metrics["parse_errors"] == (2 if fault in {"wrong_total", "error_envelope"} else 0)
@@ -96,6 +97,54 @@ def test_unverified_board_preserves_observations_not_new_badges_or_alerts(live_e
     assert live._persist_batch_results([_fetch(monkeypatch, board, policy, healthy)]) == (1, 0, 1, 0)
     [recovered] = alerts._fresh_jobs()
     assert recovered["job_hash"] == prior["job_hash"] and recovered["last_seen_at"] == live.utc_now()
+
+
+def test_careers_only_retains_old_evidence_without_ats_checks_or_alerts(live_env, monkeypatch, tmp_path):
+    assert COURSERA["link_only"] and "url" not in COURSERA
+    catalog = tmp_path / "boards.json"
+    catalog.write_text(json.dumps({"boards": [COURSERA]}))
+    first = history._stamp(datetime.now(UTC) - timedelta(hours=1))
+    job = dict(title="Data Engineer", external_job_id="1", url="https://boards.greenhouse.io/coursera/jobs/1",
+               first_published_at=first)
+
+    def forbidden(*args):
+        pytest.fail("A link-only employer must not make a provider request")
+
+    async def sweep():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(forbidden)) as http:
+            return await live.refresh_live_index(client=http, catalog_path=catalog)
+
+    monkeypatch.setattr(checker, "_fetch", forbidden)
+    with TestClient(app) as client:
+        directory = client.get("/companies").text
+        assert "Careers link only" in directory and "Search Coursera careers" in directory
+        assert f'href="{COURSERA["career_url"]}"' in directory
+        live.ensure_catalog_companies([LEGACY])
+        batch = [(LEGACY, [job], True)]
+        live._persist_batch_results(batch, checked_at=first)
+        history.sync_board_batch_to_history(history.get_history_db(), batch)
+        assert len(alerts._fresh_jobs()) == 1
+        for _ in range(2):
+            result = asyncio.run(sweep())
+            assert result["published"] and result["boards_link_only"] == result["boards_total"] == 1
+            assert not result["boards_ok"] and not result["boards_err"] and not result["by_ats"]["greenhouse"]["attempted"]
+        with closing(get_conn()) as conn:
+            [row] = conn.execute("SELECT ats_configs_json,check_status,last_checked_at,fail_streak FROM companies WHERE name='Coursera'")
+            assert tuple(row) == ("[]", "link_only", first, 0)
+        assert not alerts._fresh_jobs() and not client.get("/api/companies?q=Coursera&ats=api").json()["total"]
+        [role] = client.get("/api/jobs?company=Coursera").json()["items"]
+        assert role["source_retained"] and role["source_check_status"] == "link_only" and role["last_seen_at"] == first
+        assert not role["is_new_this_run"]
+        for path in ("/companies/coursera", "/check/greenhouse/coursera/1"):
+            page = client.get(path)
+            assert "Careers link only" in page.text and "Search Coursera careers" in page.text
+            assert "Direct Apply" not in page.text and "Check failed" not in page.text
+        assert "UNCONFIRMED" in client.get("/api/feed.xml?company=Coursera").text
+        assert client.get("/healthz").json()["indexing"]["inventory"]["link_only_boards"] == 1
+    monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "cold.db"))
+    with TestClient(app) as client:
+        [role] = client.get("/api/jobs?company=Coursera").json()["items"]
+        assert role["last_seen_at"] == first and role["source_retained"] and not alerts._fresh_jobs()
 
 
 @pytest.mark.parametrize("status", [204, 206])

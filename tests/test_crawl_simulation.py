@@ -133,12 +133,17 @@ def test_outage_isolated_circuit_and_cooldown_recovery(catalog):
 
     result = run(catalog, failed + healthy, sim, handler)
     assert sim.calls["api.lever.co"] == FAILURE_THRESHOLD * MAX_ATTEMPTS
-    assert result["boards_ok"] == result["jobs_indexed"] == 3 and result["boards_err"] == len(failed)
+    assert result["boards_ok"] == result["jobs_indexed"] == 3 and result["boards_err"] == FAILURE_THRESHOLD
     stats = result["by_ats"]
     assert stats["lever"]["cooldown_tripped"] and stats["lever"]["skipped"] == len(failed) - FAILURE_THRESHOLD
+    assert stats["lever"]["http_statuses"] == {"503": FAILURE_THRESHOLD * MAX_ATTEMPTS}
+    assert stats["lever"]["attempted"] == stats["lever"]["failed"] == FAILURE_THRESHOLD
+    assert result["boards_skipped"] + result["boards_err"] + result["boards_ok"] == result["boards_total"]
     assert all(stats[b["ats_type"]]["boards_ok"] == 1 for b in healthy)
     with closing(get_conn()) as conn:
         assert conn.execute("SELECT COUNT(*) FROM jobs WHERE status='NEW'").fetchone()[0] == len(failed) + 3
+        assert tuple(conn.execute("SELECT companies_scanned,feeds_err,feeds_skipped FROM runs").fetchone()) == (6, 3, 11)
+        assert conn.execute("SELECT COUNT(*) FROM companies WHERE check_status='skipped' AND fail_streak=0").fetchone()[0] == 11
     sim.elapsed += COOLDOWN
 
     async def recover():
@@ -228,7 +233,9 @@ def test_smartrecruiters_truncation_excludes_newest_page_and_recovers(catalog, m
 
     with monkeypatch.context() as limited:
         limited.setattr(scanner, "SMART_MAX_PAGES", 1)
-        run(catalog, boards, Simulation(), handler)
+        partial = run(catalog, boards, Simulation(), handler)
+        assert partial["boards_partial"] == partial["boards_complete"] == 1
+        assert partial["by_ats"]["smartrecruiters"]["partial_errors"] == 0
     assert calls == [("Partial", 0), ("Complete", 0)]
     snap = seo.rebuild_seo_snapshot()
     assert snap.companies["partial"].truncated and snap.companies["partial"].total_open == 101

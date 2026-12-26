@@ -134,8 +134,9 @@ export function workdayReference(job) {
 // Mirror RETAINED_SQL. A saved copy has no current board check, even if it was fresh when saved.
 export function earlierListing(job) {
   if (S.view === 'tracker' && S.mode === 'live_index') return 'saved';
+  if (job.source_check_status === 'link_only' || job.source_check_status === 'skipped') return job.source_check_status;
   if (job.source_fail_streak > 0 || (!job.source_truncated && job.source_health_ok === 0)) return 'failed';
-  if (job.source_window_unknown || (job.ats_type === 'workday' && job.source_truncated &&
+  if (job.source_window_unknown || (['workday', 'smartrecruiters'].includes(job.ats_type) && job.source_truncated &&
       job.source_retained == null && job.last_seen_at === job.source_last_checked_at)) return 'unconfirmed';
   if (job.source_truncated && (job.source_retained || job.last_seen_at !== job.source_last_checked_at)) return 'missed';
   if (job.source_retained) return 'retained';
@@ -165,6 +166,8 @@ export function sourceCheckNote(job, compact = false) {
   if (isExampleJob(job)) return '';
   const previous = earlierListing(job);
   if (previous === 'saved') return compact ? 'Saved copy · check availability' : 'Saved copy. The employer’s page may have changed.';
+  if (previous === 'skipped') return compact ? 'Check skipped · availability unconfirmed' : 'Source check skipped during cooldown. This is an earlier observation, not a confirmed opening.';
+  if (previous === 'link_only') return compact ? 'Careers link only' : 'Automatic checks unavailable. Search the employer’s careers page for current roles.';
   if (previous === 'failed') {
     return compact ? 'Source check failed · not known closed' : 'Latest source check failed; availability is unconfirmed, not known closed.';
   }
@@ -177,6 +180,7 @@ export function sourceCheckNote(job, compact = false) {
   if (previous === 'retained') return 'Earlier observation · availability unconfirmed';
   if (previous === 'unknown') return 'Source verification unavailable · confirm with the employer';
   if (job.source_truncated) {
+    if (job.source_check_status === 'partial_error' && !compact) return 'Partial feed coverage. This listing was seen before the check stopped early.';
     return compact ? 'Partial feed coverage' : 'Partial feed coverage. This listing was seen, but the sample can miss other roles.';
   }
   return '';

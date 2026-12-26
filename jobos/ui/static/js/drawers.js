@@ -9,16 +9,18 @@ import {
 import { renderRelatedRoles, scoutTerms } from './career-scout.js';
 import { getLocalNotes, getLocalStatus, lockHelp, savedComparison, trackerKey, updateLocalTracker, withBrowserLock } from './storage.js';
 import { setGuestStatus, statusVersion } from './job-actions.js';
-import { renderDock, switchView } from './search-ui.js';
-import { renderMain, saveButton } from './results.js';
+import { renderDock, renderHero, switchView } from './search-ui.js';
+import { renderMain, renderTrackingControls } from './results.js';
 import { listingTimeline } from './timeline.js';
 import { duplicatePosting } from './tracker-data.js';
 import { trackedStageButton } from './tracker.js';
 
 /* ---- Slide-over Drawers ---- */
 let sheetReturnFocus = null;
-export function openSheet(title, sub, html, trigger) {
+let sheetRole = null;
+export function openSheet(title, sub, html, trigger, role = null) {
   const sheet = document.getElementById('sheet');
+  sheetRole = role;
   if (!sheet.classList.contains('open')) {
     // A tap in WebKit need not focus the button that opened the drawer.
     const opener = trigger ?? document.activeElement;
@@ -50,6 +52,7 @@ export function closeSheet() {
   sheet.setAttribute('aria-hidden', 'true');
   if (document.getElementById('prepDraft')) document.getElementById('s-body').replaceChildren();
   sheetReturnFocus = null;
+  sheetRole = null;
 }
 
 export function openPrep(jobHash) {
@@ -84,7 +87,7 @@ export function openPrep(jobHash) {
         No resume or pasted text is added. Review before copying. Nothing is sent. Closing clears the draft.</p>
       <textarea id="prepDraft" aria-describedby="draftNote" class="notes-area" rows="9" autocomplete="off" spellcheck="false">${esc(draft)}</textarea>
       <button id="copyPrep" type="button" class="pill-btn">Copy draft</button>
-    </div>`);
+    </div>`, undefined, job);
   document.getElementById('s-body').scrollTop = 0;
   const description = document.getElementById('prepDescription');
   const comparison = document.getElementById('prepEvidence');
@@ -174,10 +177,11 @@ export function openJobDetail(jobHash, trigger, guestRow = null) {
 
     <section class="panel" aria-label="Match and prepare">
       <h3 class="panel-title">Match and prepare · on this browser</h3>
-      ${S.resumeText ? renderRankExplanation(j) : '<p class="listing-evidence">No resume needed to apply. Compare keywords privately or paste a full description in Prepare.</p>'}
+      ${renderRankExplanation(j)}
+      <p class="listing-evidence" data-no-resume ${S.resumeText ? 'hidden' : ''}>No resume needed to apply. Compare keywords privately or paste a full description in Prepare.</p>
       ${renderRoleEvidence(j)}
       <div class="card-actions">
-        ${S.resumeText ? '' : `<button type="button" class="pill-btn" data-command="resume" data-resume-job="${esc(localKey)}">Match Resume</button>`}
+        <span data-no-resume ${S.resumeText ? 'hidden' : ''}><button type="button" class="pill-btn" data-command="resume" data-resume-job="${esc(localKey)}">Match Resume</button></span>
         <button type="button" class="pill-btn" id="prepareFromDetail">Prepare application</button>
         ${example ? '' : '<button type="button" class="pill-btn" id="draftFromDetail">Draft referral</button>'}
       </div>
@@ -200,7 +204,7 @@ export function openJobDetail(jobHash, trigger, guestRow = null) {
     </div>`}
     </div>
   `;
-  openSheet(j.title, `${j.company_name} · ${displayLocation(j.location) || 'Global'}`, html, trigger);
+  openSheet(j.title, `${j.company_name} · ${displayLocation(j.location) || 'Global'}`, html, trigger, j);
   document.getElementById('s-body').scrollTop = 0;
   document.getElementById('prepareFromDetail').addEventListener('click', () => openPrep(jobHash));
   document.getElementById('draftFromDetail')?.addEventListener('click', () => {
@@ -230,22 +234,26 @@ export function openJobDetail(jobHash, trigger, guestRow = null) {
   function syncSave() {
     if (!save) return;
     const status = getLocalStatus(jobHash);
+    expected = statusVersion(S.tracker[jobHash]);
+    // Another tab can replace Save with a stage (or vice versa). Keep the opener and draft mounted.
+    if (guestRow.dataset.trackerVersion !== expected) {
+      const actions = guestRow.querySelector('.card-actions');
+      if (actions) {
+        actions.querySelectorAll('[data-action=save], [data-tracked-role], .job-more').forEach(el => el.remove());
+        actions.insertAdjacentHTML('beforeend', renderTrackingControls(j));
+      }
+      guestRow.dataset.trackerVersion = expected;
+    }
     if (status !== 'NEW' && status !== 'SAVED') {
       if (document.activeElement === save) document.querySelector('#sheet [data-command=close]').focus();
       save.remove();
       return;
     }
     const saved = status === 'SAVED';
-    expected = statusVersion(S.tracker[jobHash]);
     save.setAttribute('aria-pressed', String(saved));
     save.classList.toggle('matched', saved);
     save.title = saved ? 'Remove from Saved' : 'Save on this browser';
     save.querySelector('span').textContent = saved ? 'Saved locally' : 'Save to Tracker';
-    // Keep the opener and draft mounted. Saving a guest role needs no new search.
-    if (guestRow.dataset.trackerVersion !== expected) {
-      guestRow.dataset.trackerVersion = expected;
-      guestRow.querySelector('[data-action=save]').outerHTML = saveButton(status);
-    }
   }
   syncSave();
   save?.addEventListener('click', () => {
@@ -333,7 +341,7 @@ export function openResumeDrawer(trigger) {
     ${renderResumeVersions()}
     ${jobHash ? `<div class="panel ws-form prep-panel">
       ${job ? `<strong>${esc(job.title)} · ${esc(job.company_name)}</strong>` : ''}
-      ${renderResumeVersionPicker(jobHash)}</div>` : ''}
+      ${renderResumeVersionPicker(jobHash, job && !isExampleJob(job) ? job.url : null)}</div>` : ''}
     <div id="resumeSkills" class="panel" hidden></div>
   `;
   openSheet('Find your keyword matches', 'Optional resume matching · never uploaded or shared', html, trigger);
@@ -442,6 +450,16 @@ function renderResumeSkills() {
     </div>`;
 }
 
+function refreshResumeView() {
+  if (S.view === 'scout') {
+    // Scout's goal and phrase fields are drafts, not derived from the resume.
+    renderHero();
+  } else if (S.view === 'jobs' || (S.view === 'tracker' && S.mode !== 'live_index')) {
+    renderDock();
+    renderMain();
+  }
+}
+
 function syncActiveResume() {
   let stored;
   try { stored = (localStorage.getItem(LS_KEYS.resume) || '').trim(); }
@@ -460,7 +478,15 @@ function syncActiveResume() {
   }
   setResumeText(stored, {persist: false, silent: true});
   renderResumeSkills();
-  if (S.view === 'jobs') { renderDock(); renderMain(); }
+  const comparison = document.querySelector('#s-body [data-resume-comparison]');
+  if (sheetRole && comparison) {
+    // The old page rank is invalid. Refresh only the comparison, not the draft or self-checks.
+    document.querySelector('#s-body .match-rank')?.remove();
+    const pasted = document.getElementById('prepDescription')?.value;
+    comparison.innerHTML = renderRoleEvidence(sheetRole, {pasted, comparisonOnly: true});
+    document.querySelectorAll('#s-body [data-no-resume]').forEach(el => { el.hidden = !!stored; });
+  }
+  refreshResumeView();
   if (!editor) toast(stored ? 'Active resume changed in another tab.' : 'Active resume cleared in another tab.');
   return false;
 }
@@ -509,7 +535,7 @@ export async function handleResumeFile(file) {
   if (editor.isConnected) document.getElementById('resumeActiveStatus').textContent = '';
   renderResumeSkills();
   toast(`Matched ${S.resumeSkills.size} skills locally — zero server upload`);
-  if (S.view === 'jobs') { renderDock(); renderMain(); }
+  refreshResumeView();
 }
 
 export async function applyResumeFromDrawer() {
@@ -531,7 +557,6 @@ export async function clearResume() {
   if (!await storeActiveResume(ta, '', ++resumeOperation)) return;
   if (ta) ta.value = '';
   toast('Active resume cleared. Named versions are separate.');
+  refreshResumeView();
   closeSheet();
-  renderDock();
-  renderMain();
 }

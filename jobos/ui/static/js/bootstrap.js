@@ -99,7 +99,19 @@ document.addEventListener('click', e => {
   });
 });
 
+function focusResults() {
+  const main = document.getElementById('main');
+  main.focus({preventScroll: true});
+  main.scrollIntoView();
+}
+
 document.getElementById('backdrop').addEventListener('click', closeSheet);
+document.querySelector('.skip-link').addEventListener('click', event => {
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  // The fragment owns the current view, not the keyboard's place in it.
+  event.preventDefault();
+  focusResults();
+});
 document.addEventListener('toggle', event => {
   if (event.target.id === 'filtersPanel') S.filtersOpen = event.target.open;
 }, true);
@@ -175,6 +187,7 @@ document.addEventListener('click', event => {
     if (d.page) {
       S.page += Number(d.page);
       renderMain();
+      if (S.view === 'tracker') focusResults();
       if (S.view === 'jobs') window.scrollTo({top:0,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
       return;
     }
@@ -238,7 +251,7 @@ document.addEventListener('click', event => {
     if (d.filter) return changeSearchFilter(d.filter, d.value);
     if (d.restore !== undefined) return restoreSavedSearch(Number(d.restore));
     if (d.remove !== undefined) return removeSavedSearch(Number(d.remove));
-    if (d.trackerTab) { S.trackerTab = d.trackerTab; renderDock(); return renderMain(); }
+    if (d.trackerTab) { S.trackerTab = d.trackerTab; S.page = 1; renderDock(); return renderMain(); }
     if (d.preset) {
       Object.assign(S, {q: {remote:'engineer', us:'backend', fresh:''}[d.preset], company:'', loc:'', freshness:'no_ghost'});
       return d.preset === 'fresh' ? changeSearchFilter('freshness', 'fresh_72h') : changeSearchFilter('loc', d.preset);

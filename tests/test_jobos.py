@@ -861,7 +861,10 @@ def test_ats_ssrf_allowlist_and_public_catalog() -> None:
     catalog = load_public_catalog()
     assert len(catalog) >= 120
     for board in catalog:
-        validate_ats_url(board["url"])
+        if board.get("link_only"):
+            assert "url" not in board and board["career_url"].startswith("https://")
+        else:
+            validate_ats_url(board["url"])
 
 
 def test_live_index_isolation_ghost_index_rss_events_and_ui(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

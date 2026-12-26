@@ -7,6 +7,7 @@ import errno
 import logging
 import os
 import threading
+from collections import Counter
 from contextlib import ExitStack, asynccontextmanager, closing, contextmanager
 from datetime import UTC, datetime, timedelta
 
@@ -15,6 +16,7 @@ from .saas.storage import Database, Tx
 
 logger = logging.getLogger(__name__)
 POLL_SECONDS = 15
+RECOVERY_LIMIT = 12
 SYNC_FAILED = "sync_failed"
 _OWNER = 7262_0007
 _EVENT = "inventory_publications"
@@ -78,7 +80,35 @@ class Owner:
 
     def revision(self) -> int:
         with self.transaction(read_only=True) as tx:
-            return current(tx)["revision"]
+            return _revision(tx)
+
+    def pauses(self) -> list[dict]:
+        with self.transaction(read_only=True) as tx:
+            return tx.all("SELECT provider,cluster,deadline FROM crawl_pauses_v1")
+
+    def pause(self, provider: str, cluster: str, deadline: str) -> None:
+        # Fence the next owner immediately, even if this scan is cancelled or publication fails.
+        with self.transaction() as tx:
+            tx.run("INSERT INTO crawl_pauses_v1(provider,cluster,deadline) VALUES (?,?,?)"
+                   " ON CONFLICT(provider,cluster) DO UPDATE SET deadline=excluded.deadline"
+                   " WHERE crawl_pauses_v1.deadline<excluded.deadline", (provider, cluster, deadline))
+
+    def take_recovery(self, revision: int, now: str) -> list[dict]:
+        """Reserve a single, oldest-first batch per sweep before doing any network I/O."""
+        with self.transaction() as tx:
+            if not revision or _revision(tx) != revision:
+                raise OwnershipLost
+            rows = tx.all(f"""SELECT ats_type, company_name, ats_slug, cooldown_until, sweep_at
+                              FROM ({history.BOARD_STATES}) AS states
+                              WHERE recovery_pending=1 AND check_status='skipped'
+                              AND sweep_at=(SELECT MAX(sweep_at) FROM board_refresh_v1)
+                              ORDER BY last_checked_at, company_slug""")
+            if not rows or any(not r["cooldown_until"] or r["cooldown_until"] > now for r in rows):
+                return []
+            # A crash or a second challenge cannot start another catch-up. Any remaining
+            # boards keep their original attempt times and priority in the next full scan.
+            tx.run("UPDATE board_refresh_v1 SET recovery_pending=0 WHERE recovery_pending=1")
+            return rows[:RECOVERY_LIMIT]
 
 
 @contextmanager
@@ -145,17 +175,40 @@ async def claim(db: Database):
         await blocking(stack.close)
 
 
+def _revision(tx: Tx) -> int:
+    return tx.one("SELECT COALESCE(SUM(count),0) AS revision FROM public_daily_events WHERE event_name=?",
+                  (_EVENT,))["revision"]
+
+
 def current(tx: Tx, *, now: datetime | None = None) -> dict:
-    row = tx.one(
-        "SELECT (SELECT COALESCE(SUM(count),0) FROM public_daily_events WHERE event_name=?) AS revision,"
-        " COUNT(CASE WHEN fail_streak>0 THEN 1 END) AS failed_boards,"
-        " MAX(CASE WHEN health_ok=1 AND truncated=0 AND fail_streak=0 AND last_ok_at=last_checked_at"
-        " THEN last_ok_at END) AS checked FROM board_crawl_state", (_EVENT,))
+    revision = _revision(tx)
+    rows = tx.all(f"""SELECT ats_type,check_status,COUNT(*) AS n,MAX(sweep_at) AS sweep,
+                      MAX(CASE WHEN check_status='complete' AND last_ok_at=last_checked_at THEN last_ok_at END) AS checked,
+                      MAX(CASE WHEN recovery_pending=1 AND check_status='skipped' THEN cooldown_until END) AS recovery
+                      FROM ({history.BOARD_STATES}) AS states GROUP BY ats_type,check_status""")
+    coverage = {}
+    totals = Counter()
+    for row in rows:
+        status, n = row["check_status"], row["n"]
+        counts = coverage.setdefault(row["ats_type"], dict(complete=0, partial=0, failed=0, skipped=0,
+                                                           link_only=0, partial_errors=0, total=0))
+        if status == "partial_error":
+            counts["partial_errors"] += n
+            totals["partial_errors"] += n
+            status = "partial"
+        counts[status] += n
+        counts["total"] += n
+        totals[status] += n
     now = now or datetime.now(UTC)
-    checked = row["checked"]
+    checked = max((r["checked"] for r in rows if r["checked"]), default=None)
     recent = checked and history._stamp(now - timedelta(hours=72)) <= checked <= history._stamp(now)
-    return dict(revision=row["revision"], last_successful_check_at=checked, failed_boards=row["failed_boards"],
-                synchronized=bool(row["revision"] and recent))
+    return dict(revision=revision, last_successful_check_at=checked, coverage=coverage,
+                last_sweep_at=max((r["sweep"] for r in rows if r["sweep"]), default=None),
+                next_recovery_at=max((r["recovery"] for r in rows if r["recovery"]), default=None),
+                complete_boards=totals["complete"], partial_boards=totals["partial"],
+                partial_errors=totals["partial_errors"], failed_boards=totals["failed"],
+                skipped_boards=totals["skipped"], link_only_boards=totals["link_only"],
+                synchronized=bool(revision and recent))
 
 
 def publish(tx: Tx) -> dict:

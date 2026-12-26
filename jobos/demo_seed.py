@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from datetime import datetime, timedelta, UTC
 
 from .db import get_conn, init_db, utc_now
@@ -227,7 +228,11 @@ DEMO_JOBS = [
 def seed_demo_db() -> dict:
     """Populate the active SQLite DB with realistic zero-PII synthetic data."""
     init_db()
-    conn = get_conn()
+    with closing(get_conn()) as conn, conn:
+        return _insert_demo_rows(conn)
+
+
+def _insert_demo_rows(conn) -> dict:
     cur = conn.cursor()
     now = utc_now()
     today = datetime.now(UTC)
@@ -317,6 +322,4 @@ def seed_demo_db() -> dict:
         """,
         (now, now, len(DEMO_COMPANIES), len(DEMO_COMPANIES), inserted, inserted, hot),
     )
-    conn.commit()
-    conn.close()
     return {"companies": len(DEMO_COMPANIES), "jobs": inserted, "hot": hot}

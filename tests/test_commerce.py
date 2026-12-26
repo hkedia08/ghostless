@@ -6,7 +6,9 @@ import hmac
 import json
 import logging
 import os
+import smtplib
 import time
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from unittest.mock import MagicMock
 from urllib.parse import parse_qs
@@ -19,6 +21,7 @@ from jobos import analytics
 from jobos.saas import alerts, billing, data, email
 from jobos.saas.inbox import can_check
 from jobos.saas.routes import RUNTIME
+from jobos.saas.storage import Database, iso_now
 from test_accounts import (
     ORIGIN,
     _race,
@@ -525,12 +528,153 @@ def test_alert_digest_coalesces_and_retries_failed_delivery(commerce, monkeypatc
     for i, title in enumerate(("Rareword Intern", "Campus Hire", "Rareword Campus Engineer")):
         add_listing(f"combo-{i}", title)
     with monkeypatch.context() as failed:
-        failed.setattr(email, "send", lambda *args, **kw: (_ for _ in ()).throw(OSError("unavailable")))
+        failed.setattr(email, "send", lambda *args, **kw: (_ for _ in ()).throw(httpx.ConnectError("unavailable")))
         alerts.dispatch(database)
     alerts.dispatch(database)
     alerts.dispatch(database)
     assert len(messages) == 3 and messages[-1].count("https://boards.greenhouse.io/") == 3
     assert "Rareword Intern" in messages[-1] and "Campus Hire" in messages[-1]
+
+
+@pytest.fixture
+def guest_digest(db, monkeypatch):
+    address = "guest@example.test"
+    stamp = iso_now()
+    with db.tx() as tx:
+        tx.run("INSERT INTO email_alerts(id,email,email_hash,scope_type,scope_value,verified_at,unsub_token_hash,"
+               "created_at,recipient_hash) VALUES ('alert',?,?,'company','Fixture',?,'stop',?,?)",
+               (address, data.token_hash(address), stamp, stamp, email.canonical_email_hash(address)))
+    jobs = [dict(job_hash="role", title="Engineer", company_name="Fixture", slug="fixture", hours=1,
+                 url="https://jobs.example.test/role")]
+    sent = []
+    db.email = email.Config("fake", "from@example.test")
+    monkeypatch.setattr(alerts, "_fresh_jobs", lambda: jobs)
+    monkeypatch.setattr(alerts.seo, "_public_base_url", lambda: ORIGIN)
+    monkeypatch.setattr(email, "send", lambda cfg, to, subject, text, **kw: sent.append((to, text, kw["unsubscribe"])))
+    return jobs, sent
+
+
+def test_guest_digest_recovers_after_pre_dispatch_crash(db, guest_digest, monkeypatch):
+    jobs, sent = guest_digest
+    transaction = db.tx
+
+    @contextmanager
+    def stop_after_commit(**kwargs):
+        with transaction(**kwargs) as tx:
+            yield tx
+            reserved = tx.one("SELECT token_hash FROM alert_deliveries")
+        if reserved:
+            raise SystemExit("interrupted after first reservation commit")
+
+    with monkeypatch.context() as crash:
+        crash.setattr(db, "tx", stop_after_commit)
+        with pytest.raises(SystemExit, match="reservation commit"):
+            alerts.dispatch(db)
+    assert not sent
+    jobs[0]["title"] = "Current title"
+    with closing(Database(db._url)) as restarted:
+        restarted.migrate()
+        restarted.email = db.email
+        alerts.dispatch(restarted)
+        alerts.dispatch(restarted)
+    assert len(sent) == 1 and "Current title" in sent[0][1]
+    with db.read_tx() as tx:
+        [delivery] = tx.all("SELECT kind,token_hash,sent_at FROM alert_deliveries")
+        assert delivery["kind"] == "digest" and delivery["token_hash"] == data.token_hash(sent[0][2].rsplit("/", 1)[1])
+        assert tx.all("SELECT job_hash,sent_at FROM email_alert_sent") == [{"job_hash": "role", "sent_at": delivery["sent_at"]}]
+        assert tx.one("SELECT last_sent_at FROM email_alerts")["last_sent_at"] == delivery["sent_at"]
+
+
+def test_guest_digest_fences_superseded_writer(db, guest_digest, monkeypatch):
+    jobs, sent = guest_digest
+    with closing(Database(db._url)) as peer:
+        peer.email = db.email
+
+        def take_over():
+            with monkeypatch.context() as other:
+                other.setattr(alerts.seo, "_public_base_url", lambda: ORIGIN)
+                alerts.dispatch(peer)
+            assert len(sent) == 1
+            return ORIGIN
+
+        monkeypatch.setattr(alerts.seo, "_public_base_url", take_over)
+        assert not alerts._deliver(db, data.token_hash("guest@example.test"), jobs)
+    assert len(sent) == 1
+    with db.read_tx() as tx:
+        assert tx.all("SELECT kind FROM alert_deliveries") == [{"kind": "digest"}]
+
+
+@pytest.mark.parametrize("change", ["unsubscribe", "alias_quota", "v7_writer"])
+def test_guest_digest_rechecks_state_before_dispatch(db, guest_digest, monkeypatch, change):
+    _, sent = guest_digest
+    address = "guest@example.test"
+    recipient = email.canonical_email_hash(address)
+
+    def intervene():
+        with db.tx() as tx:
+            tx.lock_recipient(recipient)
+            stamp = iso_now()
+            if change == "unsubscribe":
+                tx.run("DELETE FROM email_alerts WHERE id='alert'")
+            elif change == "alias_quota":
+                for tag in ("first", "second"):
+                    tx.run("INSERT INTO alert_deliveries VALUES (?,?,'digest',?,?)",
+                           (tag, data.token_hash(f"guest+{tag}@example.test"), stamp, recipient))
+            else:
+                tx.run("INSERT INTO email_alert_sent VALUES ('alert','role',?)", (stamp,))
+                tx.run("UPDATE email_alerts SET last_sent_at=?", (stamp,))
+                tx.run("INSERT INTO alert_deliveries VALUES ('prior',?,'digest',?,?)", (data.token_hash(address), stamp, recipient))
+        return ORIGIN
+
+    monkeypatch.setattr(alerts.seo, "_public_base_url", intervene)
+    alerts.dispatch(db)
+    assert not sent
+    with db.read_tx() as tx:
+        assert len(tx.all("SELECT kind FROM alert_deliveries")) == {"unsubscribe": 0, "alias_quota": 2, "v7_writer": 1}[change]
+        assert len(tx.all("SELECT job_hash FROM email_alert_sent")) == int(change == "v7_writer")
+
+
+@pytest.mark.parametrize("failure", [SystemExit, OSError, httpx.ReadTimeout, smtplib.SMTPServerDisconnected])
+def test_guest_digest_never_replays_uncertain_delivery(db, guest_digest, monkeypatch, caplog, failure):
+    _, sent = guest_digest
+    capture = email.send
+
+    def accepted_then_interrupted(*args, **kwargs):
+        capture(*args, **kwargs)
+        raise failure("private provider response")
+
+    with monkeypatch.context() as uncertain:
+        uncertain.setattr(email, "send", accepted_then_interrupted)
+        if failure is SystemExit:
+            with pytest.raises(SystemExit):
+                alerts.dispatch(db)
+        else:
+            alerts.dispatch(db)
+    with closing(Database(db._url)) as restarted:
+        restarted.email = db.email
+        alerts.dispatch(restarted)
+        alerts.dispatch(restarted)
+    assert len(sent) == 1
+    assert all(value not in caplog.text for value in ("private provider response", sent[0][0], sent[0][2].rsplit("/", 1)[1]))
+    with db.read_tx() as tx:
+        assert tx.all("SELECT kind FROM alert_deliveries") == [{"kind": "digest"}]
+        assert tx.all("SELECT job_hash FROM email_alert_sent") == [{"job_hash": "role"}]
+
+
+def test_guest_digest_rejection_releases_only_its_matches(db, guest_digest, monkeypatch):
+    jobs, sent = guest_digest
+    stamp = iso_now()
+    monkeypatch.setattr(alerts, "iso_now", lambda offset=None: iso_now(offset) if offset else stamp)
+    alerts.dispatch(db)
+    jobs.append({**jobs[0], "job_hash": "second", "url": "https://jobs.example.test/second"})
+    with monkeypatch.context() as failed:
+        failed.setattr(email, "send", MagicMock(side_effect=httpx.ConnectError("unavailable")))
+        alerts.dispatch(db)
+    with db.read_tx() as tx:
+        assert tx.all("SELECT kind FROM alert_deliveries") == [{"kind": "digest"}]
+        assert tx.all("SELECT job_hash FROM email_alert_sent") == [{"job_hash": "role"}]
+    alerts.dispatch(db)
+    assert len(sent) == 2 and jobs[1]["url"] in sent[1][1] and jobs[0]["url"] not in sent[1][1]
 
 
 def test_alerts_fail_cleanly_and_reject_bad_input(server, monkeypatch):

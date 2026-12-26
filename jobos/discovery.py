@@ -28,11 +28,14 @@ _EXPERIENCE_AFTER = re.compile(
 )
 _NOT_MINIMUM = re.compile(
     r"(?:\b(?:up to|at most|under|(?:less|fewer|no more) than|max(?:imum)?(?: of| experience)?|"
-    r"preferred(?: qualifications)?|optional|aged?|contract(?: duration)?|we have|(?:team|company) has)"
+    r"preferred(?: qualifications| experience)?|optional|aged?|contract(?: duration)?|we have|(?:team|company) has)"
     r"[:.( \[]{0,3}|[<\u2264]=? ?|(?:^| )-)$"
 )
 _OPTIONAL = re.compile(r"^ (?:is |are )?(?:preferred|optional|maximum|max|contract|of age|or less|a plus)\b")
-_PREFERRED_GROUP = re.compile(r"\bpreferred(?: qualifications)? ?:.{0,1024}?(?=[.|] (?:required|experience):|$)")
+_PREFERRED_GROUP = re.compile(
+    r"\bpreferred(?: qualifications| experience)? ?:.{0,1024}?"
+    r"(?=[.;|] ?required(?: qualifications| experience)? ?:|[.|] ?experience ?:|$)"
+)
 
 
 def experience_band(title: str, snippet: str | None) -> str | None:

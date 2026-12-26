@@ -9,6 +9,7 @@ import time
 import xml.etree.ElementTree as ET
 from collections.abc import Awaitable, Callable
 from datetime import datetime, UTC
+from urllib.parse import parse_qs, urlsplit
 import httpx
 from .bootstrap import career_host, pinned_request
 from .crawl import CrawlPolicy, EmptySample
@@ -144,7 +145,7 @@ EUROPE_LOC_RE = re.compile(
 )
 
 US_ONLY_RE = re.compile(
-    r"\b(united states|usa|u\.s\.|us only|indiana|indianapolis|san francisco|new york|nyc|seattle|austin|boston|"
+    r"\b(united states|usa?|u\.s(?:\.a)?|indiana|indianapolis|san francisco|new york|nyc|seattle|austin|boston|"
     r"mountain view|palo alto|menlo park|los angeles|chicago|denver|atlanta|miami|washington|"
     r"california|texas|massachusetts|illinois|colorado|virginia|bay area|silicon valley|sunnyvale|cupertino|redmond|bellevue)\b",
     re.I,
@@ -241,7 +242,13 @@ def score_public_job(
 
 
 def make_job_hash(company: str, title: str, url: str) -> str:
-    raw = f"{company.lower().strip()}|{title.lower().strip()}|{url.split('?')[0].lower().strip()}"
+    identity = url.partition("?")[0]
+    # Embedded Greenhouse boards can share one path across every requisition.
+    if "gh_jid=" in url:
+        ids = parse_qs(urlsplit(url).query).get("gh_jid", [])
+        if len(ids) == 1 and re.fullmatch(r"[0-9]{1,30}", ids[0]):
+            identity += f"?gh_jid={ids[0]}"
+    raw = f"{company.lower().strip()}|{title.lower().strip()}|{identity.lower().strip()}"
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
 
@@ -270,9 +277,10 @@ def parse_age_days(posted_str: str) -> int | None:
 
 def detect_work_mode(title: str, location: str) -> str:
     txt = f"{title} {location}".lower()
-    if any(k in txt for k in ("remote", "anywhere", "work from home", "wfh", "distributed")):
+    # "Distributed" in a title often describes systems, not the workplace.
+    if re.search(r"\b(remote|anywhere|work from home|wfh)\b", txt) or re.search(r"\bdistributed\b", location or "", re.I):
         return "Remote"
-    if "hybrid" in txt:
+    if re.search(r"\bhybrid\b", txt):
         return "Hybrid"
     return "On-site"
 
@@ -977,7 +985,8 @@ async def run_full_scan(days_filter: int = 30, max_concurrency: int = 50) -> dic
     cur = conn.cursor()
 
     companies = [
-        dict(r) for r in cur.execute("SELECT * FROM companies WHERE ats_type != 'portal_only' ORDER BY id").fetchall()
+        dict(r) for r in cur.execute("SELECT * FROM companies WHERE ats_type != 'portal_only'"
+                                     " AND check_status!='link_only' ORDER BY id").fetchall()
     ]
 
     # Reset is_new_this_run flag
@@ -1064,10 +1073,15 @@ async def run_full_scan(days_filter: int = 30, max_concurrency: int = 50) -> dic
             comp_counts[cname] = comp_counts.get(cname, 0) + 1
             jhash = make_job_hash(cname, title, url)
 
-            existing = cur.execute(
-                "SELECT job_hash, status, first_seen_at, first_published_at, updated_at, repost_count, age_floor_since FROM jobs WHERE job_hash = ?",
-                (jhash,),
-            ).fetchone()
+            lookup = ("SELECT url, first_seen_at, first_published_at, updated_at, repost_count, age_floor_since "
+                      "FROM jobs WHERE job_hash = ?")
+            existing = cur.execute(lookup, (jhash,)).fetchone()
+            if existing is None and "gh_jid=" in url:
+                # Keep saved/application references to the old path-only hash for its own ID only.
+                legacy_hash = make_job_hash(cname, title, url.partition("?")[0])
+                legacy = cur.execute(lookup, (legacy_hash,)).fetchone()
+                if legacy and make_job_hash(cname, title, legacy["url"]) == jhash:
+                    jhash, existing = legacy_hash, legacy
             floor_since = ((existing["age_floor_since"] if existing else "") or now) if j.get("age_clamped") else ""
             if existing is None:
                 xray = compute_ghost_xray(first_pub, upd_at, now, age_days_fallback=age_days,
@@ -1132,7 +1146,8 @@ async def run_full_scan(days_filter: int = 30, max_concurrency: int = 50) -> dic
                 cur.execute(
                     """
                     UPDATE jobs
-                    SET last_seen_at=?, fit_score=?, fit_label=?, apply_lane=?, location=?,
+                    SET last_seen_at=?, fit_score=?, fit_label=?, apply_lane=?, location=?, url=?,
+                        status=CASE WHEN status='CLOSED' THEN 'NEW' ELSE status END,
                         posted_at=?, first_published_at=?, updated_at=?, age_days=?, days_open=?, date_known=?,
                         repost_count=?, freshness_tier=?, ghost_reason=?,
                         work_mode=?, fit_reasons=?, salary_text=?, department=?, description_snippet=?, age_floor_since=?
@@ -1144,6 +1159,7 @@ async def run_full_scan(days_filter: int = 30, max_concurrency: int = 50) -> dic
                         label,
                         lane,
                         loc,
+                        url,
                         posted,
                         xray["first_published_at"],
                         xray["updated_at"],

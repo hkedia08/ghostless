@@ -670,6 +670,17 @@ def test_company_dates_and_free_alert_jump_are_not_delivery_counts(live, outbox,
     expect(page.locator(".job-card").first).not_to_contain_text("FRESH · 0d")
     expect(page.locator("#inspector .alert-form")).to_have_count(0)
 
+    live_index._persist_batch_results([({**bank, "_skipped": True}, [], False)])
+    seo.rebuild_seo_snapshot()
+    page.reload()
+    expect(page.locator(".job-card").first).to_contain_text("Check skipped")
+    expect(page.locator(".job-card").first).not_to_contain_text("Direct Apply")
+    page.goto(origin + "/companies/synthetic-bank")
+    expect(page.locator(".source-meta")).to_contain_text("Check skipped")
+    expect(page.locator(".job-listing").first).to_contain_text("Source check skipped during cooldown")
+    expect(page.locator("main")).not_to_contain_text("Check failed")
+    accounts.no_horizontal_overflow(page)
+
     page.goto(origin + "/companies/synthetic-partial")
     expect(page.locator(".source-meta")).to_contain_text("Partial feed")
     expect(page.locator(".job-listing").first).to_contain_text("First published")

@@ -52,8 +52,10 @@ def assess(indexing: dict, *, live: bool, storage: bool, has_rows: bool = False)
             issues.append("refresh_failed")
         inventory = indexing.get("inventory")
         inventory = inventory if isinstance(inventory, dict) else {}
-        if indexing.get("boards_err") or inventory.get("failed_boards"):
+        if indexing.get("boards_err") or inventory.get("failed_boards") or inventory.get("partial_errors"):
             issues.append("board_errors")
+        if inventory.get("skipped_boards") or (not inventory.get("revision") and indexing.get("boards_skipped")):
+            issues.append("boards_skipped")
         revision = inventory.get("revision")
         if type(revision) is not int or revision <= 0 or inventory.get("synchronized") is not True:
             issues.append("inventory_unsynchronized")
@@ -80,7 +82,7 @@ def assess(indexing: dict, *, live: bool, storage: bool, has_rows: bool = False)
         status = "degraded"
     else:
         status = "refreshing" if refreshing else "healthy"
-    warnings = [issue for issue in issues if issue == "board_errors"]
+    warnings = [issue for issue in issues if issue in ("board_errors", "boards_skipped")]
     return {"ok": not issues, "ready": ready, "status": status, "issues": issues, "warnings": warnings,
             "launch_blockers": [issue for issue in issues if issue not in warnings],
             "accounts": accounts, "refreshing": refreshing, **details}

@@ -451,8 +451,30 @@ def test_late_workday_challenge_and_rate_limit_do_not_bypass_policy(monkeypatch,
     stats = policy.metrics()["workday"]
     assert stats["boards_err"] == 1 and stats["cooldown_tripped"] == challenge
     assert ("reason=challenge" if challenge else "reason=rate_limited") in caplog.text
+    assert ("status=200" if challenge else "status=429") in caplog.text
     assert caplog.text.count("outcome=terminal") == 1
     assert [c.args[0] for c in policy.sleep.await_args_list if c.args[0] >= 1] == ([] if challenge else [4, 4])
+
+
+def test_rejection_after_four_pages_logs_only_status_and_does_not_publish_prefix(monkeypatch, caplog):
+    offsets = []
+
+    async def page(ep, address, body):
+        offset = body["offset"]
+        offsets.append(offset)
+        if offset == 80:
+            return httpx.Response(403, text="private-marker", request=httpx.Request("POST", ep.url))
+        return _response(100, [_posting(i) for i in range(offset, offset + 20)])
+
+    monkeypatch.setattr(wd, "public_address", AsyncMock(return_value="192.0.2.1"))
+    monkeypatch.setattr(wd, "_post", page)
+    policy = _policy()
+    source, jobs, ok = asyncio.run(wd.fetch_board(BOARD, policy, asyncio.Semaphore(1)))
+    assert not ok and not jobs and not source["truncated"] and offsets == [0, 20, 40, 60, 80]
+    stats = policy.metrics()["workday"]
+    assert stats["http_statuses"] == {"403": 1} and stats["failed"] == 1 and not stats["partial"]
+    assert "reason=rejected validated=80 status=403" in caplog.text
+    assert not any(text in caplog.text for text in ("private-marker", "192.0.2.1", "myworkdayjobs", "Software Engineer"))
 
 
 @pytest.mark.parametrize("facet_stub", [False, True])
@@ -689,6 +711,34 @@ def test_transient_errors_back_off_and_open_circuit(monkeypatch):
     assert [c.args[0] for c in policy.sleep.await_args_list] == [0.25, 0.5] * 3
 
 
+def test_mixed_workday_cluster_outage_counts_only_requested_boards(live_env, monkeypatch):
+    clusters = [1] * 13 + [5] * 13 + [3] * 3 + [2] * 2 + [12] * 4
+    boards = [dict(ats_type="workday", name=f"Fixture {i}", slug=f"fixture{i}",
+                   url=f"https://fixture{i}.wd{cluster}.myworkdayjobs.com/wday/cxs/fixture{i}/Site/jobs")
+              for i, cluster in enumerate(clusters)]
+    calls = []
+
+    async def page(ep, address, body):
+        calls.append(ep.tenant)
+        if ep.wd_cluster == "wd1":
+            return _response(0, [], 403, **{"cf-mitigated": "challenge"})
+        if ep.wd_cluster == "wd12":
+            return _response(2, [_posting(1)])
+        return _response(0, [], 403)
+
+    monkeypatch.setattr(live, "load_public_catalog", lambda *_: list(boards))
+    monkeypatch.setitem(live.LIVE_INDEX_STATE, "by_ats", {})
+    monkeypatch.setattr(wd, "public_address", AsyncMock(return_value="192.0.2.1"))
+    monkeypatch.setattr(wd, "_post", page)
+    result = asyncio.run(live.refresh_live_index(policy=_policy()))
+    assert len(calls) == len(set(calls)) == 23
+    metrics = result["by_ats"]["workday"]
+    assert metrics["total"] == 35 and metrics["attempted"] == 23 and not metrics["retries"]
+    assert metrics["http_statuses"] == {"403": 19} and not metrics["last_good_at"]
+    assert (metrics["complete"], metrics["partial"], metrics["failed"], metrics["skipped"]) == (0, 4, 19, 12)
+    assert result["jobs_indexed"] == 4
+
+
 def test_cooldown_skips_keep_last_attempt_and_get_a_turn_next_scan(live_env, tmp_path, monkeypatch):
     boards = [b for b in BOARDS if wd.parse_workday_cxs_url(b["url"]).wd_cluster == "wd5"][:4]
     other = next(b for b in BOARDS if wd.parse_workday_cxs_url(b["url"]).wd_cluster == "wd12")
@@ -716,12 +766,14 @@ def test_cooldown_skips_keep_last_attempt_and_get_a_turn_next_scan(live_env, tmp
         policy = _policy()
         result = asyncio.run(live.refresh_live_index(catalog_path=catalog, policy=policy, concurrency=1))
         metrics = result["by_ats"]["workday"]
-        assert (metrics["boards_ok"], metrics["boards_err"], metrics["skipped"], metrics["retries"]) == (1, 4, 3, 0)
+        assert (metrics["boards_ok"], metrics["boards_err"], metrics["skipped"], metrics["retries"]) == (1, 1, 3, 0)
+        assert metrics["total"] == 5 and metrics["attempted"] == 2
         assert metrics["cooldown_tripped"] and len(calls) == 2 * (turn + 1)
         with closing(get_conn()) as conn:
             assert conn.execute("SELECT COUNT(*) FROM jobs WHERE status='NEW' AND last_seen_at=?", (first,)).fetchone()[0] == 4
             assert conn.execute("SELECT COUNT(*) FROM companies WHERE last_checked_at=?", (stamp,)).fetchone()[0] == 2
-            assert conn.execute("SELECT COUNT(*) FROM companies WHERE health_ok=0 AND fail_streak>0").fetchone()[0] == 4
+            assert conn.execute("SELECT COUNT(*) FROM companies WHERE health_ok=0 AND fail_streak>0").fetchone()[0] == turn + 1
+            assert conn.execute("SELECT COUNT(*) FROM companies WHERE check_status='skipped'").fetchone()[0] == 3
     assert calls.count(other["slug"]) == 4
     assert sorted(name for name in calls if name != other["slug"]) == sorted(b["slug"] for b in boards)
     calls.clear()
@@ -797,6 +849,9 @@ def test_exhausted_workday_prefix_is_an_error_but_observations_survive_recovery(
         stats = client.get("/healthz").json()["indexing"]["by_ats"]["workday"]
         assert (result["boards_ok"], result["boards_err"], result["jobs_indexed"]) == (1, 1, 21)
         assert (stats["boards_ok"], stats["boards_err"], stats["retries"]) == (1, 1, 2)
+        assert (stats["complete"], stats["partial"], stats["partial_errors"], stats["failed"]) == (1, 1, 1, 0)
+        version = client.get("/healthz").json()["indexing"]["inventory"]
+        assert version["partial_boards"] == version["partial_errors"] == 1 and version["failed_boards"] == 0
         assert seo.get_seo_snapshot().companies[seo.canonical_slug(peer["name"])].health_ok
         with durable.read_tx() as tx:
             state = tx.one("SELECT health_ok, truncated, last_ok_at FROM board_crawl_state WHERE company_name=?", (board["name"],))

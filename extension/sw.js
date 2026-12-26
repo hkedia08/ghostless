@@ -321,7 +321,7 @@ async function handleCheckUrl(msg) {
 
 function normalizeJobRecord(job, apiBase) {
   const path = `/check/${job.ats}/${job.slug}/${job.job_id}`;
-  const receipt = hasReceiptId(job) ? apiBase + path : "";
+  const receipt = !job.source_retained && hasReceiptId(job) ? apiBase + path : "";
   return { ...job, receipt_url: receipt, card_png_url: receipt ? `${receipt}/card.png` : "" };
 }
 

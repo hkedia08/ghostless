@@ -173,7 +173,7 @@ async function mountResumePicker(root, job) {
     return;
   }
   if (!root.isConnected) return;
-  slot.innerHTML = picker.renderResumeVersionPicker(job.job_hash);
+  slot.innerHTML = picker.renderResumeVersionPicker(job.job_hash, isExampleJob(job) ? null : job.url);
   picker.initResumeVersionPicker(root);
 }
 

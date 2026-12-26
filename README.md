@@ -45,8 +45,9 @@ Filter by experience or disclosed annual pay, exclude companies and keywords,
 or hide roles you’ve viewed, saved or applied to. A strict filter can miss a role
 if the employer omits that information. [See filter examples and limits](https://github.com/hkedia08/ghostless/blob/main/docs/job-search.md#discovery-filters).
 
-The [catalog](https://github.com/hkedia08/ghostless/blob/main/feeds/public_index.json) covers 314 employer boards on
-Greenhouse, Ashby, Lever, SmartRecruiters and Workday. Coverage varies by feed.
+The [catalog](https://github.com/hkedia08/ghostless/blob/main/feeds/public_index.json) lists 314 employers:
+313 automated feeds on Greenhouse, Ashby, Lever, SmartRecruiters and Workday,
+plus a [careers link for Coursera](https://careers.coursera.com/jobs/search/careers). Coverage varies by feed.
 [Browse companies](https://getghostless.vercel.app/companies) · [Browse by region](https://getghostless.vercel.app/jobs) · [View the listing-age report](https://getghostless.vercel.app/report)
 
 ## What stays in your browser

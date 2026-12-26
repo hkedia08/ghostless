@@ -366,7 +366,7 @@ async def fetch_board(board: dict, policy: CrawlPolicy, sem: asyncio.Semaphore) 
     terminal_reason = ""
     rejected_rule = ""
 
-    def failure(outcome: str, reason: str) -> None:
+    def failure(outcome: str, reason: str, status: int | None) -> None:
         nonlocal terminal_reason
         if outcome == "terminal":
             terminal_reason = reason
@@ -374,9 +374,9 @@ async def fetch_board(board: dict, policy: CrawlPolicy, sem: asyncio.Semaphore) 
         if reason == "invalid":
             reason = rejected_rule or {"json": "invalid_json", "rows": "invalid_row",
                                        "coverage": "empty_sample"}.get(window.stage, reason)
-        logger.warning("Workday board=%s outcome=%s attempt=%d window=%s offset=%d stage=%s reason=%s validated=%d",
+        logger.warning("Workday board=%s outcome=%s attempt=%d window=%s offset=%d stage=%s reason=%s validated=%d status=%s",
                        ep.tenant, outcome, attempts, "india" if window.india else "global", window.offset,
-                       window.stage, reason, len(window.seen))
+                       window.stage, reason, len(window.seen), status if status is not None else "none")
 
     async def attempt(index: int) -> list:
         nonlocal attempts, rejected_rule
@@ -412,11 +412,15 @@ async def fetch_board(board: dict, policy: CrawlPolicy, sem: asyncio.Semaphore) 
                     raise
 
     async with policy.lanes[ep.wd_cluster], sem:
-        jobs = await policy.fetch("workday", board["name"], attempt, cluster=ep.wd_cluster, on_failure=failure)
-    result = {**board, "_skipped": not attempts}
+        jobs = await policy.fetch("workday", board["name"], attempt, cluster=ep.wd_cluster,
+                                  on_failure=failure, partial=lambda: window.truncated)
+        until = policy.cooldown_until("workday", ep.wd_cluster)
+    result = {**board, "_skipped": not attempts, "_cooldown_until": until}
     # Keep the error outcome and circuit state even when earlier pages can contribute observations.
     if (jobs is None and window.seen and window.stage != "resolve"
             and terminal_reason in {"timeout", "request_timeout", "transport_error", "server_error", "invalid", "oversized"}):
+        policy.providers["workday"].partial += 1
+        policy.providers["workday"].partial_errors += 1
         return {**result, "truncated": True, "_verified_prefix": True}, list(window.seen.values()), False
     return {**result, "truncated": jobs is not None and window.truncated}, jobs or [], jobs is not None
 

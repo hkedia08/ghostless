@@ -1,5 +1,6 @@
 import { esc } from './core.js';
 import { lockHelp, withBrowserLock } from './storage.js';
+import { posting } from './tracker-data.js';
 
 // A named copy is never the active match. Keep links and copies in one atomic write.
 const key = 'ghostless_resume_versions_v1';
@@ -27,7 +28,11 @@ function readVersions() {
       names.add(item.name.toLowerCase());
     }
     if (Object.entries(data.jobs).some(([job, id]) => !job.trim() || !ids.has(id))) throw new Error();
-    return {raw, items: data.items, jobs: Object.assign(Object.create(null), data.jobs)};
+    const {postings = {}} = data;
+    if (!postings || typeof postings !== 'object' || Array.isArray(postings) || Object.entries(postings).some(
+      ([identity, job]) => !identity || typeof job !== 'string' || !Object.hasOwn(data.jobs, job)
+    )) throw new Error();
+    return {raw, items: data.items, jobs: Object.assign(Object.create(null), data.jobs), postings};
   } catch {
     const error = raw === undefined
       ? 'Browser storage is unavailable. Allow site storage and retry. You can still edit, copy or print.'
@@ -36,9 +41,9 @@ function readVersions() {
   }
 }
 
-export function renderResumeVersionPicker(jobHash) {
+export function renderResumeVersionPicker(jobHash, url) {
   if (typeof jobHash !== 'string' || !jobHash.trim()) return '';
-  return `<div class="ws-form" data-resume-picker="${esc(jobHash)}" translate="no">
+  return `<div class="ws-form" data-resume-picker="${esc(jobHash)}" data-resume-posting="${esc(posting(url)?.key)}" translate="no">
     <div class="ws-row">
       <label class="ws-field">Resume version for this job
         <select autocomplete="off" disabled><option value="">No link</option></select>
@@ -48,6 +53,12 @@ export function renderResumeVersionPicker(jobHash) {
     <span class="saved-search-note">This browser only. Choose No link to unlink. Nothing is sent or applied.</span>
     <span class="saved-search-note" role="status"></span>
   </div>`;
+}
+
+// A public result and a later Chrome save have different hashes. Keep the original link owner.
+function linkedJob(box, state) {
+  const identity = box.dataset.resumePosting;
+  return (identity && state.postings?.[identity]) || box.dataset.resumePicker;
 }
 
 export function renderResumeVersions() {
@@ -86,7 +97,7 @@ function updateActions(box) {
 
 function paint(box, state, external = false) {
   const select = box.querySelector('select');
-  const job = box.dataset.resumePicker;
+  const job = linkedJob(box, state);
   const oldId = select.value, oldName = select.selectedOptions[0]?.textContent;
   const id = job ? state.jobs[job] : oldId;
   const selected = state.items.find(item => item.id === id);
@@ -147,7 +158,15 @@ async function commit(box, change) {
       const warning = change?.(state);
       if (warning) return warning;
       if (!change || !state.items.length) localStorage.removeItem(key);
-      else localStorage.setItem(key, JSON.stringify({version: 1, items: state.items, jobs: state.jobs}));
+      else {
+        const {items, jobs, postings} = state;
+        for (const [identity, job] of Object.entries(postings)) {
+          if (!Object.hasOwn(jobs, job)) delete postings[identity];
+        }
+        const library = {version: 1, items, jobs};
+        if (Object.keys(postings).length) library.postings = postings;
+        localStorage.setItem(key, JSON.stringify(library));
+      }
       return '';
     });
   } catch {
@@ -182,11 +201,14 @@ export function initResumeVersionPicker(root) {
       updateActions(box);
     });
     box.querySelector('button').addEventListener('click', async () => {
-      const job = box.dataset.resumePicker, id = select.value;
+      const identity = box.dataset.resumePosting, id = select.value;
       if (await commit(box, library => {
         if (id && !library.items.some(item => item.id === id)) return changed;
-        if (id) library.jobs[job] = id;
-        else delete library.jobs[job];
+        const job = linkedJob(box, library);
+        if (id) {
+          library.jobs[job] = id;
+          if (identity) library.postings[identity] = job;
+        } else delete library.jobs[job];
       })) {
         box.querySelector('[role=status]').textContent = id ? 'Linked on this browser.' : 'Link removed.';
       }

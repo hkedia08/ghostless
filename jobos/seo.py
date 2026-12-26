@@ -205,7 +205,8 @@ class CompanySeoRecord:
     weekly_velocity_net: int | None = None
     silent_repost_count: int | None = None
     sparkline_30d: tuple = ()
-    _check_failed: bool = False
+    check_status: str = ""
+    _unconfirmed: bool = False
     _published_count: int = 0
     _seen_count: int = 0
     _pay_count: int = 0
@@ -214,7 +215,11 @@ class CompanySeoRecord:
 
     @property
     def grade_limit(self) -> str:
-        if self._check_failed:
+        if self.check_status == "link_only":
+            return "Careers link only"
+        if self.check_status == "skipped":
+            return "Check skipped"
+        if self._unconfirmed:
             return "Check failed"
         if self.truncated:
             return "Partial feed"
@@ -464,7 +469,7 @@ def build_seo_snapshot(connection: sqlite3.Connection) -> SeoSnapshot:
     greenhouse_links = {}
     examples = {}
     with closing(connection.cursor()) as conn:
-        rows = conn.execute("SELECT name, slug, tier, domain, ats_type, ats_slug, career_url, health_ok, last_checked_at, truncated, fail_streak"
+        rows = conn.execute("SELECT name, slug, tier, domain, ats_type, ats_slug, career_url, health_ok, last_checked_at, truncated, fail_streak, check_status"
                             " FROM companies ORDER BY tier, name").fetchall()
         aliases = {r[0].lower(): r[1] for r in conn.execute("SELECT alias, company_slug FROM company_slug_aliases")}
         ext_index = ExtLookupIndex(rows, aliases)
@@ -483,7 +488,7 @@ def build_seo_snapshot(connection: sqlite3.Connection) -> SeoSnapshot:
             SELECT j.company_name, j.title, j.location, j.region, j.work_mode, j.salary_text, j.ats_type, j.url,
                    j.freshness_tier, j.days_open, j.date_known, j.first_published_at, j.updated_at, j.posted_at,
                    j.last_seen_at, j.external_job_id, j.repost_count, j.age_floor_since, c.truncated, c.fail_streak,
-                   j.last_seen_at=c.last_checked_at AS seen_in_check,
+                   c.check_status, j.last_seen_at=c.last_checked_at AS seen_in_check,
                    {WINDOW_UNKNOWN_SQL} AS window_unknown, {RETAINED_SQL} AS retained
             FROM jobs j JOIN companies c ON c.name=j.company_name
             WHERE j.status='NEW' AND j.is_synthetic=0 AND j.inventory_visible=1
@@ -524,7 +529,11 @@ def build_seo_snapshot(connection: sqlite3.Connection) -> SeoSnapshot:
             seen = parse_timestamp(job["last_seen_at"], now) if workday or job["retained"] else None
             retained = ""
             if job["retained"]:
-                if job["window_unknown"]:
+                if job["check_status"] == "skipped":
+                    retained = "Source check skipped during cooldown"
+                elif job["check_status"] == "link_only":
+                    retained = "Careers link only. Automatic checks unavailable"
+                elif job["window_unknown"]:
                     retained = "Unable to confirm this listing in the latest partial check"
                 elif job["truncated"] and not job["fail_streak"]:
                     retained = "Not seen in the latest partial check"
@@ -602,7 +611,9 @@ def build_seo_snapshot(connection: sqlite3.Connection) -> SeoSnapshot:
             metrics.get("ghost_rate_30d_delta"), metrics.get("new_7d_count"), metrics.get("closed_7d_count"),
             metrics.get("weekly_velocity_net"), metrics.get("silent_repost_count"),
             tuple(tuple(point) for point in json.loads(metrics.get("sparkline_json", "[]"))),
-            _check_failed=bool(row["fail_streak"] or (not row["health_ok"] and not row["truncated"])),
+            check_status=row["check_status"],
+            _unconfirmed=bool(row["check_status"] in ("skipped", "link_only") or row["fail_streak"]
+                              or (not row["health_ok"] and not row["truncated"])),
             _published_count=published[slug],
             _seen_count=seen_count[slug], _pay_count=pay_count[slug], _posted_7d=posted_7d[slug],
             _history_day=metrics.get("updated_at", ""),
@@ -1138,15 +1149,21 @@ def _stats(record: CompanySeoRecord | RegionSeoRecord, source: str, updated: str
     color = {"A+": "g-a", "A": "g-a", "B": "g-b", "C": "g-c", "N/A": "fx-unknown"}.get(grade, "g-f")
     stamp = "Updated"
     if company:
-        stamp = "Last attempt" if company._check_failed else "Sample checked" if company.truncated else "Last successful check"
+        stamp = "Last attempt" if company._unconfirmed else "Sample checked" if company.truncated else "Last successful check"
     stamp = f"{stamp} {checked.astimezone(UTC):%Y-%m-%d %H:%M} UTC" if checked else "Check time unknown"
     if company and limit:
         color = "fx-unknown"
         metrics = (stat("Indexed listings", f"{total:,}"), stat("Publication dates", f"{company._published_count:,}"),
                    stat("Fresh signals ≤3d", f"{fresh:,}"), stat("Older / flagged", flagged))
         reason = "Partial feed. " if company.truncated else ""
-        if company._check_failed:
+        if company.check_status == "link_only":
+            reason = "Automatic checks are unavailable. Check the employer’s careers page for current roles."
+        elif company.check_status == "skipped":
+            reason = "The source was cooling down. No request was made for this board."
+        elif company._unconfirmed:
             reason += "The latest check failed. These are earlier observations."
+        elif company.check_status == "partial_error":
+            reason += "The check stopped early. Only listings from validated pages were confirmed."
         elif company.truncated:
             reason += "The sample can miss roles and retain older observations."
         else:
@@ -1176,7 +1193,7 @@ def _stats(record: CompanySeoRecord | RegionSeoRecord, source: str, updated: str
 
 def _company_activity(record: CompanySeoRecord) -> str:
     checked = parse_timestamp(record.last_checked_at, datetime.now(UTC))
-    if record._check_failed or not checked:
+    if record._unconfirmed or not checked:
         return '<p class="signal-summary">Recent listing activity unavailable without a successful check.</p>'
     seen = record._seen_count
     coverage = f"{seen:,} of {record.total_open:,} indexed"
@@ -1319,7 +1336,7 @@ def companies(request: Request):
     items = []
     base = _public_base_url()
     for c in snap.companies.values() if snap else ():
-        if c.total_open:
+        if c.total_open or c.check_status == "link_only":
             groups[c.tier].append(c)
     body = '<p>Browse employer feeds by category, or compare dates in the <a href="/ghost-index">Ghost Index</a>.</p>'
     body += company_request_form()
@@ -1327,13 +1344,16 @@ def companies(request: Request):
         body += f'<h2>{escape(tier)}</h2><div class="directory">'
         for c in sorted(group, key=lambda c: (-c.fresh_72h_count, c.name)):
             signal = c.grade_limit or f"{c.fresh_tier_count:,} fresh ≤3d"
+            link_only = c.check_status == "link_only"
+            source = "Employer website" if link_only else _source(c.ats_type)
+            detail = _career_search(c.name, c.career_url) if link_only else "" if c.grade_limit else _distribution(c)
             body += (f'<article><a class="directory-link" href="/companies/{c.slug}">{_monogram(c.name)}'
-                     f'{escape(c.name)}</a><p>{escape(c.domain)} · {escape(_source(c.ats_type))}</p>'
+                     f'{escape(c.name)}</a><p>{escape(c.domain)} · {escape(source)}</p>'
                      f'<p><strong>{c.total_open:,}</strong> indexed · {escape(signal)}</p>'
-                     f'{"" if c.grade_limit else _distribution(c)}</article>')
+                     f'{detail}</article>')
             items.append((c.name, base + "/companies/" + c.slug))
         body += "</div>"
-    if not items:
+    if not snap or not snap.total_jobs:
         body += "<p>No indexed openings yet. Please check back after the next refresh.</p>"
     return _page(request, "Companies hiring in tech", "Explore technology companies by category, see recent listings "
                  "from employer career feeds and compare public job date signals.", body, items)
@@ -1464,7 +1484,7 @@ def listing_page(request: Request, slug: str):
             org["sameAs"] = record.career_url
         extra = jsonld(org)
         links = ""
-        if not record._check_failed and record._published_count and record.fresh_count:
+        if not record._unconfirmed and record._published_count and record.fresh_count:
             recent = record.fresh_tier_count
             filters = urlencode({**params, "freshness": "fresh_72h" if recent else "7d"}, quote_via=quote)
             count = recent or record.fresh_count
@@ -1483,7 +1503,10 @@ def listing_page(request: Request, slug: str):
             alert = f'<div id="company-alerts">{form}</div>'
         else:
             alert = '<p class="signal-summary">Email alerts are unavailable. Follow the RSS feed instead.</p>'
-        stats = _stats(record, _source(record.ats_type), record.last_checked_at, links)
+        link_only = record.check_status == "link_only"
+        if link_only:
+            description = f"Visit {record.name} careers for current roles. Automatic listing checks are unavailable."
+        stats = _stats(record, "Employer website" if link_only else _source(record.ats_type), record.last_checked_at, links)
         signal = (f"{record.grade_limit}. {record.publication_coverage} Date grade withheld." if record.grade_limit else
                   f"{record.fresh_pct:.1f}% unflagged with age signals ≤7d. {_split_text(record)}")
         summary = f"{record.name} · {record.total_open:,} indexed roles. {signal} ATS date signals, not hiring verdicts."
@@ -1518,13 +1541,18 @@ def listing_page(request: Request, slug: str):
         <div class="cta"><a class="action primary" data-event="seo_landing_cta" href="{escape(openings)}">Search &amp; filter {name} in Openings →</a>
         <a class="action" data-event="seo_landing_cta" href="/?{escape(query)}&amp;scout=1">Watch {name} in Career Scout</a>
         {_rss_button(rss)}{share}</div>{details}{alert}<h2>Indexed roles</h2>{sample}"""
+    if isinstance(record, CompanySeoRecord) and record.check_status == "link_only":
+        body = stats + f'<div class="cta">{_career_search(record.name, record.career_url)}</div>'
+        if record.jobs:
+            body += "<h2>Earlier observations</h2>"
     items = []
     for job in record.jobs:
         items.append((job.title, job.url))
         body += _job_listing(job, shared_career)
     if not items:
         body += "<p>No current listings to show. Check the employer’s site for availability.</p>"
-        if isinstance(record, CompanySeoRecord) and not record.total_open and career_host(record.career_url):
+        if (isinstance(record, CompanySeoRecord) and not record.total_open
+                and record.check_status != "link_only" and career_host(record.career_url)):
             body += f"<p>{_career_search(record.name, record.career_url)}</p>"
     if peers:
         body += '<h2>Explore employers</h2><div class="peers">' + "".join(_company_link(c) for c in peers) + "</div>"

@@ -129,7 +129,7 @@ function experienceChecks(experience, prepare) {
     </div>`).join('')}`;
 }
 
-export function renderRoleEvidence(job, {pasted = '', prepare = false} = {}) {
+export function renderRoleEvidence(job, {pasted = '', prepare = false, comparisonOnly = false} = {}) {
   const description = pasted.trim() || (typeof job.description_snippet === 'string' ? job.description_snippet.trim() : '');
   const fields = roleFields(job, description);
   const {priorities, summary, experience} = descriptionEvidence(description);
@@ -140,14 +140,7 @@ export function renderRoleEvidence(job, {pasted = '', prepare = false} = {}) {
   const explicit = [...groups.required, ...groups.preferred];
   const skills = [...explicit, ...groups.other];
   const compare = S.resumeTokens?.size || S.resumeSkills.size;
-  return `<div class="match-evidence">
-    ${description ? `<h3>Job summary · ${pasted.trim() ? 'your pasted text' : 'listing snippet'}</h3>
-      ${summary.map(text => `<p class="role-excerpt"><q>${esc(text)}</q></p>`).join('')}
-      <p>Excerpts only. The text may be incomplete.</p>`
-    : `<p><strong>Limited evidence · ${esc(roleScope(job))}.</strong> No description snippet available.
-        Responsibilities, requirements and experience expectations are unknown.</p>`}
-    <details><summary>Inspect available text</summary><p class="role-source">${esc(fields.join('\n'))}</p></details>
-    <h3>Skill keywords mentioned</h3>
+  const comparison = `<h3>Skill keywords mentioned</h3>
     ${skills.length ? `<dl>
       ${skillGroup('Required', groups.required, compare, priorities)}
       ${skillGroup('Preferred', groups.preferred, compare, priorities)}
@@ -156,7 +149,16 @@ export function renderRoleEvidence(job, {pasted = '', prepare = false} = {}) {
         ${compare ? 'A mention does not prove proficiency and an absent keyword does not prove a gap.' : ''}</p>`
       : '<p>No recognized skill keywords in the available text.</p>'}
     ${S.resumeText && !compare ? '<p>No comparable resume terms. Check the extracted text.</p>' : ''}
-    ${compare ? resumeSuggestion(skills.filter(skill => priorities.get(skill)?.kind !== 'other')) : ''}
+    ${compare ? resumeSuggestion(skills.filter(skill => priorities.get(skill)?.kind !== 'other')) : ''}`;
+  if (comparisonOnly) return comparison;
+  return `<div class="match-evidence">
+    ${description ? `<h3>Job summary · ${pasted.trim() ? 'your pasted text' : 'listing snippet'}</h3>
+      ${summary.map(text => `<p class="role-excerpt"><q>${esc(text)}</q></p>`).join('')}
+      <p>Excerpts only. The text may be incomplete.</p>`
+    : `<p><strong>Limited evidence · ${esc(roleScope(job))}.</strong> No description snippet available.
+        Responsibilities, requirements and experience expectations are unknown.</p>`}
+    <details><summary>Inspect available text</summary><p class="role-source">${esc(fields.join('\n'))}</p></details>
+    <div data-resume-comparison>${comparison}</div>
     ${prepare && explicit.length ? `<label>Skill I still need to learn (optional)
       <select id="prepGap" autocomplete="off"><option value="">No gap confirmed</option>
         ${explicit.map(term => `<option>${esc(term)}</option>`).join('')}</select></label>

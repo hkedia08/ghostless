@@ -82,6 +82,48 @@ def test_mcp_null_arguments_use_defaults(index):
     assert _call("search_fresh_jobs", None) == _call("search_fresh_jobs", {})
 
 
+def test_mcp_empty_index_is_not_seeded_or_migrated(tmp_path, monkeypatch):
+    path = tmp_path / "empty index.db"
+    monkeypatch.setenv("JOBOS_DB_PATH", str(path))
+    monkeypatch.setattr("jobos.db.REPORTS_DIR", tmp_path / "reports")
+    init_db()
+    original = path.read_bytes()
+
+    assert _call("search_fresh_jobs", {})["jobs"] == []
+    with closing(get_conn()) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM companies").fetchone()[0] == 0
+    assert _call("get_ghost_index", {})["items"] == []
+    assert _call("check_company_jobs", {"company_name": "Demo"})["jobs"] == []
+    assert _call("scout_match_jobs", {"required": "Engineer"})["matches"] == []
+    with pytest.raises(ValueError, match="Listing not found"):
+        mcp.tool_prepare_application_evidence({"job_hash": "missing"})
+    assert path.read_bytes() == original
+
+
+def test_mcp_missing_index_does_not_create_storage(tmp_path, monkeypatch):
+    path = tmp_path / "absent" / "index.db"
+    monkeypatch.setenv("JOBOS_DB_PATH", str(path))
+    monkeypatch.setattr("jobos.db.REPORTS_DIR", tmp_path / "reports")
+    assert _call("list_supported_ats", {})["total_verified_public_boards"] > 0
+    response = mcp.handle_jsonrpc_message({"id": 1, "method": "tools/call", "params": {"name": "search_fresh_jobs"}})
+    assert not path.parent.exists() and not (tmp_path / "reports").exists()
+    assert response["result"]["isError"] and "JOBOS_DB_PATH" in response["result"]["content"][0]["text"]
+
+
+def test_mcp_retained_observations_and_link_only_coverage(index):
+    catalog = _call("list_supported_ats", {})
+    assert catalog["link_only_employers"] == 1
+    assert catalog["total_verified_public_boards"] == sum(b["verified_boards"] for b in catalog["supported_public_index_ats"]) == 313
+    with closing(get_conn()) as conn, conn:
+        conn.execute("UPDATE companies SET check_status='skipped',health_ok=0,truncated=1")
+    for name, params in (("search_fresh_jobs", {}), ("check_company_jobs", {"company_name": "Demo"})):
+        [role] = _call(name, params)["jobs"]
+        assert role["source_check_status"] == "skipped" and role["source_retained"] and not role["source_health_ok"]
+    assert not _call("scout_match_jobs", {"required": ["engineer"]})["matches"]
+    with pytest.raises(ValueError, match="not verified"):
+        mcp.tool_prepare_application_evidence({"job_hash": "demo"})
+
+
 @pytest.mark.parametrize("name,args", [
     ("search_fresh_jobs", {"limit": True}), ("search_fresh_jobs", {"location": "elsewhere"}),
     ("check_company_jobs", {"company_name": "Demo", "include_ghosts": "false"}),

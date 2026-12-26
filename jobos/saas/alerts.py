@@ -159,7 +159,8 @@ def _fresh_jobs() -> list[dict]:
             FROM jobs j JOIN companies c ON c.name=j.company_name
             WHERE j.status='NEW' AND j.is_synthetic=0 AND j.inventory_visible=1
               AND j.date_known=1 AND j.freshness_tier IN ('FRESH','ACTIVE')
-              AND j.days_open<=3 AND c.health_ok=1
+              AND j.days_open<=3 AND c.health_ok=1 AND c.truncated=0 AND c.fail_streak=0
+              AND c.check_status IN ('','complete')
             ORDER BY j.first_published_at DESC,j.fit_score DESC,j.job_hash
         """):
             published = parse_iso_datetime(row["first_published_at"])
@@ -194,27 +195,47 @@ def _matches(alert: dict, job: dict) -> bool:
                for term in search_terms(query))
 
 
-def _deliver(db: Database, key: str, jobs: list[dict], *, initial: str = "") -> bool:
+def _verified(tx, key: str) -> list[dict]:
+    return tx.all("SELECT * FROM email_alerts WHERE email_hash=? AND verified_at IS NOT NULL", (key,))
+
+
+def _sent_jobs(tx, key: str) -> set[str]:
+    return {row["job_hash"] for row in tx.all(
+        "SELECT job_hash FROM email_alert_sent s JOIN email_alerts a ON a.id=s.alert_id WHERE a.email_hash=?", (key,))}
+
+
+def _rejected(exc: Exception) -> bool:
+    # An interrupted response (including an SMTP disconnect on QUIT) is not a rejection.
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.is_client_error and exc.response.status_code not in (408, 409)
+    return type(exc) is ValueError or isinstance(exc, (
+        ConnectionRefusedError, httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout,
+        smtplib.SMTPConnectError, smtplib.SMTPHeloError, smtplib.SMTPAuthenticationError,
+        smtplib.SMTPNotSupportedError, smtplib.SMTPSenderRefused, smtplib.SMTPRecipientsRefused, smtplib.SMTPDataError,
+    ))
+
+
+def _deliver(db: Database, key: str, jobs: list[dict], *, initial: str = "", check_owner=None) -> bool:
     if not jobs or not db.email:
         return False
-    stamp, unsub = iso_now(), secrets.token_urlsafe(32)
+    unsub = secrets.token_urlsafe(32)
+    claim = token_hash(unsub)
     with db.tx() as tx:
         row = tx.one("SELECT recipient_hash FROM email_alerts WHERE email_hash=? LIMIT 1", (key,))
         if not row:
             return False
         recipient = row["recipient_hash"]
         tx.lock_recipient(recipient)
-        if _used(tx, recipient, "digest", iso_now(-timedelta(days=1))) >= 2:
+        if _used(tx, recipient, "digest", iso_now(-_TTL)) >= 2:
             return False
-        alerts = tx.all("SELECT * FROM email_alerts WHERE email_hash=? AND verified_at IS NOT NULL", (key,))
+        alerts = _verified(tx, key)
         if initial:
             alerts = [a for a in alerts if a["id"] == initial]
         if not alerts:
             return False
-        seen = {row["job_hash"] for row in tx.all(
-            "SELECT job_hash FROM email_alert_sent s JOIN email_alerts a ON a.id=s.alert_id WHERE a.email_hash=?", (key,))}
+        seen = _sent_jobs(tx, key)
         selected = []
-        matched_ids = set()
+        matches: dict[str, list[str]] = {}
         for job in jobs:
             if job["job_hash"] in seen:
                 continue
@@ -222,17 +243,19 @@ def _deliver(db: Database, key: str, jobs: list[dict], *, initial: str = "") -> 
             if not matching:
                 continue
             for alert in matching:
-                tx.run("INSERT INTO email_alert_sent VALUES (?,?,?)", (alert["id"], job["job_hash"], stamp))
-                matched_ids.add(alert["id"])
+                matches.setdefault(alert["id"], []).append(job["job_hash"])
+            seen.add(job["job_hash"])
             selected.append(job)
             if len(selected) == (3 if initial else 10):
                 break
         if not selected:
             return False
-        for alert_id in matched_ids:
-            tx.run("UPDATE email_alerts SET last_sent_at=? WHERE id=?", (stamp, alert_id))
-        tx.run("INSERT INTO alert_deliveries(token_hash,email_hash,kind,sent_at,recipient_hash) VALUES (?,?,'digest',?,?)",
-               (token_hash(unsub), key, stamp, recipient))
+        alerts = [a for a in alerts if a["id"] in matches]
+        # A new writer can supersede an unfinished draft immediately. Persist only
+        # hashes and a timestamp, not the message, quota charge or sent marks.
+        tx.run("DELETE FROM alert_deliveries WHERE email_hash=? AND kind='digest_pending'", (key,))
+        tx.run("INSERT INTO alert_deliveries(token_hash,email_hash,kind,sent_at,recipient_hash) VALUES (?,?,'digest_pending',?,?)",
+               (claim, key, iso_now(), recipient))
     base = seo._public_base_url()
     stop = f"{base}/alerts/unsubscribe/{unsub}"
     lines = ["New matches on Ghostless. Check availability on the employer’s site.", ""]
@@ -243,17 +266,46 @@ def _deliver(db: Database, key: str, jobs: list[dict], *, initial: str = "") -> 
     link = f"/companies/{slug}" if slug and len({j["company_name"] for j in selected}) == 1 else "/report"
     lines.extend(["Share this public listing-age report with a friend:", base + link, "",
                   "Stop all current guest alerts for this address:", stop])
+    body = "\n".join(lines)
+    if check_owner:
+        check_owner()
+    with db.tx() as tx:
+        tx.lock_recipient(recipient)
+        if tx.run("DELETE FROM alert_deliveries WHERE token_hash=? AND kind='digest_pending'", (claim,)) != 1:
+            return False
+        config = db.email
+        if not config or _used(tx, recipient, "digest", iso_now(-_TTL)) >= 2:
+            return False
+        # Consent can be revoked, or a v7 writer can deliver while we prepare.
+        current = _verified(tx, key)
+        if any(a not in current for a in alerts) or not _sent_jobs(tx, key).isdisjoint(j["job_hash"] for j in selected):
+            return False
+        stamp = iso_now()
+        for alert_id, hashes in matches.items():
+            for job_hash in hashes:
+                tx.run("INSERT INTO email_alert_sent VALUES (?,?,?)", (alert_id, job_hash, stamp))
+            tx.run("UPDATE email_alerts SET last_sent_at=? WHERE id=?", (stamp, alert_id))
+        tx.run("INSERT INTO alert_deliveries(token_hash,email_hash,kind,sent_at,recipient_hash) VALUES (?,?,'digest',?,?)",
+               (claim, key, stamp, recipient))
+    # From this commit on, a crash cannot be distinguished from provider acceptance.
     try:
-        email.send(db.email, alerts[0]["email"], "Fresh Ghostless job matches", "\n".join(lines), unsubscribe=stop)
+        email.send(config, alerts[0]["email"], "Fresh Ghostless job matches", body, unsubscribe=stop)
     except _MAIL_ERRORS as exc:
+        if not _rejected(exc):
+            logger.warning("Guest digest delivery uncertain; not retrying (%s)", type(exc).__name__)
+            return False
         logger.warning("Guest digest failed; releasing matches for retry (%s)", type(exc).__name__)
         with db.tx() as tx:
             tx.lock_recipient(recipient)
-            tx.run("DELETE FROM alert_deliveries WHERE token_hash=?", (token_hash(unsub),))
+            if tx.run("DELETE FROM alert_deliveries WHERE token_hash=? AND kind='digest'", (claim,)) != 1:
+                return False
             for alert in alerts:
-                tx.run("DELETE FROM email_alert_sent WHERE alert_id=? AND sent_at=?", (alert["id"], stamp))
-                tx.run("UPDATE email_alerts SET last_sent_at=? WHERE id=? AND last_sent_at=?",
-                       (alert["last_sent_at"], alert["id"], stamp))
+                for job_hash in matches[alert["id"]]:
+                    tx.run("DELETE FROM email_alert_sent WHERE alert_id=? AND job_hash=? AND sent_at=?",
+                           (alert["id"], job_hash, stamp))
+                tx.run("UPDATE email_alerts SET last_sent_at=? WHERE id=? AND last_sent_at=?"
+                       " AND NOT EXISTS (SELECT 1 FROM email_alert_sent WHERE alert_id=? AND sent_at=?)",
+                       (alert["last_sent_at"], alert["id"], stamp, alert["id"], stamp))
         return False
     return True
 
@@ -263,7 +315,7 @@ def dispatch(db: Database, *, check_owner=None) -> None:
         return
     with db.tx() as tx:
         tx.run("DELETE FROM email_alerts WHERE verified_at IS NULL AND created_at<=?", (iso_now(-_TTL),))
-        tx.run("DELETE FROM alert_deliveries WHERE (kind IN ('verify','reserved') AND sent_at<=?) OR sent_at<=?",
+        tx.run("DELETE FROM alert_deliveries WHERE (kind IN ('verify','reserved','digest_pending') AND sent_at<=?) OR sent_at<=?",
                (iso_now(-_TTL), iso_now(-timedelta(days=30))))
         tx.run("DELETE FROM email_alert_sent WHERE sent_at<=?", (iso_now(-timedelta(days=7)),))
         recipients = tx.all("SELECT DISTINCT email_hash FROM email_alerts WHERE verified_at IS NOT NULL")
@@ -272,7 +324,7 @@ def dispatch(db: Database, *, check_owner=None) -> None:
         for recipient in recipients:
             if check_owner:
                 check_owner()
-            _deliver(db, recipient["email_hash"], jobs)
+            _deliver(db, recipient["email_hash"], jobs, check_owner=check_owner)
 
 
 def _page(title: str, message: str, status: int = 200, *, action: str = "", recovery: bool = False) -> HTMLResponse:

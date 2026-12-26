@@ -130,10 +130,21 @@ without live mode) exposes examples. Live mode wins if both flags are set.
 
 Public ATS refreshes make up to three attempts for timeouts, rate limits and
 server errors. Backoff includes jitter and respects `Retry-After` up to five seconds.
-Three consecutively exhausted boards pause that provider for 60 seconds in the scan.
-`/healthz` exposes per-provider counters under `indexing.by_ats`. Subtract `skipped`
-from `boards_err` for failed attempts at distinct boards; retries are separate.
-Failed and skipped boards retain prior openings; only a complete successful feed can close them.
+Three consecutively exhausted transient failures pause that provider or Workday cluster
+for 60 seconds. In `/healthz`, use `indexing.inventory.coverage` for the committed
+counts across all boards. `indexing.by_ats` describes the indicated `scope` (a sweep,
+selection, catch-up or restored snapshot). `boards_err` now counts **attempted**
+errors only. Do not subtract `skipped`. A failed, skipped or link-only source leaves
+earlier openings unconfirmed. Only a complete successful feed can close unseen listings.
+Coursera is listed with its official careers link, not an automated provider request.
+
+The elected writer records cooldowns immediately, independently of publication. After
+the pauses expire it can reserve one catch-up of up to 12 skipped boards, oldest
+attempts first, one at a time, if more than 15 minutes remain before the next sweep.
+It never retries an already attempted rejection in that batch. Another challenge,
+cancellation or handoff cannot rearm the batch. Remaining skips wait for the next
+normal sweep. The catch-up neither postpones that sweep nor starts a delivery job.
+`JOBOS_DISABLE_SCHEDULER=1` suppresses both kinds of scheduled checks.
 
 ### SmartRecruiters and Workday coverage
 
@@ -142,15 +153,16 @@ The 35 Workday boards use up to 120 global postings plus 40 from exact India
 facets per board, deduplicated by requisition. Each Workday cluster runs one
 request at a time. The container installs `curl-cffi` via `requirements-saas.txt`;
 guest installs use HTTPX when it is absent. Both transports pin vetted public
-addresses and reject redirects. A challenge pauses that cluster for 15 minutes
-within the scan, not the others. The next scheduled scan tries the oldest
+addresses and reject redirects. A challenge pauses that cluster for 15 minutes,
+including across restarts, not the others. The next scheduled scan tries the oldest
 attempts first within each cluster, with never-attempted boards first.
 Within one scan, a Workday retry resumes at the interrupted page, not page one.
 The budget remains at most three 20-second attempts per board, not per page.
 Only fully validated pages contribute observations; a resumed window never closes
 unseen jobs. In operator logs, `Workday board=` records the catalog tenant,
 `outcome=retry` or `outcome=terminal`, attempt number, global/India window,
-offset, stage, reason and distinct validated count, not response text or URLs.
+offset, stage, reason, distinct validated count and numeric HTTP status when available,
+not response text or URLs.
 `timeout` is an attempt timeout; `request_timeout` is a transport timeout.
 Validation reasons distinguish `invalid_total`, `changed_total`, `invalid_offset`,
 `invalid_count`, `invalid_path`, `invalid_title` and `unexpected_encoding`.
@@ -180,8 +192,13 @@ ghostless requests-report --top 25
 ghostless requests-report --top 25 --export-catalog-json
 ```
 
-These commands read the configured, migrated storage. To enable the corresponding
-private HTTP reports, set `GHOSTLESS_ADMIN_TOKEN` to a random secret of at least
+These commands read the configured, migrated storage without creating it. With
+no database overrides, both use `ghostless_history.db` in the system temporary
+directory alongside the default `ghostless live` index, even after the server stops.
+For a custom index, give the report process the same `JOBOS_DB_PATH` or history
+database configuration as the server. Use persistent storage for durable reports.
+
+To enable the corresponding private HTTP reports, set `GHOSTLESS_ADMIN_TOKEN` to a random secret of at least
 32 characters and send it only as an `Authorization: Bearer` header over HTTPS.
 `GET /api/admin/metrics?days=14` (1–90 days) and `GET /api/admin/company-requests`
 return 404 if the token is missing or shorter than 32 characters. Both endpoints

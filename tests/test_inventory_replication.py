@@ -74,6 +74,81 @@ def test_nonempty_reader_restarts_on_the_latest_publication(shared, monkeypatch,
         assert tx.one("SELECT COUNT(*) AS n FROM job_observations WHERE disappeared_at IS NULL")["n"] == 2
 
 
+def smart_scan(monkeypatch, *, empty=False):
+    source = dict(name="Sample", slug="sample", ats_type="smartrecruiters",
+                  url="https://api.smartrecruiters.com/v1/companies/sample/postings")
+    monkeypatch.setattr(live, "load_public_catalog", lambda *_: [source, board("healthy")])
+    item = {"id": "42", "name": "Software Engineer", "releasedDate": history._stamp(datetime.now(UTC) - timedelta(hours=1))}
+
+    def respond(request):
+        if request.url.host == "api.smartrecruiters.com":
+            return httpx.Response(200, json={"totalFound": 0, "content": []} if empty else {"totalFound": 2, "content": [item]})
+        return httpx.Response(200, json=postings(1))
+
+    return asyncio.run(crawl(respond))
+
+
+def test_smartrecruiters_first_partial_matches_cold_follower(shared, monkeypatch, tmp_path):
+    from jobos.saas import alerts
+
+    def sample(client):
+        [job] = client.get("/api/jobs?company=Sample").json()["items"]
+        assert job["source_truncated"] and not job["source_retained"] and not job["source_health_ok"]
+        assert not any(j["company_name"] == "Sample" for j in alerts._fresh_jobs())
+        return job["job_hash"], job["first_seen_at"], job["last_seen_at"]
+
+    with TestClient(app) as client:
+        assert smart_scan(monkeypatch)["published"]
+        original = sample(client)
+    monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "follower.db"))
+    with TestClient(app) as client:
+        assert client.get("/healthz").json()["indexing"]["inventory"]["revision"] == 1
+        assert sample(client) == original
+
+
+def test_complete_empty_replaces_warm_smartrecruiters_sample(shared, monkeypatch, tmp_path):
+    from jobos.saas import alerts
+
+    with TestClient(app) as client:
+        assert smart_scan(monkeypatch)["published"]
+        assert client.get("/api/jobs?company=Sample").json()["total"] == 1
+        # A legacy mirror can also hold an ID absent from durable history altogether.
+        with closing(get_conn()) as conn, conn:
+            conn.execute("""INSERT INTO jobs(job_hash,external_job_id,company_name,tier,ats_type,title,url,
+                            first_seen_at,last_seen_at,first_published_at,days_open,freshness_tier)
+                            SELECT 'legacy','55',company_name,tier,ats_type,title,url,first_seen_at,last_seen_at,
+                                   first_published_at,days_open,freshness_tier FROM jobs WHERE company_name='Sample'""")
+    monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "writer.db"))
+    with TestClient(app):
+        assert smart_scan(monkeypatch, empty=True)["published"]
+    monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "index.db"))
+    with TestClient(app) as client:
+        assert not client.get("/api/jobs?company=Sample").json()["total"]
+        assert not client.get("/api/companies/sample").json()["total_open"]
+        assert not any(j["company_name"] == "Sample" for j in alerts._fresh_jobs())
+
+
+def test_warm_reader_missing_empty_revision_sees_only_current_native_id(shared, monkeypatch, tmp_path):
+    def publish(title):
+        data = postings(1)
+        data["jobs"][0].update(id=7, title=title, absolute_url="https://jobs.example.test/fixture/jobs/7")
+        return asyncio.run(crawl(lambda _: httpx.Response(200, json=data)))
+
+    with TestClient(app):
+        publish("Engineer")
+    monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "other.db"))
+    with TestClient(app):
+        assert asyncio.run(crawl(lambda _: httpx.Response(200, json=postings(0))))["published"]
+    monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "cold.db"))
+    with TestClient(app):
+        publish("Senior Engineer")
+    monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "index.db"))
+    with TestClient(app) as client:
+        assert [j["title"] for j in client.get("/api/jobs").json()["items"]] == ["Senior Engineer"]
+        assert client.get("/api/companies/fixture").json()["total_open"] == 1
+        assert len(ET.fromstring(client.get("/api/feed.xml").content).findall("./channel/item")) == 1
+
+
 def test_rejected_publication_keeps_the_last_good_inventory(shared, monkeypatch):
     from jobos import inventory
 
@@ -190,6 +265,7 @@ def test_same_revision_recovers_only_after_validating_the_snapshot(shared, monke
 
     with TestClient(app) as client:
         refresh(1)
+        assert client.get("/api/jobs?only_new=true").json()["total"] == 1
         for target, method in ((inventory, "current"), (seo, "build_seo_snapshot")):
             with monkeypatch.context() as fault:
                 fault.setattr(target, method, unavailable)
@@ -200,6 +276,7 @@ def test_same_revision_recovers_only_after_validating_the_snapshot(shared, monke
         inventory.follow(shared)
         health = client.get("/healthz").json()
         assert health["ok"] and health["indexing"]["inventory"]["revision"] == 1
+        assert client.get("/api/jobs?only_new=true").json()["total"] == 1
         monkeypatch.setattr(seo, "build_seo_snapshot", unavailable)
         assert inventory.follow(shared) is None
 
@@ -385,16 +462,22 @@ def test_cluster_skip_survives_cold_publication_and_gets_next_turn(shared, monke
     monkeypatch.setattr(wd, "public_address", AsyncMock(return_value="192.0.2.1"))
     monkeypatch.setattr(wd, "_post", page)
 
-    def scan():
+    def scan(*, catch_up=False):
         healthy = postings(1)
         healthy["jobs"][0]["first_published"] = history._stamp(now - timedelta(hours=8))
-        return asyncio.run(crawl(lambda _: httpx.Response(200, json=healthy), policy=CrawlPolicy(sleep=AsyncMock())))
+        policy = CrawlPolicy(sleep=AsyncMock(), utc=lambda: datetime.fromisoformat(live.utc_now()))
+        return asyncio.run(crawl(lambda _: httpx.Response(200, json=healthy), policy=policy, catch_up=catch_up))
 
     def check_skip(client):
         assert client.get("/api/jobs").json()["total"] == 1
-        assert client.get("/healthz").json()["indexing"]["inventory"]["failed_boards"] == 2
+        health = client.get("/healthz").json()
+        version = health["indexing"]["inventory"]
+        assert version["failed_boards"] == version["skipped_boards"] == 1
+        assert version["coverage"]["workday"]["total"] == 2
+        assert set(health["warnings"]) == {"board_errors", "boards_skipped"}
         [peer] = client.get("/api/companies?q=Second&has_jobs=false").json()["items"]
-        assert (peer["last_checked_at"], peer["health_ok"], peer["fail_streak"]) == (previous, 0, 1)
+        assert (peer["last_checked_at"], peer["health_ok"], peer["fail_streak"]) == (previous, 0, 0)
+        assert peer["check_status"] == "skipped" and "Check skipped" in client.get("/companies/second").text
 
     monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "owner.db"))
     monkeypatch.setattr(live, "utc_now", lambda: history._stamp(now - timedelta(hours=6)))
@@ -402,7 +485,8 @@ def test_cluster_skip_survives_cold_publication_and_gets_next_turn(shared, monke
         result = scan()
         assert result["published"] and calls == ["first"]
         metrics = result["by_ats"]["workday"]
-        assert (metrics["boards_err"], metrics["skipped"], metrics["retries"]) == (2, 1, 0)
+        assert (metrics["boards_err"], metrics["skipped"], metrics["retries"]) == (1, 1, 0)
+        assert metrics["http_statuses"] == {"403": 1}
         check_skip(client)
         with shared.read_tx() as tx:
             assert tx.one("SELECT last_ok_at FROM board_crawl_state WHERE company_name='Second'")["last_ok_at"] == previous
@@ -413,6 +497,7 @@ def test_cluster_skip_survives_cold_publication_and_gets_next_turn(shared, monke
     with TestClient(app) as client:
         check_skip(client)
         assert not scheduler.call_args.kwargs["missing_boards"]
+        assert not scan(catch_up=True)["published"] and calls == ["first"]
         monkeypatch.setattr(live, "utc_now", lambda: history._stamp(now))
         result = scan()
         assert calls == ["first", "second", "first"] and result["boards_ok"] == 3
@@ -425,6 +510,105 @@ def test_cluster_skip_survives_cold_publication_and_gets_next_turn(shared, monke
         with shared.read_tx() as tx:
             assert tx.one("SELECT last_checked_at FROM board_crawl_state WHERE company_name='Second'")["last_checked_at"] == history._stamp(now)
             assert not tx.one("SELECT 1 FROM job_observations WHERE disappeared_at IS NOT NULL OR reappearance_count>0")
+
+
+@pytest.mark.parametrize("second_challenge", [False, True])
+def test_owner_handoff_respects_pause_and_reserves_one_bounded_catch_up(shared, monkeypatch, tmp_path, second_challenge):
+    from jobos import inventory
+    from jobos.saas import alerts
+
+    cluster = [dict(name=slug.title(), slug=slug, ats_type="workday",
+                    url=f"https://{slug}.wd1.myworkdayjobs.com/wday/cxs/{slug}/Site/jobs")
+               for slug in ("challenge", *(f"peer{i:02}" for i in range(inventory.RECOVERY_LIMIT + 1)))]
+    monkeypatch.setattr(live, "load_public_catalog", lambda *_: [*cluster, board("healthy")])
+    monkeypatch.setattr(wd, "public_address", AsyncMock(return_value="192.0.2.1"))
+    now = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=2)
+    monkeypatch.setattr(live, "utc_now", lambda: history._stamp(now))
+    calls = []
+
+    async def page(ep, address, body):
+        calls.append(ep.tenant)
+        request = httpx.Request("POST", ep.url)
+        if len(calls) == 1 or (second_challenge and len(calls) == 2):
+            return httpx.Response(403, headers={"cf-mitigated": "challenge"}, request=request)
+        return httpx.Response(200, request=request, json={"total": 1, "jobPostings": [
+            {"title": "Engineer", "externalPath": "/job/Engineer_R1"}]})
+
+    monkeypatch.setattr(wd, "_post", page)
+
+    def scan(*, catch_up=False):
+        def healthy(_):
+            assert not catch_up
+            return httpx.Response(200, json=postings(1))
+
+        return asyncio.run(crawl(healthy, policy=CrawlPolicy(utc=lambda: now, sleep=AsyncMock()), catch_up=catch_up))
+
+    with TestClient(app) as client:
+        first = history._stamp(now - timedelta(hours=1))
+        peers = [({**b, "truncated": True}, [dict(title="Engineer", external_job_id="R1",
+                  url=wd.parse_workday_cxs_url(b["url"]).career_url + "/job/Engineer_R1",
+                  first_published_at=first)], True) for b in cluster[1:]]
+        live._persist_batch_results(peers, checked_at=first)
+        history.sync_board_batch_to_history(history.get_history_db(), peers)
+        assert scan()["boards_skipped"] == len(peers) and calls == ["challenge"]
+        version = client.get("/healthz").json()["indexing"]["inventory"]
+        assert version["next_recovery_at"] == history._stamp(now + timedelta(minutes=15))
+        assert version["last_sweep_at"] == history._stamp(now)
+        assert not any(j["company_name"].startswith("Peer") for j in alerts._fresh_jobs())
+        assert not scan(catch_up=True)["published"]
+    monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "next-owner.db"))
+    with TestClient(app) as client:
+        assert client.get("/healthz").json()["indexing"]["inventory"] == version
+        jobs = client.get("/api/jobs?q=Peer").json()["items"]
+        assert len(jobs) == len(peers) and all(j["source_retained"] and not j["source_window_unknown"]
+                                               and j["last_seen_at"] == first for j in jobs)
+        assert "Source check skipped" in client.get("/companies/peer00").text
+        now += timedelta(minutes=14, seconds=59)
+        assert not scan(catch_up=True)["published"] and calls == ["challenge"]
+        now += timedelta(seconds=1)
+        result = scan(catch_up=True)
+        assert result["published"] and result["boards_total"] == inventory.RECOVERY_LIMIT and not result["new_jobs"]
+        assert calls[1:] == (["peer00"] if second_challenge else [b["slug"] for b in cluster[1:-1]])
+        latest = client.get("/healthz").json()["indexing"]["inventory"]
+        assert latest["last_sweep_at"] == version["last_sweep_at"] and latest["next_recovery_at"] is None
+        assert latest["coverage"]["workday"]["total"] == len(cluster)
+        assert latest["failed_boards"] == (2 if second_challenge else 1)
+        assert latest["skipped_boards"] == (len(peers) - 1 if second_challenge else 1)
+        assert not scan(catch_up=True)["published"]
+        with shared.read_tx() as tx:
+            assert not tx.one("SELECT 1 FROM job_observations WHERE disappeared_at IS NOT NULL OR reappearance_count>0")
+            assert not tx.one("SELECT 1 FROM board_refresh_v1 WHERE recovery_pending=1")
+            assert tx.one("SELECT COUNT(*) AS n FROM job_observations WHERE ats_type='workday' AND first_seen_at=?",
+                          (first,))["n"] == len(peers)
+    monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "third-owner.db"))
+    with TestClient(app) as client:
+        assert client.get("/healthz").json()["indexing"]["inventory"] == latest
+        now += timedelta(minutes=16)
+        assert not scan(catch_up=True)["published"]
+        assert client.get("/healthz").json()["indexing"]["inventory"]["revision"] == 2
+
+
+def test_challenge_pause_outlives_rejected_publication(shared, monkeypatch):
+    source = dict(name="Challenge", slug="challenge", ats_type="workday",
+                  url="https://challenge.wd1.myworkdayjobs.com/wday/cxs/challenge/Site/jobs")
+    monkeypatch.setattr(live, "load_public_catalog", lambda *_: [source])
+    monkeypatch.setattr(wd, "public_address", AsyncMock(return_value="192.0.2.1"))
+    denied = httpx.Response(403, headers={"cf-mitigated": "challenge"}, request=httpx.Request("POST", source["url"]))
+    send = AsyncMock(return_value=denied)
+    monkeypatch.setattr(wd, "_post", send)
+
+    with TestClient(app):
+        with monkeypatch.context() as scoped:
+            def reject(*args, **kwargs):
+                raise TimeoutError("synthetic rollback")
+
+            scoped.setattr(history, "sync_board_batch_to_history", reject)
+            assert not asyncio.run(crawl(lambda _: pytest.fail()))["published"]
+        with shared.read_tx() as tx:
+            assert not tx.one("SELECT 1 FROM board_crawl_state")
+            assert tx.one("SELECT cluster FROM crawl_pauses_v1")["cluster"] == "wd1"
+        result = asyncio.run(crawl(lambda _: pytest.fail()))
+        assert result["boards_skipped"] == 1 and not result["boards_err"] and send.await_count == 1
 
 
 def test_follower_source_warning_matches_owner_and_zero_is_authoritative(shared, monkeypatch, tmp_path):
@@ -497,6 +681,46 @@ def test_same_second_equal_count_replaces_only_the_committed_view(shared, monkey
         assert "Product Designer" in client.get("/api/feed.xml").text
 
 
+def test_follower_retains_unattempted_board_priority_on_takeover(shared, monkeypatch, tmp_path):
+    from jobos import inventory
+
+    async def exercise():
+        turn = asyncio.Event()
+        priorities = []
+
+        async def scheduled(*, priority_boards, owner):
+            assert owner.active
+            priorities.append(priority_boards)
+            turn.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(live, "initial_crawl_delay", lambda *a, catalog_complete=True: 3600 if catalog_complete else 0)
+        monkeypatch.setattr(live, "refresh_live_index", scheduled)
+        monkeypatch.setattr(inventory, "POLL_SECONDS", .01)
+        task = asyncio.create_task(live.live_index_background_loop(snapshot_age=0, missing_boards=frozenset({"Added"})))
+        try:
+            await asyncio.wait_for(turn.wait(), 5)
+            assert priorities == [frozenset({"Added"})]
+        finally:
+            task.cancel()
+            await task
+
+    with TestClient(app):
+        refresh(1)
+    monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "reader.db"))
+    monkeypatch.setattr(live, "load_public_catalog", lambda *_: [board("fixture"), board("added")])
+    with TestClient(app) as client:
+        with monkeypatch.context() as writer:
+            writer.setenv("JOBOS_DB_PATH", str(tmp_path / "index.db"))
+            writer.setattr(live, "LIVE_INDEX_STATE", {**live.LIVE_INDEX_STATE})
+            writer.setattr(seo, "LIVE_INDEX_STATE", live.LIVE_INDEX_STATE)
+            writer.setattr(seo, "_SNAPSHOT", None)
+            writer.setattr(live, "load_public_catalog", lambda *_: [board("fixture")])
+            refresh(2)
+        asyncio.run(exercise())
+        assert client.get("/api/jobs").json()["total"] == 2
+
+
 def test_scheduler_competition_cancel_and_takeover(shared, monkeypatch):
     from jobos import inventory
 
@@ -541,27 +765,74 @@ def test_scheduler_competition_cancel_and_takeover(shared, monkeypatch):
         assert live.LIVE_INDEX_STATE["inventory"]["revision"] == 1
 
 
+def subscribe_fixture(db):
+    from jobos.saas import data, email
+    from jobos.saas.storage import iso_now
+
+    account = data.sign_in(db, "https://fixture.test", "synthetic")["account_id"]
+    data.update_profile(db, account, 1, {"inbox_enabled": True})
+    data.create_scout(db, account, {"required": "engineer"})
+    address = "guest@example.test"
+    with db.tx() as tx:
+        tx.run("INSERT INTO email_alerts(id,email,email_hash,scope_type,scope_value,verified_at,unsub_token_hash,"
+               "created_at,recipient_hash) VALUES (?,?,?,?,?,?,?,?,?)",
+               ("a", address, data.token_hash(address), "company", "Fixture", iso_now(), "stop",
+                iso_now(), email.canonical_email_hash(address)))
+    return account
+
+
+@pytest.mark.parametrize("cold", [True, False])
+def test_retitled_return_keeps_native_identity_and_notification_markers(shared, monkeypatch, tmp_path, cold):
+    from jobos import inventory
+    from jobos.saas import data, email
+
+    sent = []
+    monkeypatch.setattr(email, "send", lambda *a, **kw: sent.append(1))
+    feed = postings(1)
+    feed["jobs"][0].update(id=7, title="Engineer", absolute_url="https://jobs.example.test/fixture/jobs/7")
+
+    def observe(client):
+        result = asyncio.run(crawl(lambda _: httpx.Response(200, json=feed)))
+        assert result["published"]
+        db = history.get_history_db()
+        db.email = email.Config("resend", "fixture@example.test", key="re_fixture")
+        with db.tx() as tx:
+            tx.run("UPDATE scouts SET last_checked_at=NULL")
+        with inventory._claim(db) as owner:
+            inventory.notify(owner, timedelta(), live.LIVE_INDEX_STATE)
+        [job] = client.get("/api/jobs").json()["items"]
+        return job
+
+    with TestClient(app) as client:
+        account = subscribe_fixture(history.get_history_db())
+        before = observe(client)
+        assert len(sent) == 1
+        assert asyncio.run(crawl(lambda _: httpx.Response(200, json=postings(0))))["published"]
+    if cold:
+        monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "new-owner.db"))
+    feed["jobs"][0]["title"] = "Senior Engineer"
+    with TestClient(app) as client:
+        after = observe(client)
+        assert after["job_hash"] == before["job_hash"] and after["first_seen_at"] == before["first_seen_at"]
+        assert after["title"] == "Senior Engineer" and after["reappearance_count"] == 1 and not after["is_new_this_run"]
+        assert len(sent) == 1 and data.account_summary(history.get_history_db(), account)["counts"]["unread"] == 0
+    with shared.read_tx() as tx:
+        assert tx.one("SELECT COUNT(*) AS n FROM email_alert_sent")["n"] == 1
+        assert tx.one("SELECT COUNT(*) AS n FROM scout_seen")["n"] == 1
+
+
 def test_owner_notifications_are_deduplicated_and_not_public_counters(shared, monkeypatch):
     from jobos import analytics, inventory
     from jobos.saas import data, email
     from jobos.saas.config import SaasConfig
     from jobos.saas.routes import Runtime
-    from jobos.saas.storage import iso_now
 
     captured = []
     monkeypatch.setattr(email, "send", lambda *a, **kw: captured.append(1))
     with TestClient(app, base_url="https://testserver") as client:
         db = history.get_history_db()
         db.email = email.Config("resend", "fixture@example.test", key="re_fixture")
-        account = data.sign_in(db, "https://fixture.test", "synthetic")["account_id"]
-        data.update_profile(db, account, 1, {"inbox_enabled": True})
-        data.create_scout(db, account, {"required": "engineer"})
-        address = "guest@example.test"
-        with db.tx() as tx:
-            tx.run("INSERT INTO email_alerts(id,email,email_hash,scope_type,scope_value,verified_at,unsub_token_hash,"
-                   "created_at,recipient_hash) VALUES (?,?,?,?,?,?,?,?,?)",
-                   ("a", address, data.token_hash(address), "company", "Fixture", iso_now(), "stop",
-                    iso_now(), email.canonical_email_hash(address)))
+        account = subscribe_fixture(db)
 
         def run():
             with inventory._claim(db) as lease:
@@ -589,6 +860,21 @@ def test_owner_notifications_are_deduplicated_and_not_public_counters(shared, mo
                            json={"event": "inventory_publications"}).status_code == 400
         assert "events" not in client.get("/api/stats/live?summary=true").json()
         assert "inventory_publications" not in client.get("/api/stats/live").json()["events"]
+
+        now = datetime.now(UTC).replace(microsecond=0)
+        with inventory._claim(db) as lease:
+            lease.pause("greenhouse", "", history._stamp(now + timedelta(minutes=1)))
+        skipped = asyncio.run(crawl(lambda _: pytest.fail(), policy=CrawlPolicy(utc=lambda: now)))
+        assert skipped["boards_skipped"] == 1 and not skipped["boards_err"]
+        run()
+        now += timedelta(minutes=1)
+        recovered = asyncio.run(crawl(lambda _: httpx.Response(200, json=postings(2)),
+                                      policy=CrawlPolicy(utc=lambda: now), catch_up=True))
+        assert recovered["published"] and not recovered["new_jobs"]
+        with db.tx() as tx:
+            tx.run("UPDATE scouts SET last_checked_at=NULL")
+        run()
+        assert len(captured) == 2 and data.account_summary(db, account)["counts"]["unread"] == 1
 
 
 def test_expired_unverified_roles_stay_in_history_not_in_a_subset_of_readers(shared, monkeypatch, tmp_path):

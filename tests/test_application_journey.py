@@ -1,7 +1,7 @@
 """Browser-only application tracking, using the isolated in-process guest fixture."""
 
 import json
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -55,6 +55,105 @@ def test_demo_tracker_deep_link_never_offers_guest_import_without_metrics(browse
     page.goto(TRACKER)
     expect(page.locator('[data-tracker-tab="SAVED"]')).to_have_attribute("aria-pressed", "true")
     expect(page.locator("#importChrome, .tracker-toolbar")).to_have_count(0)
+
+
+def test_skip_to_results_preserves_tracker_on_reload(browser_app):
+    page, _ = browser_app
+    seed(page, {"1": role(1)})
+    page.get_by_role("link", name="Skip to results").press("Enter")
+    expect(page.locator("#main")).to_be_focused()
+    expect(page).to_have_url(TRACKER)
+    page.reload()
+    expect(row(page, 1).get_by_role("combobox")).to_have_value("SAVED")
+    expect(page.locator("#navTracker")).to_have_attribute("aria-current", "page")
+
+
+@pytest.mark.parametrize("browser_app", ["demo"], indirect=True)
+def test_failed_status_patch_does_not_claim_applied(browser_app):
+    page, _ = browser_app
+    guest.open_app(page)
+    card = page.locator("#main .job-card").first
+    card.locator(".job-more > summary").click()
+    done = card.get_by_role("button", name="Done", exact=True)
+    page.route("**/api/jobs/*/status", lambda route: route.fulfill(status=503, json={"detail": "Unavailable"}))
+    with page.expect_response("**/api/jobs/*/status") as failed:
+        done.click()
+    assert failed.value.request.method == "PATCH" and failed.value.request.post_data_json == {"status": "APPLIED"}
+    expect(page.locator("#toast")).to_contain_text("Could not confirm the status change")
+    expect(done).to_be_enabled()
+    expect(card.get_by_role("button", name="Applied", exact=True)).to_have_count(0)
+
+
+@pytest.mark.parametrize("browser_app", ["demo"], indirect=True)
+def test_server_tracker_pages_all_saved_roles_and_resets_on_tab_change(browser_app):
+    page, _ = browser_app
+    saved = [{**role(i, title=f"Role {i}")["job"], "status": "SAVED"} for i in range(1, 102)]
+    visits = []
+
+    def tracked(route):
+        query = parse_qs(urlsplit(route.request.url).query)
+        status = query["status"][0]
+        number, size = int(query.get("page", ["1"])[0]), int(query["page_size"][0])
+        visits.append((status, number))
+        items = saved if status == "SAVED" else []
+        route.fulfill(json={
+            "items": items[(number - 1) * size:number * size],
+            "total": len(items), "page": number, "page_size": size, "mode": "demo",
+        })
+
+    page.route("**/api/jobs?**", tracked)
+    page.goto(TRACKER)
+    expect(page.locator("#resultMeta")).to_contain_text("101 saved")
+    expect(page.locator("#main .job-card")).to_have_count(100)
+    page.get_by_role("button", name="Next", exact=True).click()
+    expect(row(page, 101)).to_be_visible()
+    expect(page.locator(".pager")).to_contain_text("Page 2 of 2")
+    page.get_by_role("button", name="Applied", exact=True).click()
+    expect(page.locator("#main")).to_contain_text("No applied roles yet")
+    page.locator('[data-tracker-tab="SAVED"]').click()
+    expect(row(page, 1)).to_be_visible()
+    assert visits == [("SAVED", 1), ("SAVED", 2), ("APPLIED", 1), ("SAVED", 1)]
+
+    def remove_last(route):
+        saved.pop()
+        route.fulfill(json={"ok": True, "job_hash": "101", "status": "NEW"})
+
+    page.route("**/api/jobs/101/status", remove_last)
+    page.get_by_role("button", name="Next", exact=True).click()
+    row(page, 101).get_by_role("button", name="Saved", exact=True).click()
+    expect(page.locator("#resultMeta")).to_contain_text("100 saved")
+    expect(row(page, 1)).to_be_visible()
+    expect(page.locator(".pager")).to_have_count(0)
+
+
+@pytest.mark.parametrize("browser_app", ["touch"], indirect=True)
+def test_mobile_evidence_save_and_notes_after_another_tab_removes_applied(browser_app):
+    page, _ = browser_app
+    page.set_viewport_size({"width": 390, "height": 844})
+    guest.open_app(page)
+    key = page.locator(".opening-list .job-card").first.get_attribute("data-job")
+    card = row(page, key)
+    card.locator(".job-more > summary").tap()
+    card.get_by_role("button", name="Done", exact=True).tap()
+    expect(card.get_by_role("button", name="Applied · View in Tracker")).to_be_visible()
+
+    other = page.context.new_page()
+    other.goto(TRACKER)
+    row(other, key).locator(".job-more > summary").click()
+    row(other, key).get_by_role("button", name="Remove from Tracker").click()
+    expect(page.locator("#cnt-tracker")).to_have_text("0")
+    evidence = card.get_by_role("button", name="Date evidence")
+    evidence.tap()
+    page.get_by_role("button", name="Save to Tracker").tap()
+    expect(page.locator("#sheetSave")).to_have_attribute("aria-pressed", "true")
+    page.locator("#jobNotes").fill("PRIVATE_RESTORED_NOTE")
+    expect(page.locator("#jobNotesStatus")).to_have_text("Note saved.")
+    page.keyboard.press("Escape")
+    expect(evidence).to_be_focused()
+    expect(card.locator("[data-action=save]")).to_have_attribute("aria-pressed", "true")
+    expect(card.locator("[data-set-status=APPLIED]")).to_have_count(1)
+    entry = stored(page)[key]
+    assert entry["status"] == "SAVED" and entry["notes"] == "PRIVATE_RESTORED_NOTE"
 
 
 @pytest.mark.parametrize("width", [320, 1280])

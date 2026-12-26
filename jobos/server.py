@@ -60,6 +60,7 @@ from .live_index import (
     live_index_background_loop,
     query_ghost_index,
     initialize_public_index,
+    unattempted_boards,
 )
 from .scanner import fetch_feed, listing_identity, make_job_hash, normalize_location, run_full_scan, score_job, search_terms
 from . import __version__, admin_routes, analytics, cards, checker, company_requests, discovery, ext_api, history, inventory, saas, scout, scout_ai, seo
@@ -114,14 +115,24 @@ def _demo_sessions_dir() -> Path:
     return Path(base) if base else (Path(tempfile.gettempdir()) / "ghostless_demo_sessions")
 
 
+def _demo_schema_current(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            # Compile the actual Openings projection without reading any visitor rows.
+            conn.execute(f"SELECT {_JOB_COLUMNS} FROM jobs j JOIN companies c ON c.name=j.company_name LIMIT 0")
+    except sqlite3.DatabaseError:
+        return False
+    return True
+
+
 def _ensure_demo_template() -> Path:
     sdir = _demo_sessions_dir()
     sdir.mkdir(parents=True, exist_ok=True)
     tmpl = sdir / "_template.db"
-    if tmpl.exists() and tmpl.stat().st_size > 0:
-        return tmpl
     with _DEMO_LOCK:
-        if tmpl.exists() and tmpl.stat().st_size > 0:
+        if _demo_schema_current(tmpl):
             return tmpl
         staging = sdir / f"_template_build_{uuid.uuid4().hex[:8]}.db"
         tok = set_session_db_path(staging)
@@ -129,27 +140,37 @@ def _ensure_demo_template() -> Path:
             from .demo_seed import seed_demo_db
 
             seed_demo_db()
-            conn = get_conn()
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
-            conn.execute("PRAGMA journal_mode=DELETE;")
-            conn.close()
+            with closing(get_conn()) as conn:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                conn.execute("PRAGMA journal_mode=DELETE;")
+            staging.replace(tmpl)
         finally:
             reset_session_db_path(tok)
-        staging.replace(tmpl)
-        for ext in ("-wal", "-shm"):
-            p = Path(str(staging) + ext)
-            if p.exists():
-                p.unlink(missing_ok=True)
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                Path(str(staging) + suffix).unlink(missing_ok=True)
     return tmpl
+
+
+@lru_cache(maxsize=_DEMO_MAX_SESSIONS)
+def _upgrade_demo_session(path: Path) -> None:
+    # Returning visitors keep their own saved jobs and preferences across upgrades.
+    with _DEMO_LOCK:
+        if _demo_schema_current(path):
+            return
+        tok = set_session_db_path(path)
+        try:
+            init_db()
+        finally:
+            reset_session_db_path(tok)
 
 
 def _resolve_demo_session(cookie_sid: str | None) -> tuple[str, Path, bool]:
     sdir = _demo_sessions_dir()
-    tmpl = _ensure_demo_template()
     is_new = not (cookie_sid and _DEMO_SID_RE.match(cookie_sid))
     sid = cookie_sid if not is_new else uuid.uuid4().hex
     db_file = sdir / f"{sid}.db"
     if not db_file.exists():
+        tmpl = _ensure_demo_template()
         with _DEMO_LOCK:
             if not db_file.exists():
                 shutil.copy2(tmpl, db_file)
@@ -163,6 +184,7 @@ def _resolve_demo_session(cookie_sid: str | None) -> tuple[str, Path, bool]:
                         Path(str(old) + suffix).unlink(missing_ok=True)
                     old.with_suffix(".prefs.json").unlink(missing_ok=True)
     else:
+        _upgrade_demo_session(db_file)
         try:
             db_file.touch()
         except OSError:
@@ -224,14 +246,13 @@ async def _running_app(_app: FastAPI):
             interval_h = float(os.environ.get("JOBOS_REFRESH_HOURS", "6") or "6")
             # The initial delay is part of warmup, not a cacheable empty crawl.
             LIVE_INDEX_STATE["running"] = age is None and not snap.total_jobs
-            # A known cooldown skip waits for the next scheduled turn, even before its first attempt.
-            missing = frozenset(c.name for c in snap.companies.values()
-                                if not c.last_checked_at and c.health_ok) if age is not None else frozenset()
+            missing = unattempted_boards() if age is not None else frozenset()
             scheduler_task = asyncio.create_task(live_index_background_loop(
                 interval_hours=interval_h, snapshot_age=age, missing_boards=missing))
         elif db and (db is saas.RUNTIME.db or os.getenv("GHOSTLESS_HISTORY_DATABASE_URL") or os.getenv("DATABASE_URL")):
             scheduler_task = asyncio.create_task(inventory.reader_loop(db))
     elif _is_demo():
+        _upgrade_demo_session.cache_clear()
         _ensure_demo_template()
         from .demo_seed import seed_demo_db
 
@@ -469,9 +490,7 @@ def _build_jobs_where(
     if loc_norm == "india":
         where.append("(j.region = 'India' OR indian_location(j.location))")
     elif loc_norm == "us":
-        where.append(
-            "(j.region = 'US' OR LOWER(j.location) LIKE '%united states%' OR LOWER(j.location) LIKE '%usa%' OR LOWER(j.location) LIKE '%san francisco%' OR LOWER(j.location) LIKE '%new york%' OR LOWER(j.location) LIKE '%seattle%' OR LOWER(j.location) LIKE '%austin%' OR LOWER(j.location) LIKE '%boston%' OR LOWER(j.location) LIKE '%california%' OR LOWER(j.location) LIKE '%texas%')"
-        )
+        where.append("(j.region = 'US' OR us_location(j.location))")
     elif loc_norm == "europe":
         where.append("(j.region = 'Europe' OR european_location(j.location))")
     elif loc_norm == "hubs":
@@ -527,7 +546,7 @@ def _collect_live_metrics(*, summary: bool = False) -> dict:
         generation, dirty = conn.execute("SELECT generation, dirty FROM index_cache WHERE id=1").fetchone()
         if summary and mode == "local":
             details["api_companies"] = conn.execute(
-                "SELECT COUNT(*) FROM companies WHERE ats_type != 'portal_only'"
+                "SELECT COUNT(*) FROM companies WHERE ats_type != 'portal_only' AND check_status!='link_only'"
             ).fetchone()[0]
     counts = _query_metrics() if dirty else _cached_metrics(active_db_path(), mode, generation)
     active_jobs = counts["active_jobs"]
@@ -892,7 +911,7 @@ def api_rss_feed(
             f"""
             SELECT j.job_hash, j.company_name, j.title, j.location, j.region, j.ats_type, j.url,
                    j.first_published_at, j.age_floor_since, j.last_seen_at, {RETAINED_SQL} AS retained,
-                   {WINDOW_UNKNOWN_SQL} AS window_unknown,
+                   {WINDOW_UNKNOWN_SQL} AS window_unknown, c.check_status,
                    j.days_open, j.freshness_tier, j.repost_count, j.ghost_reason,
                    j.fit_score, j.work_mode, j.salary_text, j.department
             FROM jobs j
@@ -965,6 +984,10 @@ def api_rss_feed(
             desc_bits.append(f"Comp: {r['salary_text']}")
         if r["retained"]:
             reason = "Latest observation unconfirmed." if r["window_unknown"] else "Earlier observation only."
+            if r["check_status"] == "skipped":
+                reason = "Source check skipped during cooldown."
+            elif r["check_status"] == "link_only":
+                reason = "Careers link only. Automatic checks unavailable."
             desc_bits.append(f"{reason} Check the original listing with the employer; not known closed.")
         if r["ghost_reason"]:
             desc_bits.append(f"Signal: {r['ghost_reason']}")
@@ -1139,7 +1162,7 @@ def api_stats(response: Response):
         for r in cur.execute(f"""
             SELECT c.tier,
                    COUNT(DISTINCT c.id) AS total,
-                   SUM(CASE WHEN c.ats_type != 'portal_only' THEN 1 ELSE 0 END) AS api,
+                   SUM(CASE WHEN c.ats_type != 'portal_only' AND c.check_status!='link_only' THEN 1 ELSE 0 END) AS api,
                    COALESCE(SUM(j.open_jobs), 0) AS open_jobs
             FROM companies c
             LEFT JOIN (
@@ -1173,16 +1196,12 @@ def _query_job_rows(
     source = f"FROM jobs j JOIN companies c ON c.name = j.company_name WHERE {where_sql}"
     key = "j.rowid"
     if one_per_company:
-        rank_order = (
-            "j.days_open ASC NULLS LAST, tech_priority(j.title) DESC, j.repost_count ASC, j.fit_score DESC, j.job_hash"
-            if sort in ("freshest", "newest")
-            else "j.fit_score DESC, j.days_open ASC NULLS LAST, j.job_hash"
-        )
-        order_sql = (
-            "days_open ASC NULLS LAST, tech_priority(title) DESC, fit_score DESC, company_name ASC"
-            if sort in ("freshest", "newest")
-            else "fit_score DESC, days_open ASC, company_name ASC"
-        )
+        if sort in ("freshest", "newest"):
+            rank_order = "j.days_open ASC NULLS LAST, tech_priority(j.title) DESC, j.repost_count ASC, j.fit_score DESC, j.job_hash"
+            order_sql = "days_open ASC NULLS LAST, tech_priority(title) DESC, fit_score DESC, company_name ASC"
+        else:
+            rank_order = "j.fit_score DESC, j.days_open ASC NULLS LAST, j.job_hash"
+            order_sql = "company_name ASC" if sort == "company" else "fit_score DESC, days_open ASC, company_name ASC"
         source = f"""
             FROM (
                 SELECT j.rowid AS job_id, j.title, j.days_open, j.fit_score, j.company_name,
@@ -1537,11 +1556,11 @@ def api_companies(
         where.append("tier LIKE ?")
         params.append(f"{tier}%")
     if ats == "api":
-        where.append("ats_type != 'portal_only'")
+        where.append("ats_type != 'portal_only' AND check_status!='link_only'")
     elif ats == "portal_only":
-        where.append("ats_type = 'portal_only'")
+        where.append("(ats_type = 'portal_only' OR check_status='link_only')")
     elif ats:
-        where.append("ats_type = ?")
+        where.append("ats_type = ? AND check_status!='link_only'")
         params.append(ats)
     if has_jobs:
         where.append("visible_jobs_found > 0")
@@ -1553,7 +1572,7 @@ def api_companies(
     where_sql = " AND ".join(where)
     fields = "name, career_url" if picker else (
         "name, tier, domain, comp_band, market, career_url, ats_type, regions, "
-        "conns, recs, tracker_status, health_ok, fail_streak, last_checked_at"
+        "conns, recs, tracker_status, health_ok, fail_streak, last_checked_at, truncated, check_status"
     )
     offset = (page - 1) * page_size
     rows = cur.execute(

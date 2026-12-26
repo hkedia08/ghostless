@@ -483,6 +483,19 @@ class Database:
                            " THEN discovered_boards.last_seen_at ELSE excluded.last_seen_at END")
                     tx.run("DELETE FROM discovered_boards WHERE slug<>LOWER(slug)")
                 tx.run("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)", (version, iso_now()))
+            if SCHEMA_VERSION >= 7:
+                # Additive scheduler metadata under the migration lock. The v7 reader and
+                # rollback writer can still use their original tables and schema guard.
+                tx.run("""CREATE TABLE IF NOT EXISTS board_refresh_v1 (
+                    ats_type TEXT NOT NULL, company_slug TEXT NOT NULL, ats_slug TEXT NOT NULL,
+                    last_checked_at TEXT NOT NULL, check_status TEXT NOT NULL,
+                    cooldown_until TEXT, recovery_pending INTEGER NOT NULL, sweep_at TEXT,
+                    PRIMARY KEY(ats_type, company_slug),
+                    FOREIGN KEY(ats_type, company_slug) REFERENCES board_crawl_state(ats_type, company_slug)
+                        ON DELETE CASCADE)""")
+                tx.run("""CREATE TABLE IF NOT EXISTS crawl_pauses_v1 (
+                    provider TEXT NOT NULL, cluster TEXT NOT NULL, deadline TEXT NOT NULL,
+                    PRIMARY KEY(provider, cluster))""")
             if self.public_origin:
                 from .outcome_insights import OutcomeInsights
 

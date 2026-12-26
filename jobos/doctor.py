@@ -1,4 +1,4 @@
-"""Starter profile generator (`jobos init`) and 5-point diagnostics (`jobos doctor`)."""
+"""Starter profile generator (`jobos init`) and local diagnostics (`jobos doctor`)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from .db import DB_PATH, ROOT_DIR, get_conn, init_db
+from .db import MASTER_XLSX, ROOT_DIR, active_db_path, get_conn, init_db
 
 
 @dataclass(frozen=True)
@@ -30,8 +30,18 @@ def init_profile(*, force: bool = False) -> Path:
     return dst
 
 
+def scan_workbook_error() -> str | None:
+    if MASTER_XLSX.is_file():
+        return None
+    return (
+        "Missing master workbook for personal scans. Provide state/master_companies.xlsx, set "
+        "JOBOS_MASTER_XLSX, or configure paths.master_xlsx in jobos/profile.json. "
+        "Use `ghostless live` or `ghostless demo` without a workbook."
+    )
+
+
 def run_doctor() -> dict[str, Any]:
-    """Run 5 environment, database, profile, and optional-dependency checks."""
+    """Check the installation and distinguish guest use from personal scan readiness."""
     checks: list[DiagnosticCheck] = []
 
     py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
@@ -49,7 +59,7 @@ def run_doctor() -> dict[str, Any]:
             conn.close()
         if integrity == "ok":
             checks.append(
-                DiagnosticCheck("database", "OK", f"{DB_PATH} healthy ({companies} companies, {jobs} active jobs)")
+                DiagnosticCheck("database", "OK", f"{active_db_path()} healthy ({companies} companies, {jobs} active jobs)")
             )
         else:
             checks.append(DiagnosticCheck("database", "FAIL", f"SQLite quick_check failed: {integrity}"))
@@ -77,6 +87,12 @@ def run_doctor() -> dict[str, Any]:
         except Exception as exc:
             checks.append(DiagnosticCheck("profile", "FAIL", f"jobos/profile.json invalid JSON: {exc}"))
 
+    workbook_error = scan_workbook_error()
+    if workbook_error:
+        checks.append(DiagnosticCheck("workbook", "FAIL" if prof_path.exists() else "WARN", workbook_error))
+    else:
+        checks.append(DiagnosticCheck("workbook", "OK", "Personal scan master workbook found"))
+
     # Regional feeds check
     feeds = list((ROOT_DIR / "feeds").glob("careers*.json"))
     if feeds:
@@ -97,7 +113,9 @@ def run_doctor() -> dict[str, Any]:
             )
         )
 
+    ok = all(c.status != "FAIL" for c in checks)
     return {
-        "ok": all(c.status != "FAIL" for c in checks),
+        "ok": ok,
+        "scan_ready": ok and not workbook_error,
         "checks": [asdict(c) for c in checks],
     }
