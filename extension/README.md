@@ -1,5 +1,15 @@
 # Ghostless toolbar
 
+## Install in Chrome or Edge
+
+Open `chrome://extensions` or `edge://extensions`, enable Developer mode and choose
+**Load unpacked** → the repository's `extension` folder. The popup can disable
+badges or switch between the two hosted Ghostless origins. The extension needs
+a live index running this API. It does not sign in or submit applications.
+See [extension privacy](https://getghostless.vercel.app/privacy#chrome-extension).
+
+## Save a listing
+
 **Save job** uses the current listing. **Save link** uses a pasted public ATS link
 without requesting an X-Ray. Review the public title, company and optional location,
 then choose **Save job**. An exact X-Ray match can suggest a title and company;
@@ -17,6 +27,12 @@ under a different posting ID. It never infers an application from a visit or fil
 in Tracker to import. There is no automatic sync or upload. Applied markers are
 not exported. Export and remove entries to make space; no jobs are evicted.
 Treat downloaded copies separately from extension storage.
+
+Choose **Tracker → Import Chrome saves** in the live index and review the jobs.
+Imports do not fetch links, duplicate existing postings or overwrite private notes.
+When Discover finds the same ATS, board and posting ID, its stage opens the
+original Tracker entry. Local hiding follows that entry, even if the feed uses
+a different link format. The imported copy stays unverified and keeps its notes.
 
 ```json
 {"format":"ghostless-saved-jobs","version":1,"jobs":[{"title":"Engineer","company":"Example","url":"https://job-boards.greenhouse.io/example/jobs/42","location":"Remote"}]}
@@ -57,3 +73,6 @@ inserted before starting again. Jobs marked applied cannot be filled.
 Hosted Chromium coverage: `python -m pytest -q tests/test_extension_journey.py tests/test_ext_api.py`
 with Playwright installed. The journey uses routed synthetic pages, mocked Chrome
 APIs and fixture responses, not an installed extension or live application.
+
+For lookup limits and allowed extension origins, see the
+[extension API reference](https://github.com/hkedia08/ghostless/blob/main/docs/reference.md#browser-extension-api).
