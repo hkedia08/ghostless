@@ -508,11 +508,14 @@ def test_concurrent_jobs_reads_share_one_query_until_expiry_or_index_change(live
 
 
 def test_full_company_picker_window_includes_active_boards_past_200(live_index):
-    boards = load_public_catalog()[:202]
+    boards = [b for b in load_public_catalog() if not b.get("link_only")][:202]
     _persist_batch_results([(board, [_role(i, "India")], True) for i, board in enumerate(boards)])
     response = live_index.get("/api/companies?has_jobs=true&page_size=500").json()
     assert response["total"] == len(response["items"]) == 202
     assert {row["name"] for row in response["items"]} == {board["name"] for board in boards}
+    [link] = live_index.get("/api/companies?q=Coursera").json()["items"]
+    assert link["check_status"] == "link_only" and not link["jobs_found"]
+    assert "Search Coursera careers" in live_index.get("/companies").text
 
 
 def test_duplicate_cards_and_rss_keep_best_evidence_before_limits(live_index):

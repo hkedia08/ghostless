@@ -611,6 +611,48 @@ def test_challenge_pause_outlives_rejected_publication(shared, monkeypatch):
         assert result["boards_skipped"] == 1 and not result["boards_err"] and send.await_count == 1
 
 
+def test_scheduler_recovers_due_skip_without_waiting_for_full_scan(shared, monkeypatch):
+    from jobos import inventory
+
+    async def exercise():
+        db = history.get_history_db()
+        earlier = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=2)
+        with inventory._claim(db) as owner:
+            owner.pause("greenhouse", "", history._stamp(earlier + timedelta(minutes=1)))
+        with monkeypatch.context() as previous:
+            previous.setattr(live, "utc_now", lambda: history._stamp(earlier))
+            result = await crawl(lambda _: pytest.fail("premature request"), policy=CrawlPolicy(utc=lambda: earlier))
+        assert result["published"] and result["boards_skipped"] == 1
+        original = live.refresh_live_index
+        finished = asyncio.Event()
+        scopes = []
+
+        async def scheduled(*, owner, **kwargs):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, json=postings(1))),
+                                         trust_env=False) as client:
+                result = await original(owner=owner, client=client, **kwargs)
+            scopes.append(result["scope"])
+            finished.set()
+            return result
+
+        monkeypatch.setattr(inventory, "POLL_SECONDS", .05)
+        monkeypatch.setattr(live, "refresh_live_index", scheduled)
+        task = asyncio.create_task(live.live_index_background_loop(interval_hours=6, snapshot_age=120))
+        try:
+            await asyncio.wait_for(finished.wait(), 5)
+            version = live.LIVE_INDEX_STATE["inventory"]
+            assert scopes == ["catch_up"] and version["revision"] == 2
+            assert version["last_sweep_at"] == history._stamp(earlier) and version["next_recovery_at"] is None
+            assert version["complete_boards"] == 1 and not version["skipped_boards"]
+        finally:
+            task.cancel()
+            await task
+
+    with TestClient(app) as client:
+        asyncio.run(exercise())
+        check_inventory(client, 1)
+
+
 def test_follower_source_warning_matches_owner_and_zero_is_authoritative(shared, monkeypatch, tmp_path):
     from jobos.saas import alerts
 

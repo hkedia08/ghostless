@@ -472,8 +472,8 @@ def test_rejection_after_four_pages_logs_only_status_and_does_not_publish_prefix
     source, jobs, ok = asyncio.run(wd.fetch_board(BOARD, policy, asyncio.Semaphore(1)))
     assert not ok and not jobs and not source["truncated"] and offsets == [0, 20, 40, 60, 80]
     stats = policy.metrics()["workday"]
-    assert stats["http_statuses"] == {"403": 1} and stats["failed"] == 1 and not stats["partial"]
     assert "reason=rejected validated=80 status=403" in caplog.text
+    assert stats["http_statuses"] == {"403": 1} and stats["failed"] == 1 and not stats["partial"]
     assert not any(text in caplog.text for text in ("private-marker", "192.0.2.1", "myworkdayjobs", "Software Engineer"))
 
 
@@ -733,6 +733,7 @@ def test_mixed_workday_cluster_outage_counts_only_requested_boards(live_env, mon
     result = asyncio.run(live.refresh_live_index(policy=_policy()))
     assert len(calls) == len(set(calls)) == 23
     metrics = result["by_ats"]["workday"]
+    assert metrics["boards_err"] == 19 and metrics["skipped"] == 12
     assert metrics["total"] == 35 and metrics["attempted"] == 23 and not metrics["retries"]
     assert metrics["http_statuses"] == {"403": 19} and not metrics["last_good_at"]
     assert (metrics["complete"], metrics["partial"], metrics["failed"], metrics["skipped"]) == (0, 4, 19, 12)

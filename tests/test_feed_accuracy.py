@@ -100,7 +100,7 @@ def test_unverified_board_preserves_observations_not_new_badges_or_alerts(live_e
 
 
 def test_careers_only_retains_old_evidence_without_ats_checks_or_alerts(live_env, monkeypatch, tmp_path):
-    assert COURSERA["link_only"] and "url" not in COURSERA
+    assert COURSERA.get("link_only") is True and "url" not in COURSERA
     catalog = tmp_path / "boards.json"
     catalog.write_text(json.dumps({"boards": [COURSERA]}))
     first = history._stamp(datetime.now(UTC) - timedelta(hours=1))
