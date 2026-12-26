@@ -1,24 +1,21 @@
-# Ghostless v3 — Job search without a login, with an optional synced Workspace
+# Ghostless 3.3.0 — Search employer job boards without signing in
 
-[![Live App](https://img.shields.io/badge/live%20index-314%20ATS%20boards-0a84ff.svg)](https://getghostless.vercel.app)
+[![Employer boards](https://img.shields.io/badge/catalog-314%20ATS%20boards-0a84ff.svg)](https://github.com/hkedia08/ghostless/blob/main/feeds/public_index.json)
 [![Live Freshness Report](https://getghostless.vercel.app/report/badge.svg)](https://getghostless.vercel.app/report)
-[![Optional OIDC accounts](https://img.shields.io/badge/OIDC-optional%20accounts-215bd7.svg)](docs/accounts.md)
-[![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-336791.svg)](docs/accounts.md#configuration)
-[![HSTS and CSP](https://img.shields.io/badge/security-HSTS%20%2B%20CSP-23734b.svg)](docs/accounts.md#custom-domain-and-branded-entra-external-id)
 [![PyPI](https://img.shields.io/pypi/v/ghostless.svg)](https://pypi.org/project/ghostless/)
-[![Watch 54s Launch Demo](https://img.shields.io/badge/YouTube-54s%20Launch%20Demo-ff0000.svg)](https://youtu.be/4lV5uaWrlj0)
-[![Listed in ToolIndex](https://toolindex.org/badges/toolindex.svg)](https://toolindex.org/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-30d158.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-30d158.svg)](https://github.com/hkedia08/ghostless/blob/main/LICENSE)
 
-**[Search live openings](https://getghostless.vercel.app)** · [Check Any Job URL](https://getghostless.vercel.app/check) · [Internships Radar](https://getghostless.vercel.app/internships) · [Live Report](https://getghostless.vercel.app/report) · [Pricing](https://getghostless.vercel.app/pricing) · [Privacy](https://getghostless.vercel.app/privacy) · [Terms](https://getghostless.vercel.app/terms)
+**New job or just an update?** Ghostless reads listings directly from 314 employer boards across Greenhouse, Ashby, Lever, SmartRecruiters and Workday. Ghost X-Ray separates the employer’s posting and update dates from when Ghostless first saw the listing and last verified it in the feed. Coverage depends on successful refreshes. Dates alone cannot prove active hiring or a ghost job.
 
-**Search as a guest.** No sign-in, install or résumé required. Ghostless covers 314 employer boards across Greenhouse, Ashby, Lever, SmartRecruiters and Workday. Check listing dates with Ghost X-Ray, match résumé keywords locally and track roles in your browser. Coverage depends on successful refreshes. Date signals are heuristics, not proof of active hiring or a ghost job. **Direct Apply** opens the employer’s listing; Ghostless never submits applications.
+**In 3.3.0 (Journey)**, filter by experience and disclosed pay, compare résumé keywords locally, and track interviews, follow-ups and offers in your browser. No résumé is required to search. **Direct Apply** opens the employer’s listing; Ghostless never submits applications.
 
-**Sync across devices.** When [OIDC customer accounts](docs/accounts.md) are enabled, save Scouts and track roles and notes in your Workspace. If two devices edit the same role, you choose which version to keep. Opt in to background checks for new matches in your inbox, and separately to transactional email digests via Azure Communication Services (ACS), Resend or SMTP.
+**[Search the hosted site](https://getghostless.vercel.app)** without installing anything, or **[install Ghostless from PyPI](https://pypi.org/project/ghostless/)**. The site is deployed separately and may differ from the package. PyPI shows the latest published version.
 
-**Run Ghostless as a standalone service.** Hosted accounts use a dedicated PostgreSQL 16 database. Ghostless serves a Content Security Policy (CSP) and sends HSTS over HTTPS. [Free and Pro tiers](docs/accounts.md#plans-and-billing) support Stripe, Razorpay or Paddle. **Billing is off unless configured.** Filtered RSS feeds and the MCP server work without an account.
+![Ghostless 3.3.0 Discover in dark mode, with filtered job listings beside the selected role’s Ghost X-Ray history](https://raw.githubusercontent.com/hkedia08/ghostless/main/docs/assets/ghostless-discover-3.3.0.jpg)
 
-![Ghostless — Direct Company ATS Job Search](docs/assets/ghostless-ui.png)
+*The jobs, dates and pay in this screenshot are illustrative, not verified openings or compensation.*
+
+[Check a job URL](https://getghostless.vercel.app/check) · [Internships Radar](https://getghostless.vercel.app/internships) · [Live Report](https://getghostless.vercel.app/report) · [Pricing](https://getghostless.vercel.app/pricing) · [Privacy](https://getghostless.vercel.app/privacy) · [Terms](https://getghostless.vercel.app/terms)
 
 ---
 
@@ -34,6 +31,16 @@ and local résumé matching. **Tracker** holds your applications in this browser
 **Insights** opens the Ghost Index and links to the report. **Profile** brings
 together appearance, saved searches, alerts and optional Workspace settings.
 Check URL, Internships, company search and filtered exports are under **Tools**.
+
+**Sync across devices.** When [OIDC customer accounts](https://github.com/hkedia08/ghostless/blob/main/docs/accounts.md) are enabled, save Scouts and track roles and notes in your Workspace. If two devices edit the same role, you choose which version to keep. Opt in to background checks for new matches in your inbox, and separately to transactional email digests via Azure Communication Services (ACS), Resend or SMTP.
+
+**Run Ghostless as a standalone service.** Hosted accounts use a dedicated PostgreSQL 16 database. Ghostless serves a Content Security Policy (CSP) and sends HSTS over HTTPS. [Free and Pro tiers](https://github.com/hkedia08/ghostless/blob/main/docs/accounts.md#plans-and-billing) support Stripe, Razorpay or Paddle. **Billing is off unless configured.** Filtered RSS feeds and the MCP server work without an account.
+
+[![Optional OIDC accounts](https://img.shields.io/badge/OIDC-optional%20accounts-215bd7.svg)](https://github.com/hkedia08/ghostless/blob/main/docs/accounts.md)
+[![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-336791.svg)](https://github.com/hkedia08/ghostless/blob/main/docs/accounts.md#configuration)
+[![HSTS and CSP](https://img.shields.io/badge/security-HSTS%20%2B%20CSP-23734b.svg)](https://github.com/hkedia08/ghostless/blob/main/docs/accounts.md#custom-domain-and-branded-entra-external-id)
+[![Watch 54s Launch Demo](https://img.shields.io/badge/YouTube-54s%20Launch%20Demo-ff0000.svg)](https://youtu.be/4lV5uaWrlj0)
+[![Listed in ToolIndex](https://toolindex.org/badges/toolindex.svg)](https://toolindex.org/)
 
 ---
 
@@ -138,11 +145,11 @@ After a check, **Copy RSS link for these criteria** copies `/api/scout/feed.xml?
 
 ### Optional accounts (synced workspace and Scout inbox)
 
-Guest use never needs an account. Operators can enable optional sign-in through OpenID Connect, host-only sessions and a dedicated account database. Signed-in users get saved Scouts, an in-app inbox of new verified matches (on for new accounts, pausable at onboarding), synced tracked roles with private notes and conflict handling, opt-in aggregate usage metrics, feedback, JSON export and confirmed deletion. Signing in never imports guest browser data. Accounts stay disabled unless `SAAS_ENABLED=1` and every `SAAS_*` setting is valid. See [docs/accounts.md](docs/accounts.md) for setup, privacy and limits.
+Guest use never needs an account. Operators can enable optional sign-in through OpenID Connect, host-only sessions and a dedicated account database. Signed-in users get saved Scouts, an in-app inbox of new verified matches (on for new accounts, pausable at onboarding), synced tracked roles with private notes and conflict handling, opt-in aggregate usage metrics, feedback, JSON export and confirmed deletion. Signing in never imports guest browser data. Accounts stay disabled unless `SAAS_ENABLED=1` and every `SAAS_*` setting is valid. See [docs/accounts.md](https://github.com/hkedia08/ghostless/blob/main/docs/accounts.md) for setup, privacy and limits.
 
-Ghostless serves `/pricing`, `/privacy` and `/terms` without sign-in. Billing (Stripe, Razorpay or Paddle) and Scout email digests (Azure Communication Services, Resend or SMTP) are **off by default**. With billing on, Free includes 3 Scouts and 50 tracked roles; Pro includes 25 and 500, priority JSON export and optional digests. Billing-off installations keep 10 Scouts and 500 roles. See [operator setup](docs/accounts.md) for the custom domain, branded Entra External ID, provider keys, verified webhooks and delivery settings.
+Ghostless serves `/pricing`, `/privacy` and `/terms` without sign-in. Billing (Stripe, Razorpay or Paddle) and Scout email digests (Azure Communication Services, Resend or SMTP) are **off by default**. With billing on, Free includes 3 Scouts and 50 tracked roles; Pro includes 25 and 500, priority JSON export and optional digests. Billing-off installations keep 10 Scouts and 500 roles. See [operator setup](https://github.com/hkedia08/ghostless/blob/main/docs/accounts.md) for the custom domain, branded Entra External ID, provider keys, verified webhooks and delivery settings.
 
-The [employer insights preview](docs/accounts.md#employer-insights-isolated-preview)
+The [employer insights preview](https://github.com/hkedia08/ghostless/blob/main/docs/accounts.md#employer-insights-isolated-preview)
 is **off by default** and restricted to a loopback Workspace with synthetic data.
 It never mines Tracker or turns on with metrics or email. Each report requires
 separate consent. Only closed-month invitation wait bands with at least 10
@@ -205,14 +212,16 @@ module imports the same versioned URL. Unversioned requests revalidate with ETag
 
 ### Run Locally (Python)
 
+Use Python 3.11 or newer in a virtual environment. Install the latest published
+version with `python -m pip install --upgrade ghostless`, or install this checkout
+from the repository root with `python -m pip install -e ".[dev]"`. Then choose a mode:
+
 ```bash
-pip install -e ".[dev]"
-
-# Launch Live Public Index (314 verified ATS boards, zero PII)
-ghostless live
-
-# Or launch instant offline synthetic demo
+# Try the offline demo with illustrative listings
 ghostless demo
+
+# Or start a live index using the 314-board catalog
+ghostless live
 
 # Or run full personal local radar + safe Playwright autofill
 ghostless init
@@ -223,7 +232,7 @@ ghostless serve --host 127.0.0.1 --port 8765
 
 ### Run with Docker
 
-The [image workflow](.github/workflows/docker-publish.yml) builds `Dockerfile` on pushes to `main`
+The [image workflow](https://github.com/hkedia08/ghostless/blob/main/.github/workflows/docker-publish.yml) builds `Dockerfile` on pushes to `main`
 or a manual run on `main`. It publishes `ghcr.io/hkedia08/ghostless:latest` and
 `ghcr.io/hkedia08/ghostless:sha-<full-commit-sha>` with the built-in GitHub Actions token.
 After the first publish, check **Package settings → Change visibility → Public**. A public
@@ -292,8 +301,8 @@ five seconds, prioritizing missing boards while restored
 listings stay available. With the scheduler enabled and no listings to restore, reports show
 `503` with `Cache-Control: no-store` during that delay and the first crawl.
 An unavailable history database does not replace local results.
-For a hosted upgrade or rollback, follow the [writer drain and pool gates](docs/accounts.md#live-replica-transition).
-See [observation definitions and sample gates](docs/data-dictionary.md).
+For a hosted upgrade or rollback, follow the [writer drain and pool gates](https://github.com/hkedia08/ghostless/blob/main/docs/accounts.md#live-replica-transition).
+See [observation definitions and sample gates](https://github.com/hkedia08/ghostless/blob/main/docs/data-dictionary.md).
 
 `/companies` and `/check` accept a company name or HTTPS careers link. Only
 constructed endpoints on the four public ATS hosts are checked. No submitted
@@ -341,7 +350,7 @@ the latest board check attempt, not successful publication or proof of freshness
   searches without pings; a filter can ping without a query. Do not add these
   counts. `saved_search_events` counts pings after saving a new browser-local
   search, not guest tracker saves, current saved items or [opt-in Workspace
-  activity](docs/accounts.md). Neither counter includes historical pings from
+  activity](https://github.com/hkedia08/ghostless/blob/main/docs/accounts.md). Neither counter includes historical pings from
   before it joined the daily rollups.
 - Only same-event outcomes support percentages: `zero_result_rate_pct` for
   searches and `company_request_found_pct` for requests returning `found`
@@ -382,7 +391,7 @@ Open `chrome://extensions` or `edge://extensions`, enable Developer mode and cho
 **Load unpacked** → the repository's `extension` folder. The popup can disable
 badges or switch between the two hosted Ghostless origins. The extension needs
 a live index running this API. It does not sign in or submit applications.
-See [extension privacy](jobos/ui/privacy.html#chrome-extension).
+See [extension privacy](https://getghostless.vercel.app/privacy#chrome-extension).
 
 On direct HTTPS listings from Greenhouse, Lever, Ashby and SmartRecruiters,
 review and save up to 100 jobs locally. **Mark applied** is a manual reminder
@@ -398,7 +407,7 @@ a different link format. The imported copy stays unverified and keeps its notes.
 For supported Greenhouse and Lever forms only, **Review contact fill** lets you
 enter contact details for this review and approve individual empty fields.
 The employer page can read filled values immediately. Check and submit the
-application yourself. See [supported forms and export format](extension/README.md).
+application yourself. See [supported forms and export format](https://github.com/hkedia08/ghostless/blob/main/extension/README.md).
 
 The service worker sends visible listing fields to `/api/ext/lookup` in batches
 of up to 25 (16 KiB, 60 requests/minute/IP). Matching uses the public snapshot:
@@ -427,7 +436,7 @@ the extension keeps at most 10,000 active rate-limit keys, separate from account
 | `GET /report`, `GET /api/report` | Listing-age study, platform comparisons and top-ten employer lists (10+ roles and known dates). |
 | `GET /api/ghost-index.csv` | Full company-level report CSV, including both flagged counts and shares, without role-level or account data. |
 | `GET /report/card.png`, `GET /companies/{slug}/card.png` | 1200×630 share cards rendered locally, cached per snapshot and reusable by social previews. |
-| `GET /api/feed.xml` | RSS 2.0 with query, location, company, freshness and [public discovery filters](#discovery-filters). |
+| `GET /api/feed.xml` | RSS 2.0 with query, location, company, freshness and [public discovery filters](https://github.com/hkedia08/ghostless/blob/main/README.md#discovery-filters). |
 | `GET /api/scout/snapshot` | One consistent snapshot of up to 1,000 recently indexed listings with source health for browser Scout |
 | `GET /api/scout/feed.xml` | Stateless Scout RSS 2.0 feed (`required`, `preferred`, `excluded`, `freshness`, `limit`) |
 | `GET /api/scout/plan/status` & `POST /api/scout/plan` | Optional server AI criteria proposal; disabled unless `GHOSTLESS_AI_*` env vars are set |
@@ -500,7 +509,7 @@ Set `GHOSTLESS_WEBHOOK_URL` (HTTPS Slack, Discord, Telegram, or JSON webhook) fo
 
 `PUBLIC_BASE_URL` sets the canonical HTTP(S) base URL for HTML, social previews, badges,
 guest alerts, RSS, JSON-LD and the sitemap. It falls back to `SAAS_PUBLIC_ORIGIN`, then
-`https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io`.
+the built-in public origin.
 Trailing slashes are removed; invalid URLs, non-HTTP(S) schemes, credentials,
 queries, and fragments raise a configuration error. Set this on the backend to
 the single preferred public origin, not separately to each mirror. Optional
@@ -511,9 +520,8 @@ not the last successful ATS crawl or a job publication date.
 `vercel.json` removes a trailing slash on public navigation pages, company
 profiles and regional job hubs with a same-origin 308, retaining query strings.
 The redirects do not apply to APIs, sign-in, static assets or arbitrary paths.
-The proxy still rewrites `/` and nested paths (including APIs, RSS and CSV)
-to the fixed persistent Azure index at
-`https://ghostless.whitebeach-f6053e4d.centralindia.azurecontainerapps.io`.
+The proxy rewrites `/` and nested paths (including APIs, RSS and CSV)
+to the persistent Azure index configured in `vercel.json`.
 The Azure hop is a rewrite, not a redirect: browser-local searches, tracker and resume remain
 on the visitor's Vercel origin. Existing Vercel browser data is not migrated to or
 deleted from another origin. An upstream failure stays a failure; no demo jobs or
@@ -552,12 +560,12 @@ Validation reasons distinguish `invalid_total`, `changed_total`, `invalid_offset
 `invalid_count`, `invalid_path`, `invalid_title` and `unexpected_encoding`.
 Other invalid input is classified by stage, without recording the rejected value.
 Count only terminal records as exhausted checks. A terminal error may leave
-usable observations from earlier pages; see the [coverage rules](docs/data-dictionary.md).
+usable observations from earlier pages; see the [coverage rules](https://github.com/hkedia08/ghostless/blob/main/docs/data-dictionary.md).
 `30+d` is a lower bound, never an inferred publication date.
 The report excludes incomplete and failed checks from company rankings and
 platform comparisons. Company and region cards and public RSS collapse duplicate
 titles at the same company and location before applying display limits.
-See the [data dictionary](docs/data-dictionary.md) for scope and evidence definitions.
+See the [data dictionary](https://github.com/hkedia08/ghostless/blob/main/docs/data-dictionary.md) for scope and evidence definitions.
 
 ## Customer-journey regression checks
 
