@@ -20,7 +20,8 @@ instead, stop the demo with `Ctrl+C` and run `ghostless live`.
 
 *Discover in [Ghostless 3.3.0](https://github.com/hkedia08/ghostless/releases/tag/v3.3.0). The jobs, dates and pay shown are illustrative.*
 
-The hosted site updates separately from the [Python package](https://pypi.org/project/ghostless/) and may have different features.
+The hosted site, the [Python package](https://pypi.org/project/ghostless/) ([latest release](https://github.com/hkedia08/ghostless/releases/latest))
+and this `main` branch update separately, so their features can differ.
 
 ## Find a job and check its history
 
@@ -47,8 +48,9 @@ if the employer omits that information. [See filter examples and limits](https:/
 
 The [catalog](https://github.com/hkedia08/ghostless/blob/main/feeds/public_index.json) lists 314 employers:
 313 automated feeds on Greenhouse, Ashby, Lever, SmartRecruiters and Workday,
-plus a [careers link for Coursera](https://careers.coursera.com/jobs/search/careers). Coverage varies by feed.
-[Browse companies](https://getghostless.vercel.app/companies) · [Browse by region](https://getghostless.vercel.app/jobs) · [View the listing-age report](https://getghostless.vercel.app/report)
+plus a [careers link for Coursera](https://careers.coursera.com/jobs/search/careers). A listed feed isn’t
+guaranteed to work: any board can fail or return partial results on a given crawl.
+[Index status (JSON)](https://getghostless.vercel.app/healthz) · [Browse companies](https://getghostless.vercel.app/companies) · [Browse by region](https://getghostless.vercel.app/jobs) · [View the listing-age report](https://getghostless.vercel.app/report)
 
 ## What stays in your browser
 
@@ -63,7 +65,7 @@ require separate confirmation. [Privacy](https://getghostless.vercel.app/privacy
 ## Guides and tools
 
 - Repeat a search with [Career Scout](https://github.com/hkedia08/ghostless/blob/main/docs/job-search.md#career-scout) or [subscribe via RSS](https://github.com/hkedia08/ghostless/blob/main/docs/job-search.md#scout-rss-feed).
-- Save listings with the [Chrome and Edge extension](https://github.com/hkedia08/ghostless/blob/main/extension/README.md) and import them into Tracker.
+- Save listings with the [Chrome and Edge extension](https://github.com/hkedia08/ghostless/blob/main/extension/README.md) (load it unpacked from this repository) and import them into Tracker.
 - Run Ghostless with the [Python CLI](https://github.com/hkedia08/ghostless/blob/main/docs/reference.md#python-and-cli) or [Docker](https://github.com/hkedia08/ghostless/blob/main/docs/reference.md#docker).
 - Query the [HTTP API](https://github.com/hkedia08/ghostless/blob/main/docs/reference.md#http-api) or connect `ghostless-mcp` for [six read-only tools](https://github.com/hkedia08/ghostless/blob/main/docs/reference.md#mcp-setup).
 - [Host your own index](https://github.com/hkedia08/ghostless/blob/main/docs/operations.md) and review the [upgrade and rollback checks](https://github.com/hkedia08/ghostless/blob/main/docs/accounts.md#live-replica-transition).

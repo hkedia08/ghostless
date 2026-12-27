@@ -229,7 +229,7 @@ Account request bodies are limited to 64 KiB. Login and export rate limits are p
 
 ## Inbox behaviour and limits
 
-- Background checks are **off for new accounts**. Users turn them on with an explicit choice in onboarding, when saving a scout, from the inbox or scouts banner, or in Profile & data. Accounts created before this default keep their stored choice. While checks are off (or a scout is paused) a saved scout is not checked at all: no baseline is recorded, the UI labels it "Checks off" or "Paused" and says how to turn checks on, and manual checks return `409` with that guidance.
+- Background checks are **on for new accounts**. Users can pause them during onboarding or in Profile & data, and turn them back on there, when saving a scout, or from the inbox or scouts banner. Existing accounts keep their stored choice. While checks are off (or a scout is paused) a saved scout is not checked at all: no baseline is recorded, the UI labels it "Checks off" or "Paused" and says how to turn checks on, and manual checks return `409` with that guidance.
 
 - A scout's first check records a **baseline** of current matches without notifying. Later checks add only listings not seen before (deduplicated per account).
 - Only listings from **source-verified** boards are added. Listings from boards whose last check failed or is unknown are skipped and not marked as seen, so they are reconsidered once the source recovers. Status shows `partial` when this happens.
