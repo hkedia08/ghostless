@@ -47,6 +47,9 @@ def test_cold_refresh_last_good_failure_and_recovery(publication, monkeypatch):
         _publish()
         assert client.get("/readyz").status_code == 200
         assert client.get("/healthz").json()["status"] == "refreshing"
+        from jobos import __version__
+        from jobos.http_policy import asset_version
+        assert client.get("/healthz").json()["release"] == {"version": __version__, "assets": asset_version()}
         monkeypatch.setitem(live.LIVE_INDEX_STATE, "running", False)
         monkeypatch.setitem(live.LIVE_INDEX_STATE, "last_error", "private-upstream-error")
         publication["synchronized"] = False

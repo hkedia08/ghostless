@@ -121,7 +121,7 @@ def test_guest_matches_and_profile_work_from_public_pages(browser_app):
     profile.get_by_role("button", name="Search filters").click()
     expect(page.locator("#filtersPanel[open] > summary")).to_be_focused()
     page.locator("#searchInput").fill("Ledger")
-    expect(page.locator("#resultMeta")).to_have_text("1 matching roles")
+    expect(page.locator("#resultMeta")).to_have_text("1 matching role")
     page.evaluate("navigator.clipboard.writeText = async text => { window.feed = text; }")
     page.locator("#toolbox > summary").click()
     page.get_by_role("button", name="Copy filtered RSS feed").click()

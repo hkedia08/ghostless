@@ -317,6 +317,12 @@ table.ghost-tbl tbody tr:hover { background: var(--surface-hover); }
 #sheet:has(.evidence-receipt) .sheet-sub { font-size: 13px; color: var(--text-2); margin-top: 6px; }
 .evidence-receipt { --well: var(--receipt-paper); display: flex; flex-direction: column; color: var(--text); }
 .receipt-meta { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; padding-bottom: 18px; }
+.employer-context { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0 0 14px; font-size: 12px; line-height: 1.4; }
+.employer-context div { display: flex; gap: 6px; min-width: 0; }
+.employer-context dt { color: var(--text-2); flex: none; }
+.employer-context dt::after { content: ":"; }
+.employer-context dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+#inspector .employer-context { margin: 8px 0 10px; }
 .receipt-status {
   --tone: var(--text-2);
   display: grid; gap: 3px; margin: 0 0 18px; padding: 2px 0 2px 14px;
@@ -391,6 +397,12 @@ textarea.resume-area:focus, textarea.notes-area:focus { border-color: var(--blue
 .journey-note { font-size: 13px; line-height: 1.6; color: var(--text-2); margin: 0 0 12px; }
 .card-actions > .pill-btn, .card-foot > .pill-btn, .journey-note .pill-btn { min-height: 44px; }
 .listing-evidence { margin: 10px 0 0; font-size: 12px; line-height: 1.5; color: var(--text-2); }
+.hidden-receipt {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 0 10px; padding: 8px 14px;
+  border: 1px dashed var(--hairline-strong); border-radius: var(--radius-md); color: var(--text-2); font-size: 13px;
+}
+.hidden-receipt > span { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+.hidden-receipt .pill-btn { min-height: 44px; }
 
 /* Dynamic Pill Toast */
 .toast {

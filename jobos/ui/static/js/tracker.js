@@ -27,6 +27,12 @@ export function openTrackedRole(hash) {
   else toast('This role is no longer in Tracker.');
 }
 
+export function openTrackerFilter(key) {
+  filter = Object.hasOwn(FILTERS, key) ? key : 'ALL';
+  switchView('tracker');
+  document.querySelector(`[data-journey-filter="${filter}"]`)?.focus({preventScroll: true});
+}
+
 // A reminder is a local calendar day, not an ATS timestamp or an alarm.
 function localDay() {
   const today = new Date();
@@ -43,7 +49,11 @@ function reminder(entry, today) {
 function trackerRow([hash, entry], duplicate, today) {
   const {job, status, chromeSave} = entry;
   const hidden = status === 'SKIPPED';
-  const next = hidden ? (isTracked(entry.hiddenFrom) ? entry.hiddenFrom : 'SAVED') : NEXT[status];
+  // Unhiding returns a role to where it was hidden from: its earlier stage, or untracked in Openings.
+  const restore = hidden && isTracked(entry.hiddenFrom) ? entry.hiddenFrom : null;
+  const next = hidden ? restore || 'NEW' : NEXT[status];
+  const advance = hidden ? (restore ? `Unhide · back to ${STAGES[restore].toLowerCase()}` : 'Unhide · show in Openings')
+    : next && `Mark ${STAGES[next].toLowerCase()}`;
   const title = esc(job?.title || 'Listing details unavailable');
   const company = esc(job?.company_name);
   const place = esc(displayLocation(job?.location));
@@ -64,12 +74,15 @@ function trackerRow([hash, entry], duplicate, today) {
         ${Object.entries(STAGES).map(([value, name]) =>
           `<option value="${value}" ${status === value ? 'selected' : ''}>${name}</option>`).join('')}
       </select>
-      ${next ? `<button type="button" class="pill-btn primary" data-action="advance" data-set-status="${next}">${hidden ? 'Restore to' : 'Mark'} ${STAGES[next].toLowerCase()}</button>` : ''}
+      ${next ? `<button type="button" class="pill-btn primary" data-action="advance" data-set-status="${next}"
+        ${hidden ? 'aria-description="Notes stay on this browser."' : ''}>${advance}</button>` : ''}
       <details class="job-more">
         <summary data-action="more" aria-label="More actions for ${label}"><span aria-hidden="true">⋯</span></summary>
         <div class="more-actions">
-          ${!hidden ? '<button class="pill-btn" data-set-status="SKIPPED" title="Hide role">Hide role</button>' : ''}
-          ${status !== 'SAVED' ? '<button class="pill-btn" data-set-status="NEW">Remove from Tracker</button>' : ''}
+          ${!hidden ? '<button class="pill-btn" data-set-status="SKIPPED" title="Hide role">Hide role</button>'
+            : !restore ? '<button class="pill-btn" data-set-status="SAVED">Unhide and save</button>' : ''}
+          ${hidden && restore ? '<button class="pill-btn" data-set-status="NEW">Unhide without tracking</button>'
+            : status !== 'SAVED' && !hidden ? '<button class="pill-btn" data-set-status="NEW">Remove from Tracker</button>' : ''}
           ${indexed ? `<a class="pill-btn" href="${esc(referrerUrl(job.company_name, job.location))}" target="_blank" rel="noopener noreferrer">Referrer ${ICON.ext}</a>` : ''}
           ${indexed && W.authed ? `<button class="pill-btn" data-ws="track" data-job="${key}">Track in workspace</button>` : ''}
         </div>

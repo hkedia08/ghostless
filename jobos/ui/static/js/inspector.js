@@ -1,6 +1,6 @@
 import { S, esc, pingEvent } from './core.js';
 import {
-  atsLabel, earlierListing, freshnessBadge, hasAtsDate, historySignals, isExampleJob, listingAge, listingLinks, locationLabel,
+  atsLabel, earlierListing, employerContext, freshnessBadge, hasAtsDate, historySignals, isExampleJob, listingAge, listingLinks, locationLabel,
   monogram, observationHistory, paySummary, salaryLabel, sourceCheckExplanation, sourceCheckNote
 } from './feeds-metrics.js';
 import { getLocalStatus, savedComparison, trackerKey } from './storage.js';
@@ -49,12 +49,13 @@ function showInspector(panel, job) {
       </div>
       <h3 aria-live="polite">${esc(job.title)}</h3>
       <div class="comp-row">${locationLabel(job)}</div>
+      ${employerContext(job)}
       <div class="job-signals">${freshnessBadge(job)}${salaryLabel(job, true)}</div>
       ${listingTimeline(job, !earlierListing(job))}
       <p class="inspector-note">${esc(note || 'Verified in the feed, not a guarantee of hiring.')}
         ${reference ? `Posting reference: ${esc(reference)}.` : ''} ${fallback}</p>
       <div class="inspector-actions">
-        ${href ? `<a class="pill-btn${review ? '' : ' primary'}" href="${href}" target="_blank" rel="noopener noreferrer" data-event="apply">${review ? label : 'Direct Apply'} ↗</a>`
+        ${href ? `<a class="pill-btn${review ? '' : ' primary'}" href="${href}" target="_blank" rel="noopener noreferrer" data-event="apply">${review ? label : 'Direct Apply'} <span aria-hidden="true">↗</span><span class="sr-only"> (opens in a new tab)</span></a>`
           : '<span>Link unavailable</span>'}
         ${W.authed ? `<button class="pill-btn" data-ws="track" data-job="${esc(job.job_hash)}" title="Save to Workspace">Save / Track</button>`
           : trackedStageButton(key, key !== job.job_hash) || `<button class="pill-btn" data-inspector-save aria-pressed="${saved}" title="Save on this browser">${saved ? 'Saved locally' : 'Save / Track'}</button>`}

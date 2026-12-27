@@ -219,3 +219,21 @@ def test_activity_counts_requisitions_not_preview_cards_and_withholds_failed_his
     seo.rebuild_seo_snapshot()
     failed = live_index.get("/companies/stripe").text
     assert "Recent listing activity unavailable" in failed and "3 first seen" not in failed
+
+@pytest.mark.parametrize("width", [390, 1366])
+def test_detail_labels_employer_context_once_without_a_match_claim(browser_app, width):
+    page, _ = browser_app
+    page.set_viewport_size({"width": width, "height": 860})
+    _open(page, _listing(domain="ML Model Inference <b data-probe>x</b>", department="Brand", title="Brand Designer"))
+    if width < 1024:
+        page.locator('[data-job="evidence"]').get_by_role("button", name="Date evidence").click()
+    panel = page.locator("#sheet" if width < 1024 else "#inspector")
+    context = panel.get_by_label("Listing context, not job requirements")
+    expect(context).to_have_count(1)
+    expect(context.locator("dt")).to_have_text(["Employer industry", "Department"])
+    expect(context.locator("dd")).to_have_text(["ML Model Inference <b data-probe>x</b>", "Brand"])
+    expect(panel.locator("[data-probe]")).to_have_count(0)
+    expect(panel.get_by_text("Brand", exact=True)).to_have_count(1)
+    expect(context).not_to_contain_text("match")
+    context.evaluate("el => el.closest('#sheet, #inspector').getAnimations({subtree: true}).forEach(a => a.finish())")
+    assert context.evaluate("el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth")

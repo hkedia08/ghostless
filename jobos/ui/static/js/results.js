@@ -120,6 +120,14 @@ function loadingRows(message) {
   return `<div class="loading-rows" role="status"><span class="sr-only">${esc(message)}</span></div>`;
 }
 
+function hiddenReceipt(hide) {
+  return `<div class="hidden-receipt" role="status">
+    <span>Hidden <strong>${esc(hide.title)}</strong> on this browser.</span>
+    <button type="button" class="pill-btn" data-command="undo-hide">Undo</button>
+    <button type="button" class="text-action" data-command="view-hidden">View hidden roles</button>
+  </div>`;
+}
+
 function renderPager(totalPages) {
   return `<div class="pager tnum">
     <span>Page ${S.page} of ${totalPages}</span>
@@ -197,6 +205,7 @@ export async function renderMain(preferredHash, {reusePage = false} = {}) {
       if (request === renderRequest) m.removeAttribute('aria-busy');
     }
     if (request !== renderRequest) return;
+    S.openingsQuery = qs.toString();
     if (res.mode && res.mode !== S.mode) {
       S.mode = res.mode;
       renderDock();
@@ -229,17 +238,23 @@ export async function renderMain(preferredHash, {reusePage = false} = {}) {
     const rm = document.getElementById('resultMeta');
     if (rm) {
       const suffix = S.resumeText && S.sort === 'match' ? ' · Ranked by local resume keywords' : S.sort === 'match' ? ' · No resume loaded; showing recent dates first' : '';
-      const counts = local || hidden ? ` before local filters · ${items.length} shown, ${hidden} hidden on this page` : '';
-      rm.textContent = `${res.total.toLocaleString()} matching roles${S.company ? ' at ' + S.company : ''}${counts}${suffix}`;
+      const counts = local ? ` before local filters · ${items.length} shown, ${hidden} hidden on this page`
+        : hidden ? ` · ${hidden} hidden on this browser` : '';
+      rm.textContent = `${res.total.toLocaleString()} matching role${res.total === 1 ? '' : 's'}${S.company ? ' at ' + S.company : ''}${counts}${suffix}`;
     }
+    // Consume the one-shot hide receipt so a later search or page change does not repeat it.
+    const hide = S.pendingHide?.query === qs.toString() ? S.pendingHide : null;
+    S.pendingHide = null;
+    S.undoHide = hide;
+    const receipt = hide ? hiddenReceipt(hide) : '';
 
     const totalPages = Math.max(1, Math.ceil(res.total / res.page_size));
     const pager = renderPager(totalPages);
     if (!items.length) {
       if (hidden) {
-        m.innerHTML = `<div class="empty" role="status"><strong>All roles on this page are hidden on this browser.</strong>
+        m.innerHTML = `${receipt}<div class="empty" role="status"><strong>All roles on this page are hidden on this browser.</strong>
           ${local ? '<div class="discovery-recovery"><button class="pill-btn" data-remove-filter="local">Clear local filters</button></div>' : ''}
-          <p>Roles hidden individually stay in Tracker under Hidden.</p></div>${pager}`;
+          <p>Roles hidden individually stay in Tracker under Hidden. <button class="text-action" data-command="view-hidden">View hidden roles</button></p></div>${pager}`;
         return;
       }
       if (res.mode === 'live_index' && res.index_state !== 'ready') {
@@ -273,13 +288,14 @@ export async function renderMain(preferredHash, {reusePage = false} = {}) {
       return;
     }
 
-    const cards = items.map(j => renderJobCard(j, matchMap.get(j.job_hash))).join('');
+    const cards = items.map(j => renderJobCard(j, matchMap.get(j.job_hash)));
+    if (receipt) cards.splice(Math.max(0, Math.min(hide.index, cards.length)), 0, receipt);
     const inspectable = items.every(j => !isExampleJob(j));
     m.innerHTML = readiness(items, matchMap) + (inspectable ? `
       <div class="openings">
-        <div class="opening-list">${cards}</div>
+        <div class="opening-list">${cards.join('')}</div>
         <aside id="inspector" aria-labelledby="inspectorTitle"></aside>
-      </div>` : cards) + `
+      </div>` : cards.join('')) + `
       <p class="results-note">Listing ages and work modes are signals, not hiring guarantees. Confirm availability with employers before applying.</p>
       ${pager}`;
     if (inspectable) initInspector(preferredHash);

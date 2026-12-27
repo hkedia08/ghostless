@@ -782,14 +782,16 @@ def readyz():
 
 @app.get("/healthz")
 def api_healthz():
+    # Package version plus the public static-asset hash identify which UI build is serving, without deploy metadata.
+    release = {"version": __version__, "assets": asset_version()}
     try:
         metrics = _collect_live_metrics()
     except (sqlite3.Error, OSError):
         report = assess_health({}, live=_is_live_index(), storage=False)
-        return JSONResponse(report, status_code=503, headers={"Cache-Control": "no-store"})
+        return JSONResponse({**report, "release": release}, status_code=503, headers={"Cache-Control": "no-store"})
     report = assess_health(metrics["indexing"], live=_is_live_index(), storage=True, has_rows=bool(metrics["active_jobs"]))
     # Keep cold-start diagnostics available even before the first published inventory.
-    return JSONResponse({**metrics, **report}, status_code=503 if report["accounts"] == "unavailable" else 200,
+    return JSONResponse({**metrics, **report, "release": release}, status_code=503 if report["accounts"] == "unavailable" else 200,
                         headers={"Cache-Control": "no-store"})
 
 

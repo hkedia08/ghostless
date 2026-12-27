@@ -14,7 +14,7 @@ import { accountButton, initAccount, wsAction, wsSubmit } from './workspace.js';
 import { copyRssFeed, loadCompanyOptions, loadLiveMetrics } from './feeds-metrics.js';
 import {
   broadenSearch, copyShareableGhostReport, filterByCompany, markJobStatus,
-  resetFilters, retryLiveJobs, tryCitySearch
+  openHiddenRoles, resetFilters, retryLiveJobs, tryCitySearch, undoHide
 } from './job-actions.js';
 import {
   loadLocalTracker, loadSavedSearches, removeSavedSearch, renderSavedSearches,
@@ -219,6 +219,8 @@ document.addEventListener('click', event => {
       case 'prepare': return openPrep(button.closest('article').dataset.job);
       case 'broaden': return broadenSearch();
       case 'reset': return resetFilters();
+      case 'undo-hide': return undoHide();
+      case 'view-hidden': return openHiddenRoles();
       case 'show-results': return showDiscoveryResults();
       case 'clear-query': S.q = ''; S.page = 1; renderDock(); return renderMain();
       case 'open-only': S.compHasJobs = !S.compHasJobs; S.page = 1; renderDock(); return renderMain();

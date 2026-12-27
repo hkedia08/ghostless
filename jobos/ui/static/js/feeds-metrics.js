@@ -103,6 +103,14 @@ export function displayLocation(value) {
   return String(value || '').split(',').filter(part => !['', 'blank'].includes(part.trim().toLowerCase())).join(',').trim();
 }
 
+export function employerContext(job) {
+  const text = value => typeof value === 'string' ? value.trim() : '';
+  const rows = [['Employer industry', text(job.domain)], ['Department', text(job.department)]].filter(([, value]) => value);
+  if (!rows.length) return '';
+  return `<dl class="employer-context" aria-label="Listing context, not job requirements">${rows.map(([label, value]) =>
+    `<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>`;
+}
+
 export function locationLabel(job) {
   const mode = S.view === 'tracker' ? '' : job.work_mode;
   const location = String(job.location || '');
@@ -158,7 +166,7 @@ export function listingLinks(job) {
   const reference = href ? workdayReference(job) : '';
   const search = board && safeUrl(board);
   const fallback = search && (workday || prior || !href)
-    ? `<a class="career-link" href="${search}" target="_blank" rel="noopener noreferrer nofollow">Search ${esc(job.company_name)} careers ↗</a>` : '';
+    ? `<a class="career-link" href="${search}" target="_blank" rel="noopener noreferrer nofollow">Search ${esc(job.company_name)} careers <span aria-hidden="true">↗</span><span class="sr-only"> (opens in a new tab)</span></a>` : '';
   return {href, reference, fallback, review: !!prior || !href, label: prior === 'saved' ? 'Try saved link' : 'Try original link'};
 }
 

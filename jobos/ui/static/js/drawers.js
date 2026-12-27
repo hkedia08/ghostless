@@ -3,7 +3,7 @@ import { parseResumeFileClientSide, renderRankExplanation, roleFields, setResume
 import { initResumeVersions, renderResumeVersionPicker, renderResumeVersions } from './resume-versions.js';
 import { renderRoleEvidence, updateGapCheck } from './role-evidence.js';
 import {
-  displayLocation, earlierListing, freshnessBadge, freshnessExplanation, isExampleJob, listingLinks,
+  displayLocation, earlierListing, employerContext, freshnessBadge, freshnessExplanation, isExampleJob, listingLinks,
   observationHistory, recruiterUrl, referrerUrl, salaryLabel, sourceCheckExplanation, sourceCheckNote
 } from './feeds-metrics.js';
 import { renderRelatedRoles, scoutTerms } from './career-scout.js';
@@ -137,8 +137,9 @@ export function openJobDetail(jobHash, trigger, guestRow = null) {
     caution: ['Confirm availability', note || 'Match the employer’s job ID before applying'],
     direct: ['Employer listing link', 'From the employer’s ATS feed']
   }[tone];
-  const original = review && href ? `<a class="pill-btn" href="${href}" target="_blank" rel="noopener noreferrer" data-event="apply">${label} ${ICON.ext}</a>` : '';
-  const direct = !review && href ? `<a class="pill-btn primary" href="${href}" target="_blank" rel="noopener noreferrer" data-event="apply">Direct ATS Apply ${ICON.ext}</a>` : '';
+  const newTab = '<span class="sr-only"> (opens in a new tab)</span>';
+  const original = review && href ? `<a class="pill-btn" href="${href}" target="_blank" rel="noopener noreferrer" data-event="apply">${label} ${ICON.ext}${newTab}</a>` : '';
+  const direct = !review && href ? `<a class="pill-btn primary" href="${href}" target="_blank" rel="noopener noreferrer" data-event="apply">Direct ATS Apply ${ICON.ext}${newTab}</a>` : '';
   const dm = `Hi! I saw the ${j.title} opening at ${j.company_name}${j.location ? ` (${j.location})` : ''}. Would you be open to a referral? ${j.url}`;
 
   const html = `
@@ -148,8 +149,8 @@ export function openJobDetail(jobHash, trigger, guestRow = null) {
       ${salaryLabel(j, true)}
       ${S.view !== 'tracker' && j.work_mode ? `<span class="tag t-neutral">${esc(j.work_mode)}</span>` : '<span class="tag t-neutral">Work mode unverified</span>'}
       <span class="tag t-neutral">${esc(j.ats_type || 'ats')}</span>
-      ${j.department ? `<span class="tag t-neutral">${esc(j.department)}</span>` : ''}
     </div>
+    ${employerContext(j)}
     <p class="receipt-status" data-tone="${tone}">
       <span class="receipt-kicker">Source status</span>
       <strong>${statusTitle}</strong>

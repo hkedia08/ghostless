@@ -7,6 +7,7 @@ import { scoutRun } from './career-scout.js';
 import { trackerKey, updateLocalTracker } from './storage.js';
 import { openSheet } from './drawers.js';
 import { STAGES, duplicatePosting, isTracked, stageFields } from './tracker-data.js';
+import { openTrackerFilter } from './tracker.js';
 
 export async function retryLiveJobs() {
   try {
@@ -93,6 +94,24 @@ export function statusVersion(entry) {
   return entry?.statusVersion || entry?.status || 'NEW';
 }
 
+export async function undoHide() {
+  const hide = S.undoHide;
+  S.undoHide = null;
+  if (!hide) return;
+  if (S.tracker[hide.key]?.statusVersion !== hide.version) {
+    toast('This role changed in another tab. Check Tracker → Hidden.');
+    return renderMain();
+  }
+  await markJobStatus(hide.key, hide.previous, hide.version);
+  const card = document.querySelector(`.job-card[data-job="${CSS.escape(hide.hash)}"] .role-btn`);
+  (card || document.getElementById('main')).focus({preventScroll: !card});
+}
+
+export function openHiddenRoles() {
+  S.undoHide = null;
+  openTrackerFilter('SKIPPED');
+}
+
 export async function setGuestStatus(jobHash, status, { job, expected, undoVersion }) {
   if (!isTracked(status) && !['NEW', 'SKIPPED'].includes(status)) {
     toast('Unknown tracker status. No changes saved.');
@@ -133,10 +152,14 @@ export async function setGuestStatus(jobHash, status, { job, expected, undoVersi
     toast('Tracker status changed in another tab. Latest status loaded; review it before retrying.');
   } else if (saved) {
     if (run && scoutRun === run) run.undo = undoVersion ? null : {jobHash, previous, before, version: saved.statusVersion};
-    toast(status === 'SAVED' ? 'Saved locally in browser' : status === 'SKIPPED' ? 'Hidden from your view'
-      : status === 'NEW' ? 'Status cleared' : `Marked ${STAGES[status]} (browser-local)`);
+    const unhidden = previous === 'SKIPPED';
+    toast(status === 'SAVED' ? (unhidden ? 'Unhidden and saved' : 'Saved locally in browser')
+      : status === 'SKIPPED' ? 'Hidden from your view'
+      : status === 'NEW' ? (unhidden ? 'Unhidden · notes kept' : 'Status cleared')
+      : `${unhidden ? 'Unhidden · ' : 'Marked '}${STAGES[status]} (browser-local)`);
   }
-  return !!saved || conflict;
+  // Truthy on a save or a refreshed conflict; only this tab's own write is returned as the entry.
+  return saved || conflict;
 }
 
 export async function markJobStatus(jobHash, status, undoVersion) {
@@ -149,7 +172,14 @@ export async function markJobStatus(jobHash, status, undoVersion) {
   const key = status === 'SKIPPED' && job && !undoVersion ? trackerKey(job) : jobHash;
   if (S.mode === 'live_index' || rendered?.hasAttribute('data-journey')) {
     const expected = undoVersion || rendered?.dataset.trackerVersion || statusVersion(S.tracker[key]);
-    if (!await setGuestStatus(key, status, {job, expected, undoVersion})) return;
+    const previous = S.tracker[key]?.status || 'NEW';
+    const index = S.loadedJobs.findIndex(item => item.job_hash === jobHash);
+    const written = await setGuestStatus(key, status, {job, expected, undoVersion});
+    if (!written) return;
+    // Offer an in-place undo only for this tab's own hide from Openings, never another tab's write.
+    S.pendingHide = S.view === 'jobs' && status === 'SKIPPED' && !undoVersion && written !== true
+      ? {key, hash: jobHash, previous, version: written.statusVersion, title: job?.title || 'role', index, query: S.openingsQuery}
+      : null;
   } else {
     try {
       const response = await fetch(`/api/jobs/${encodeURIComponent(jobHash)}/status`, {
@@ -173,6 +203,8 @@ export async function markJobStatus(jobHash, status, undoVersion) {
   if (inspectorSave && document.activeElement === document.body) {
     document.querySelector('[data-inspector-save]')?.focus({preventScroll: true});
   }
+  const undo = S.undoHide?.version === S.tracker[key]?.statusVersion && document.querySelector('[data-command="undo-hide"]');
+  if (undo && document.activeElement === document.body) undo.focus();
   if (action && document.activeElement === document.body) {
     const target = document.querySelector(`[data-job="${CSS.escape(jobHash)}"] [data-action="${action}"]`)
       || document.querySelector(`[data-job="${CSS.escape(jobHash)}"] [data-action="stage"]`)

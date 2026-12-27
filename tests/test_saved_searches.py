@@ -78,7 +78,7 @@ def browser_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request):
 def open_app(page):
     with page.expect_response("**/api/jobs?**"):
         page.goto("https://ghostless.test/")
-    playwright.expect(page.locator("#resultMeta")).to_contain_text("matching roles")
+    playwright.expect(page.locator("#resultMeta")).to_contain_text("matching role")
 
 
 def select_hyderabad(page):
@@ -89,7 +89,7 @@ def select_hyderabad(page):
     page.get_by_role("button", name="1 per company", exact=True).click()
     page.get_by_label("Company filter").select_option("Databricks")
     page.get_by_label("Sort openings").select_option("score")
-    playwright.expect(page.locator("#resultMeta")).to_contain_text("1 matching roles")
+    playwright.expect(page.locator("#resultMeta")).to_contain_text("1 matching role")
 
 
 def open_resume(page):
@@ -283,7 +283,7 @@ def test_retained_link_recovery_and_exact_saved_posting_refresh(browser_app, wid
         expect(page.locator("#inspector")).to_contain_text("Posting reference: R-700002-1")
     sheet = page.locator("#sheet")
     expect(sheet).to_contain_text("Posting reference: R-700002-1")
-    expect(sheet.get_by_role("link", name="Search NVIDIA careers")).to_have_attribute("href", career)
+    expect(sheet.get_by_role("link", name="Search NVIDIA careers (opens in a new tab)")).to_have_attribute("href", career)
     expect(sheet.get_by_role("button", name="Receipt Card")).to_have_count(0)
     expect(sheet.get_by_role("link", name="Try original link")).to_have_attribute("href", original)
     page.keyboard.press("Escape")
@@ -498,12 +498,12 @@ def test_company_openings_reload_keeps_only_applied_filters_in_this_entry(browse
     page.locator("#filtersPanel > summary").click()
     page.locator('[data-filter="freshness"][data-value="7d"]').click()
     page.get_by_label("Sort openings").select_option("score")
-    expect(page.locator("#resultMeta")).to_have_text("1 matching roles at Okta")
+    expect(page.locator("#resultMeta")).to_have_text("1 matching role at Okta")
     assert page.url == entry
     assert page.evaluate("key => localStorage.getItem(key)", SEARCH_KEY) is None
     requests.clear()
     page.reload()
-    expect(page.locator("#resultMeta")).to_have_text("1 matching roles at Okta")
+    expect(page.locator("#resultMeta")).to_have_text("1 matching role at Okta")
     expect(page.locator("#searchInput")).to_have_value("software engineer")
     expect(page.locator("#activeCriteria")).to_contain_text("India · Okta · Fresh ≤7d")
     expect(page.locator("#sortSelect")).to_have_value("score")
@@ -1505,7 +1505,7 @@ def test_missing_web_locks_keeps_browser_data_and_search_usable(browser_app):
     assert page.evaluate(state) == before
     page.get_by_text("Back to openings").click()
     page.get_by_role("textbox", name="Search openings").fill("ledger")
-    expect(page.locator("#resultMeta")).to_contain_text("1 matching roles")
+    expect(page.locator("#resultMeta")).to_contain_text("1 matching role")
     expect(page.locator(".role-btn")).to_contain_text("Ledger")
 
 
@@ -1593,7 +1593,7 @@ def test_save_reload_restore_current_results_and_remove(browser_app, width):
     playwright.expect(page.get_by_label("Company filter")).to_have_value("Databricks")
     playwright.expect(page.get_by_label("Sort openings")).to_have_value("score")
     playwright.expect(page.locator("#main")).to_contain_text("Newly updated Hyderabad role")
-    playwright.expect(page.locator("#resultMeta")).to_contain_text("1 matching roles")
+    playwright.expect(page.locator("#resultMeta")).to_contain_text("1 matching role")
     assert page.evaluate("async () => (await import('/static/js/core.js')).S.page") == 1
     playwright.expect(page.locator("#savedSearchStatus")).to_have_text("Search restored.")
     assert page.evaluate("async () => (await import('/static/js/core.js')).S.loc") == "india"
@@ -1685,11 +1685,11 @@ def test_restoring_search_ignores_outdated_response(browser_app):
             window.pendingRender = (await import('/static/js/results.js')).renderMain();
         }""")
     page.locator(".restore-search").click()
-    playwright.expect(page.locator("#resultMeta")).to_contain_text("1 matching roles")
+    playwright.expect(page.locator("#resultMeta")).to_contain_text("1 matching role")
     assert len(delayed) == 1
     delayed[0].fulfill(json={"items": [], "total": 0, "page_size": 40})
     page.evaluate("window.pendingRender")
-    playwright.expect(page.locator("#resultMeta")).to_contain_text("1 matching roles")
+    playwright.expect(page.locator("#resultMeta")).to_contain_text("1 matching role")
     playwright.expect(page.locator("#main")).to_contain_text("AI Inference Platform")
 
 
@@ -1940,7 +1940,7 @@ def test_empty_live_index_retry_preserves_search_and_tracker(browser_app, monkey
     conn.close()
     monkeypatch.setitem(LIVE_INDEX_STATE, "running", False)
     page.get_by_role("button", name="Check again", exact=True).click()
-    playwright.expect(page.locator("#resultMeta")).to_contain_text("1 matching roles")
+    playwright.expect(page.locator("#resultMeta")).to_contain_text("1 matching role")
     playwright.expect(page.get_by_role("textbox", name="Search openings")).to_have_value("Hyderabad")
     playwright.expect(page.get_by_label("Company filter")).to_have_value("Databricks")
     assert page.evaluate(f"localStorage.getItem('{SEARCH_KEY}')") == saved
@@ -1948,7 +1948,7 @@ def test_empty_live_index_retry_preserves_search_and_tracker(browser_app, monkey
     page.route("**/api/stats/live**", lambda route: route.fulfill(status=503, json={"detail": "Unavailable"}))
     page.evaluate("async () => (await import('/static/js/job-actions.js')).retryLiveJobs()")
     assert page.evaluate("async () => (await import('/static/js/core.js')).S.liveMetrics.active_jobs") == 1
-    playwright.expect(page.locator("#resultMeta")).to_contain_text("1 matching roles")
+    playwright.expect(page.locator("#resultMeta")).to_contain_text("1 matching role")
 
 
 @pytest.mark.parametrize("browser_app", ["demo"], indirect=True)
@@ -1993,12 +1993,12 @@ def test_ghost_index_deep_link_reload_and_return_to_openings(browser_app):
     company.click()
     playwright.expect(page).to_have_url("https://ghostless.test" + path)
     page.get_by_role("navigation", name="Main").get_by_role("link", name="Discover").click()
-    playwright.expect(page.locator("#resultMeta")).to_contain_text("matching roles")
+    playwright.expect(page.locator("#resultMeta")).to_contain_text("matching role")
     assert page.url == "https://ghostless.test/"
     page.get_by_role("link", name="Insights", exact=True).click()
     assert page.url == "https://ghostless.test/ghost-index"
     page.get_by_role("link", name="Discover", exact=True).click()
-    playwright.expect(page.locator("#resultMeta")).to_contain_text("matching roles")
+    playwright.expect(page.locator("#resultMeta")).to_contain_text("matching role")
     assert page.url == "https://ghostless.test/"
 
 
@@ -2040,7 +2040,7 @@ def test_corrupt_tracker_is_not_overwritten(browser_app, raw):
     open_app(page)
     page.evaluate("([key, value]) => localStorage.setItem(key, value)", [TRACKER_KEY, raw])
     page.reload()
-    playwright.expect(page.locator("#resultMeta")).to_contain_text("matching roles")
+    playwright.expect(page.locator("#resultMeta")).to_contain_text("matching role")
     page.locator("#main").get_by_role("button", name="Save", exact=True).first.click()
     playwright.expect(page.locator("#toast")).to_contain_text("could not be read")
     assert page.evaluate(f"localStorage.getItem('{TRACKER_KEY}')") == raw

@@ -67,6 +67,9 @@ responses still include full details.
   Storage or configured account failures return 503. Check `ready` for traffic,
   and require `ok` for a healthy rollout. Do not bypass the schema guard: keep
   the compatible build serving and correct the configuration or build.
+  `release.version` is the package version and `release.assets` is the public
+  static-asset hash also used in script URLs. Compare them with a local build to
+  tell whether the hosted UI matches `main`; they carry no commit or deploy data.
 
 Both reports distinguish `warming`, `unavailable`, `healthy`, `refreshing` and
 `degraded`. With a usable last snapshot, failed checks, missing history, an

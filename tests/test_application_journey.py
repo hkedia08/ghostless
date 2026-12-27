@@ -493,3 +493,80 @@ def test_private_save_failures_preserve_previous_role_and_edit(browser_app):
     expect(editor.locator("#jobNotesStatus")).to_contain_text("Web Locks")
     expect(editor.get_by_label("Private browser notes")).to_have_value("Keep this draft")
     assert stored(page) == entries
+
+
+def hide_from_openings(page, key, title):
+    card = row(page, key)
+    card.locator(".job-more > summary").click()
+    card.get_by_role("button", name="Hide role", exact=True).click()
+    receipt = page.locator(".hidden-receipt")
+    expect(receipt).to_contain_text(title)
+    expect(row(page, key)).to_have_count(0)
+    return receipt
+
+
+@pytest.mark.parametrize("browser_app,width", [("live", 1366), ("touch", 390)], indirect=["browser_app"])
+def test_hidden_role_has_in_place_undo_and_unhide_keeps_notes(browser_app, width):
+    page, requests = browser_app
+    page.set_viewport_size({"width": width, "height": 900})
+    guest.open_app(page)
+    cards = page.locator(".opening-list .job-card")
+    count = cards.count()
+    key = cards.first.get_attribute("data-job")
+    title = cards.first.locator(".role-btn").inner_text()
+
+    receipt = hide_from_openings(page, key, title)
+    expect(receipt.get_by_role("button", name="Undo")).to_be_focused()
+    expect(page.locator("#resultMeta")).to_contain_text("· 1 hidden on this browser")
+    receipt.get_by_role("button", name="Undo").click()
+    expect(row(page, key).locator(".role-btn")).to_be_focused()
+    expect(page.locator(".hidden-receipt")).to_have_count(0)
+    expect(cards).to_have_count(count)
+    assert stored(page)[key]["status"] == "NEW"
+
+    hide_from_openings(page, key, title).get_by_role("button", name="View hidden roles").click()
+    expect(page.locator('[data-journey-filter="SKIPPED"]')).to_have_attribute("aria-pressed", "true")
+    editor = edit(page, key)
+    editor.get_by_label("Private browser notes").fill("KEEP_HIDDEN_NOTE")
+    save(editor)
+    row(page, key).get_by_role("button", name="Unhide · show in Openings").click()
+    expect(row(page, key)).to_have_count(0)
+    expect(page.locator("#cnt-tracker")).to_have_text("0")
+    entry = stored(page)[key]
+    assert entry["status"] == "NEW" and entry["notes"] == "KEEP_HIDDEN_NOTE"
+    page.get_by_role("navigation", name="Main").get_by_role("link", name="Discover").click()
+    expect(row(page, key)).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert not any("KEEP_HIDDEN_NOTE" in url for url in requests)
+
+
+def test_hidden_tracked_role_unhides_back_to_its_stage(browser_app):
+    page, _ = browser_app
+    seed(page, {"1": {**role(1, "SKIPPED"), "hiddenFrom": "APPLIED", "notes": "Kept"}})
+    page.get_by_role("button", name="Hidden", exact=True).click()
+    hidden = row(page, 1)
+    hidden.locator(".job-more > summary").click()
+    expect(hidden.get_by_role("button", name="Unhide without tracking")).to_be_visible()
+    hidden.get_by_role("button", name="Unhide · back to applied").click()
+    expect(page.locator("#cnt-tracker")).to_have_text("1")
+    entry = stored(page)["1"]
+    assert entry["status"] == "APPLIED" and entry["notes"] == "Kept" and "hiddenFrom" not in entry
+
+
+def test_stale_tab_hide_conflict_never_offers_undo_for_another_tabs_write(browser_app):
+    page, _ = browser_app
+    guest.open_app(page)
+    key = page.locator(".opening-list .job-card").first.get_attribute("data-job")
+    other = page.context.new_page()
+    guest.open_app(other)
+    title = row(other, key).locator(".role-btn").inner_text()
+    hide_from_openings(other, key, title)
+    winner = stored(page)[key]["statusVersion"]
+
+    card = row(page, key)
+    card.locator(".job-more > summary").click()
+    card.get_by_role("button", name="Hide role", exact=True).click()
+    expect(page.locator("#toast")).to_contain_text("changed in another tab")
+    expect(row(page, key)).to_have_count(0)
+    expect(page.locator(".hidden-receipt")).to_have_count(0)
+    assert stored(page)[key]["statusVersion"] == winner
