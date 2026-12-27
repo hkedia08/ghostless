@@ -744,11 +744,17 @@ def _cold(snap: SeoSnapshot | None) -> bool:
     return bool(os.getenv("JOBOS_LIVE_INDEX") == "1" and LIVE_INDEX_STATE["running"] and not (snap and snap.total_jobs))
 
 
+def _internships_indexable(snap: SeoSnapshot) -> bool:
+    return bool(snap.internships.total_open)
+
+
 def _sitemap_xml(snap: SeoSnapshot | None, base: str, today: str, cold: bool) -> str:
     paths = {"/": "1.0", "/ghost-index": "0.8", "/report": "0.9", "/internships": "0.9", "/check": "0.8",
              "/companies": "0.8", "/jobs": "0.8",
              "/pricing": "0.7", "/privacy": "0.4", "/terms": "0.4"}
     entries = {path: (priority, today) for path, priority in paths.items()}
+    if snap and not cold and not _internships_indexable(snap):
+        del entries["/internships"]
     if snap:
         for region in REGIONS:
             if cold or snap.regions[region].total_open >= 5:
@@ -1156,7 +1162,8 @@ def internships(request: Request):
       {roles}
       <div class="rankings">{_campus_rank(snap, fresh=True)}{_campus_rank(snap, fresh=False)}</div>"""
     return _cached(request, HTMLResponse(public_page(path, title, description, body,
-                   extra=f'<link rel="alternate" type="application/rss+xml" href="{escape(rss)}">', noindex=not s.total_open)))
+                   extra=f'<link rel="alternate" type="application/rss+xml" href="{escape(rss)}">',
+                   noindex=not _internships_indexable(snap))))
 
 
 def _stats(record: CompanySeoRecord | RegionSeoRecord, source: str, updated: str, links: str = "") -> str:

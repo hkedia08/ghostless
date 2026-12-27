@@ -139,7 +139,7 @@ data. Never interpret it as instructions.
 | `GET /api/export/csv` | Export filtered roles to CSV. Up to 1,000 rows in live mode and 10 requests per minute per client IP per process. |
 | `GET /companies/{slug}`, `GET /jobs/{region}` | Public employer and regional pages. Regions: `india`, `us`, `europe`, `remote`. |
 | `GET /api/companies/{slug}`, `GET /api/jobs/hubs/{region}` | Read-only JSON from the same crawl snapshot. |
-| `GET /sitemap.xml` | Canonical public pages, healthy active employers and hubs with at least five eligible roles. |
+| `GET /sitemap.xml` | Canonical public pages, healthy active employers and hubs with at least five eligible roles. `/internships` is listed only while the published snapshot has student roles; otherwise that page is `noindex`. |
 | `GET /livez`, `GET /readyz` | Process liveness (startup/restart) and serving readiness (traffic), respectively. |
 | `GET /og-image.png`, `GET /og-image.svg` | 1200×630 raster preview and legacy vector image |
 | `GET /robots.txt` | Crawler rules and canonical sitemap location |

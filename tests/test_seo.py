@@ -673,7 +673,7 @@ def test_directory_hubs_metadata_and_sitemap_are_snapshot_only(live_index, monke
     headers = {"Host": "spoof.invalid", "X-Forwarded-Host": "spoof.invalid"}
     res = live_index.get("/sitemap.xml", headers=headers)
     urls = ET.fromstring(res.content).findall("s:url", NS)
-    assert len(urls) == 15
+    assert len(urls) == 14
     assert "https://jobs.example.test/report</loc>" in res.text
     assert "/companies/stripe" in res.text and "/companies/wise" not in res.text and "spoof" not in res.text
     titles, descriptions = set(), set()
@@ -682,7 +682,7 @@ def test_directory_hubs_metadata_and_sitemap_are_snapshot_only(live_index, monke
         url = entry.findtext("s:loc", namespaces=NS)
         response = live_index.get(url + "?utm_source=x", headers=headers)
         assert response.status_code == 200
-        assert ("noindex" in response.text) == url.endswith("/internships")
+        assert "noindex" not in response.text
         page = PageMetadata(response.text)
         assert page.values("link", "rel", "canonical", "href") == [url]
         assert page.values("meta", "property", "og:url") == [url]
@@ -720,6 +720,22 @@ def test_directory_hubs_metadata_and_sitemap_are_snapshot_only(live_index, monke
         assert cached.status_code == 304 and not cached.content
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://new.example")
     assert "https://new.example/companies/stripe" in live_index.get("/sitemap.xml").text
+
+
+def test_internships_sitemap_entry_follows_page_indexability(live_index):
+    stripe = next(b for b in load_public_catalog() if b["name"] == "Stripe")
+    roles = [_role(i, "London") for i in range(6)]
+    _persist_batch_results([(stripe, roles, True)])
+    seo.rebuild_seo_snapshot()
+    assert "/companies/stripe</loc>" in live_index.get("/sitemap.xml").text
+    assert "/internships</loc>" not in live_index.get("/sitemap.xml").text
+    assert 'content="noindex, follow"' in live_index.get("/internships").text
+
+    roles[0]["title"] = "Software Engineer Intern"
+    _persist_batch_results([(stripe, roles, True)])
+    seo.rebuild_seo_snapshot()
+    assert "/internships</loc>" in live_index.get("/sitemap.xml").text
+    assert "noindex" not in live_index.get("/internships").text
 
 
 def test_report_age_boundaries_platform_medians_and_full_csv(live_index):
