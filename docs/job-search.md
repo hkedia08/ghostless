@@ -185,6 +185,11 @@ skill terms and the number of listings compared. Similarity is not proof of
 eligibility. Subscribing to a skill alert sends the displayed skills and your
 address; matching alone does not.
 
+Use a PDF with selectable text (up to 5 MB). Review the extracted text before
+relying on the matches, especially for multi-column layouts. The browser reader
+does not run OCR or unlock encrypted files. If it can't read a PDF, your active
+match stays unchanged. Paste the text or choose a TXT file instead.
+
 Choosing a résumé file or scoring text saves the active text, not the original file.
 Save a named copy separately, then link it to a job from the preparation checklist.
 Loading a copy edits the draft; it does not rescore until you choose to. **Clear Resume**

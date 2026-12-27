@@ -1,8 +1,9 @@
 import { LS_KEYS, S, SKILL_ALIASES, SKILL_LEXICON, STOPWORDS, esc, pingEvent, toast } from './core.js';
 import { alertLimit, searchAlertSupported } from './discovery.js';
 import { hasAtsDate, isExampleJob, listingAge } from './feeds-metrics.js';
+import { readResumePdf } from './resume-pdf.js';
 
-/* ---- 100% Client-Side Resume Matcher (TF-IDF + Curated Skill Overlap + Pure-JS PDF Parser) ---- */
+/* ---- 100% Client-Side Resume Matcher (TF-IDF + Curated Skill Overlap) ---- */
 export function tokenize(text) {
   const words = String(text || '').toLowerCase().match(/[a-z][a-z0-9+#.-]{1,}/g) || [];
   const freq = new Map();
@@ -274,96 +275,9 @@ export function readiness(items, matches) {
     <button class="text-action" data-gap="${esc(text)}">Copy Skill-Gap Snapshot</button></div>`;
 }
 
-/* Pure-JS client-side PDF text extraction (zero uploads, zero external CDN) */
-async function inflateBytes(bytes) {
-  if (typeof DecompressionStream === 'undefined') return null;
-  for (const fmt of ['deflate', 'deflate-raw']) {
-    try {
-      const ds = new DecompressionStream(fmt);
-      const stream = new Blob([bytes]).stream().pipeThrough(ds);
-      const buf = await new Response(stream).arrayBuffer();
-      return new Uint8Array(buf);
-    } catch {}
-  }
-  return null;
-}
-
-function extractPdfOperatorsText(str) {
-  const chunks = [];
-  // Match literal strings inside (...) Tj or [...] TJ
-  const tjRe = /\(((?:\\.|[^\\()])*)\)\s*Tj/g;
-  let m;
-  while ((m = tjRe.exec(str)) !== null) {
-    chunks.push(m[1].replace(/\\([()\\])/g, '$1').replace(/\\n|\\r|\\t/g, ' '));
-  }
-  const arrRe = /\[([^\]]*)\]\s*TJ/g;
-  while ((m = arrRe.exec(str)) !== null) {
-    const inner = m[1];
-    const partRe = /\(((?:\\.|[^\\()])*)\)/g;
-    let pm;
-    const parts = [];
-    while ((pm = partRe.exec(inner)) !== null) {
-      parts.push(pm[1].replace(/\\([()\\])/g, '$1'));
-    }
-    if (parts.length) chunks.push(parts.join(''));
-  }
-  return chunks.join(' ');
-}
-
 export async function parseResumeFileClientSide(file) {
   const name = (file.name || '').toLowerCase();
-  if (name.endsWith('.txt') || name.endsWith('.md') || file.type.startsWith('text/')) {
-    return await file.text();
-  }
-  const buf = await file.arrayBuffer();
-  const bytes = new Uint8Array(buf);
-  const latin1 = new TextDecoder('latin1').decode(bytes);
-  const collected = [];
-
-  // 1. Scan uncompressed text operators
-  const direct = extractPdfOperatorsText(latin1);
-  if (direct.trim().length > 30) collected.push(direct);
-
-  // 2. Scan FlateDecode streams
-  let pos = 0;
-  let streamsChecked = 0;
-  while (streamsChecked < 60) {
-    const sIdx = latin1.indexOf('stream', pos);
-    if (sIdx === -1) break;
-    let start = sIdx + 6;
-    if (latin1[start] === '\r' && latin1[start + 1] === '\n') start += 2;
-    else if (latin1[start] === '\n' || latin1[start] === '\r') start += 1;
-    const eIdx = latin1.indexOf('endstream', start);
-    if (eIdx === -1) break;
-    pos = eIdx + 9;
-    streamsChecked++;
-    if (eIdx - start > 4 && eIdx - start < 2_000_000) {
-      const header = latin1.slice(latin1.lastIndexOf('obj', sIdx) + 3, sIdx);
-      const lengthMatch = header.match(/\/Length\s+(\d+)(\s+\d+\s+R\b)?/);
-      const length = lengthMatch && !lengthMatch[2] ? Number(lengthMatch[1]) : 0;
-      const hasLength = length > 0 && start + length <= eIdx;
-      let end = hasLength ? start + length : eIdx;
-      let inflated = await inflateBytes(bytes.subarray(start, end));
-      // PDF's endstream delimiter can include an EOL outside the compressed data.
-      if (!inflated && !hasLength) {
-        if (bytes[end - 1] === 10) {
-          end--;
-          inflated = await inflateBytes(bytes.subarray(start, end));
-        }
-        if (!inflated && bytes[end - 1] === 13) {
-          end--;
-          inflated = await inflateBytes(bytes.subarray(start, end));
-        }
-      }
-      if (inflated) {
-        const text = new TextDecoder('latin1').decode(inflated);
-        const extracted = extractPdfOperatorsText(text);
-        if (extracted.trim().length > 10) collected.push(extracted);
-      }
-    }
-  }
-
-  const combined = collected.join('\n').replace(/[^\x20-\x7E\n]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
-  if (combined.length >= 40) return combined;
-  throw new Error('Could not extract selectable text from this PDF (it may be scanned). Paste your resume text below instead.');
+  if (name.endsWith('.pdf') || file.type === 'application/pdf') return readResumePdf(file);
+  if (name.endsWith('.txt') || name.endsWith('.md') || file.type?.startsWith('text/')) return file.text();
+  throw new Error('Choose a PDF, TXT or Markdown file. Paste your resume text instead if needed.');
 }

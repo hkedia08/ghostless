@@ -215,9 +215,11 @@ application notes, plus mobile/desktop retry recovery with saved criteria intact
 Additional cases cover CSV filter/group parity and truncation, forwarded HTTPS RSS
 links, transient Lever failures, tracker/resume storage errors, corrupt tracker
 preservation, Ghost Index/company failure retries, pagination, and synthetic
-browser-local TXT/Markdown/PDF resume upload/reload/clear. Compressed PDF streams
-are bounded by their byte length or checked without delimiter newlines; unreadable
-or scanned PDFs offer paste instead. Complex PDF encodings remain best-effort.
+browser-local TXT/Markdown/PDF résumé import, reload and clear. PDF checks compare
+Chromium print output (per-font ToUnicode maps) and ASCII85 + Flate streams with
+the same TXT input. The reader bounds file size, decompression, document traversal
+and text output. Unsupported or image-only PDFs offer paste without replacing
+an existing match. Complex layouts and font encodings remain best-effort.
 Vercel rewrite deployment and real employer application availability require
 post-deployment checks; the suite never submits applications.
 

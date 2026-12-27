@@ -314,11 +314,12 @@ export function openResumeDrawer(trigger) {
       <span>Never uploaded. Choosing a file or scoring saves the active text in this browser until cleared. Anyone using this browser profile can read it.</span>
     </div>
 
-    <button class="dropzone" id="resumeDropzone" type="button" data-command="choose-file">
+    <button class="dropzone" id="resumeDropzone" type="button" data-command="choose-file" aria-describedby="resumeFileError">
       <span class="dropzone-title">Drop or choose a resume to score and save locally</span>
-      <span class="dropzone-sub">PDF, TXT or Markdown · only the extracted text is kept</span>
+      <span class="dropzone-sub">Selectable PDF up to 5 MB, TXT or Markdown · only the text is kept</span>
     </button>
     <input id="resumeFileInput" type="file" accept=".pdf,.txt,.md" hidden />
+    <div id="resumeFileError" class="saved-search-note" hidden></div>
 
     <details id="resumeBuilder" class="saved-searches" translate="no">
       <summary>Build a resume draft</summary>
@@ -326,7 +327,7 @@ export function openResumeDrawer(trigger) {
     <div>
       <label class="panel-title" for="resumeTextarea">Resume text · paste or edit</label>
       <textarea id="resumeTextarea" class="resume-area" rows="8" autocomplete="off" spellcheck="false" translate="no"
-        aria-describedby="resumeHint" placeholder="Paste your resume or build a draft above."></textarea>
+        aria-describedby="resumeHint resumeFileError" placeholder="Paste your resume or build a draft above."></textarea>
       <span id="resumeHint" class="saved-search-note">Closing discards unsaved edits and builder fields. Copy and print use only the text above.</span>
       <div id="resumeActiveStatus" class="saved-search-note" role="status"></div>
     </div>
@@ -351,7 +352,7 @@ export function openResumeDrawer(trigger) {
   const editor = document.getElementById('resumeTextarea');
   root.scrollTop = 0;
   editor.value = S.resumeText;
-  editor.addEventListener('input', () => { resumeOperation++; });
+  editor.addEventListener('input', () => { resumeOperation++; showFileError(''); });
   initResumeVersions(root, text => replaceDraft(editor, text));
   initResumeBuilder(editor);
   renderResumeSkills();
@@ -421,6 +422,7 @@ function replaceDraft(editor, text) {
   if (editor.value.trim() && editedDraft(editor) && editor.value !== text &&
       !confirm('Replace your edited resume text? Unsaved edits will be lost.')) return false;
   resumeOperation++;
+  showFileError('');
   editor.value = text;
   editor.focus();
   return true;
@@ -517,21 +519,31 @@ async function storeActiveResume(editor, text, operation) {
   }
 }
 
+function showFileError(message) {
+  const error = document.getElementById('resumeFileError');
+  error.hidden = !message;
+  error.textContent = message && S.resumeText ? `${message} Your previous match is unchanged.` : message;
+  if (message) toast(message);
+}
+
 export async function handleResumeFile(file) {
   const editor = document.getElementById('resumeTextarea');
   if (!file || !editor) return;
   const operation = ++resumeOperation;
   document.getElementById('resumeFileInput').value = '';
+  showFileError('');
   let text;
   try {
     toast('Reading resume locally…');
     text = await parseResumeFileClientSide(file);
   } catch (error) {
-    if (operation === resumeOperation && editor.isConnected) toast(error.message || 'Could not read this file. Paste your resume text instead.');
+    if (operation === resumeOperation && editor.isConnected) {
+      showFileError(error instanceof DOMException ? 'Could not open this file. Paste your resume text instead.' : error.message);
+    }
     return;
   }
   if (operation !== resumeOperation || !editor.closest('#sheet.open')) return;
-  if (!text.trim()) return toast('No text found. Paste your resume text below instead.');
+  if (!text.trim()) return showFileError('No text found. Paste your resume text below instead.');
   if (!replaceDraft(editor, text) || !await storeActiveResume(editor, text, resumeOperation)) return;
   if (editor.isConnected) document.getElementById('resumeActiveStatus').textContent = '';
   renderResumeSkills();

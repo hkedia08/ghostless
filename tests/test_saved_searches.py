@@ -2063,11 +2063,19 @@ def test_ghost_index_failure_is_retryable_without_false_zeroes(browser_app, widt
     assert page.evaluate("async () => (await import('/static/js/core.js')).S.ghostData.total_companies") > 0
 
 
-def synthetic_pdf(text, compressed, indirect_length=False):
+def synthetic_pdf(text, compressed, indirect_length=False, *, ascii85=False):
+    import base64
     import zlib
 
     stream = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode()
-    stream = zlib.compress(stream) if compressed else stream
+    filters = b""
+    if compressed:
+        stream = zlib.compress(stream)
+        filters = b" /Filter /FlateDecode"
+    if ascii85:
+        # ReportLab's normal PDF export wraps the compressed stream, without a <~ prefix.
+        stream = base64.a85encode(stream) + b"~>"
+        filters = b" /Filter [ /ASCII85Decode /FlateDecode ]"
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -2075,8 +2083,7 @@ def synthetic_pdf(text, compressed, indirect_length=False):
         b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
         (b"<< /Length 6 0 R" if indirect_length else f"<< /Length {len(stream)}".encode())
-        + (b" /Filter /FlateDecode" if compressed else b"")
-        + b" >>\nstream\n" + stream + b"\nendstream",
+        + filters + b" >>\nstream\n" + stream + b"\nendstream",
     ]
     if indirect_length:
         objects.append(str(len(stream)).encode())
@@ -2089,6 +2096,49 @@ def synthetic_pdf(text, compressed, indirect_length=False):
     data += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
     data += b"".join(f"{offset:010} 00000 n \n".encode() for offset in offsets)
     return data + f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+
+
+@pytest.mark.parametrize("export", ["chromium", "ascii85", "mixed_fonts"])
+def test_selectable_resume_pdf_matches_the_same_txt_locally(browser_app, export):
+    page, requests = browser_app
+    text = "Synthetic sample RSM8452. Skills: Python, Kubernetes, PostgreSQL, Docker, JavaScript."
+    if export == "ascii85":
+        pdf = synthetic_pdf(text, True, ascii85=True)
+    else:
+        body = text.replace("Python", "Py<b>thon</b>") if export == "mixed_fonts" else text
+        page.set_content(f'<p style="font:11pt Arial,sans-serif">{body}</p>')
+        pdf = page.pdf(format="Letter")
+        assert b"/ToUnicode" in pdf and b"/Identity-H" in pdf
+    page.set_viewport_size({"width": 390, "height": 844})
+    open_app(page)
+    open_resume(page)
+    bodies = []
+    page.on("request", lambda request: bodies.append(request.post_data_buffer or b""))
+
+    def match(name, mime, data):
+        with page.expect_file_chooser() as chooser:
+            page.locator("#resumeDropzone").click()
+        chooser.value.set_files({"name": name, "mimeType": mime, "buffer": data})
+        playwright.expect(page.locator("#resumeTextarea")).to_have_value(text)
+        playwright.expect(page.locator("#main .match-summary").first).to_be_visible()
+        skills = page.locator("#resumeSkills .t-skill-hit").all_text_contents()
+        assert set(skills) == {"python", "kubernetes", "postgresql", "docker", "javascript"}
+        return page.locator("#main .job-card").evaluate_all("""cards => cards.map(card =>
+            [card.dataset.job, card.querySelector('.match-summary')?.innerText])""")
+
+    reference = match("sample.txt", "text/plain", text.encode())
+    page.get_by_role("button", name="Clear Resume").click()
+    playwright.expect(page.locator("#main .match-summary")).to_have_count(0)
+    open_resume(page)
+    assert match("sample.pdf", "application/pdf", pdf) == reference
+    assert not any("RSM8452" in url for url in requests)
+    assert not any(b"RSM8452" in body or b"%PDF-" in body for body in bodies)
+    page.get_by_role("button", name="Clear Resume").click()
+    playwright.expect(page.locator("#sheet")).to_have_attribute("aria-hidden", "true")
+    page.reload()
+    open_resume(page)
+    playwright.expect(page.locator("#resumeTextarea")).to_have_value("")
+    assert page.evaluate("localStorage.getItem('ghostless_resume_text')") is None
 
 
 @pytest.mark.parametrize("format", ["txt", "md", "pdf", "compressed_pdf"])
@@ -2167,7 +2217,27 @@ def test_unreadable_pdf_keeps_existing_resume_and_offers_paste(browser_app):
         "buffer": synthetic_pdf("", False),
     })
     playwright.expect(page.locator("#toast")).to_contain_text("Paste your resume text")
+    feedback = page.locator("#resumeFileError")
+    playwright.expect(feedback).to_contain_text("Your previous match is unchanged")
+    playwright.expect(page.locator("#resumeTextarea")).to_have_value(original)
+    assert page.evaluate("localStorage.getItem('ghostless_resume_text')") == original
+    page.locator("#resumeTextarea").fill("Revised Python resume")
+    playwright.expect(feedback).to_be_hidden()
     assert page.evaluate("async () => (await import('/static/js/core.js')).S.resumeText") == original
+
+
+def test_oversized_pdf_does_not_replace_draft_or_activate_a_match(browser_app, tmp_path):
+    page, _ = browser_app
+    open_app(page)
+    open_resume(page)
+    editor = page.locator("#resumeTextarea")
+    editor.fill("Unsaved example")
+    large = tmp_path / "large.pdf"
+    large.write_bytes(synthetic_pdf("Python " + " " * 5_000_000, False))
+    page.locator("#resumeFileInput").set_input_files(large)
+    playwright.expect(page.locator("#resumeFileError")).to_contain_text("up to 5 MB")
+    playwright.expect(editor).to_have_value("Unsaved example")
+    assert page.evaluate("localStorage.getItem('ghostless_resume_text')") is None
 
 
 def test_compressed_pdf_with_indirect_stream_length_ignores_delimiter_newline(browser_app):
