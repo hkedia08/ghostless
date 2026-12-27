@@ -71,6 +71,30 @@ responses still include full details.
   static-asset hash also used in script URLs. Compare them with a local build to
   tell whether the hosted UI matches `main`; they carry no commit or deploy data.
 
+### Release gate
+
+HTTP 200, `ok: true` or a matching version string does not prove that a host,
+or the Vercel proxy in front of it, serves a given build. From the checkout or
+installed package you intend to ship, run:
+
+```sh
+ghostless release-check https://getghostless.vercel.app
+```
+
+The check is read-only: it never signs in, sends cookies, writes, scans or
+follows redirects. It compares `release` in `/healthz` and the script signature
+in `/` with the local package, then fetches every packaged script and stylesheet
+(including the local PDF reader) and compares the served bytes. It also runs one
+guest search (`/api/jobs`). Exit codes: `0` match and ready; `1` stale (a
+different build is serving); `2` invalid (release evidence is missing or
+malformed, an unexpected response, a redirect or an unreachable host); `3` this
+build is serving but `/healthz` is not 200, `ready` is false or the guest search
+fails. A degraded host that is still ready prints a warning and exits `0`. Use
+`--json` for automation. The check does not compare data, crawl freshness,
+schedules or Workspace; review `/healthz` for those. A host that predates
+release reporting fails as invalid. Count a hosted change as shipped only after
+this command exits `0` against the public URL.
+
 Both reports distinguish `warming`, `unavailable`, `healthy`, `refreshing` and
 `degraded`. With a usable last snapshot, failed checks, missing history, an
 unknown or unsynchronized revision, or stale evidence keep `ready: true` but

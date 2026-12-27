@@ -22,6 +22,12 @@ instead, stop the demo with `Ctrl+C` and run `ghostless live`.
 
 The hosted site, the [Python package](https://pypi.org/project/ghostless/) ([latest release](https://github.com/hkedia08/ghostless/releases/latest))
 and this `main` branch update separately, so their features can differ.
+For example, an older hosted build can include listings in **Fresh** that the
+latest feed check did not confirm. To try the current source locally with sample
+data, run `pip install "git+https://github.com/hkedia08/ghostless.git"` and then
+`ghostless demo`. To see whether a host serves your installed version, run
+`ghostless release-check https://getghostless.vercel.app`
+([what it checks](https://github.com/hkedia08/ghostless/blob/main/docs/operations.md#release-gate)).
 
 ## Find a job and check its history
 

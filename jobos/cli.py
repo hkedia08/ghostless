@@ -102,8 +102,27 @@ def main():
     requests = sub.add_parser("requests-report", help="Review candidate boards without promoting them")
     requests.add_argument("--top", type=int, default=25)
     requests.add_argument("--export-catalog-json", action="store_true")
+    p_release = sub.add_parser(
+        "release-check", help="Read-only check that a host serves this installed package's UI build and can serve guests "
+        "(exit 0 match, 1 stale, 2 invalid evidence, 3 right build but unavailable)"
+    )
+    p_release.add_argument("url", help="Base URL, e.g. https://getghostless.vercel.app")
+    p_release.add_argument("--json", action="store_true")
 
     args = parser.parse_args()
+
+    if args.cmd == "release-check":
+        from .release_check import EXIT_CODES, check_release, format_report
+
+        try:
+            report = check_release(args.url)
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            raise SystemExit(2) from exc
+        print(json.dumps(report, indent=2) if args.json else format_report(report))
+        if report["verdict"] != "match":
+            raise SystemExit(EXIT_CODES[report["verdict"]])
+        return
 
     # Standalone reports must resolve the same adjacent history file as `ghostless live`.
     if args.cmd in {"live", "metrics-report", "requests-report"} and not os.environ.get("JOBOS_DB_PATH", "").strip():
