@@ -22,7 +22,7 @@ from typing import Any
 from . import __version__, scout
 from .db import active_db_path, get_conn, visible_jobs_sql
 from .ghost_xray import GHOST_AGE_THRESHOLD_DAYS, HIDDEN_REPOST_GAP_DAYS, _safe_http_url, parse_iso_datetime
-from .live_index import RETAINED_SQL, load_public_catalog, public_ats_hosts, query_ghost_index
+from .live_index import FRESH_TIER_SQL, RETAINED_SQL, load_public_catalog, public_ats_hosts, query_ghost_index
 from .scanner import search_terms
 
 SERVER_INFO = {
@@ -314,7 +314,7 @@ def tool_search_fresh_jobs(args: dict[str, Any]) -> dict[str, Any]:
     if freshness in ("hide_ghosts", "no_ghost"):
         where.append("j.freshness_tier != 'GHOST'")
     elif freshness in ("fresh_72h", "fresh", "3d"):
-        where.append("j.freshness_tier = 'FRESH' AND j.date_known=1")
+        where.append(FRESH_TIER_SQL)
     elif freshness == "active":
         where.append("j.freshness_tier IN ('FRESH', 'ACTIVE')")
 

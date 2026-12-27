@@ -29,16 +29,31 @@ flagged dates, then the remaining age bands.
 | Signal | Rule |
 | --- | --- |
 | `ghost` / `GHOST` | More than 45 days old **or** `updated_at - first_published_at >= 21 days`. The `stale_over45` group includes overlaps; `refreshed_under45` covers only flagged listings at most 45 days old. |
-| `fresh` / `FRESH` | At most three whole days old, unflagged, with no observed repost signals. The `fresh_72h` search filter uses this bucket (so 84 hours can still be 3d). Guest email requires a successful source check and a first publication time within the last 72 hours, not just this tier. |
+| `fresh` / `FRESH` | At most three whole days old, unflagged, with no observed repost signals. `fresh_72h` (`fresh`, `3d`) and `fresh_72h_jobs` require this tier **and** an observation in the latest check (so 84 hours can still be 3d). Guest email requires a complete, successful check and first publication within the last 72 hours, not just this tier. |
 | `active_tier` / `ACTIVE` | Normally 4–21 days. Unflagged listings aged 0–3 days with an observed update signal also land here. The `active` search filter combines `FRESH` and `ACTIVE`, unlike the inventory count above. |
 | `aging` / `AGING` | 22–45 days inclusive, unflagged. |
-| `fresh_count`, `fresh_pct` | Ghost Index: unflagged listings aged at most seven days and their share of all visible roles in the group. `fresh_72h_count` is the ≤3-day subset. The report uses disjoint age bands, not the stored-tier exception above. |
+| `fresh_count`, `fresh_pct` | Ghost Index: unflagged listings observed in the latest check aged at most seven days, and their share of **all** visible roles in the group. `fresh_72h_count` in the company report is the ≤3-day subset, including recently edited `ACTIVE` listings. `fresh_tier_count` and regional Fresh counts use the narrower search tier. |
+| `unconfirmed_recent_count` / `unconfirmed_recent_jobs` | Visible, unflagged ≤7-day signals without a confirmed observation in the latest check. In the report and tier totals these count separately, not as Fresh, Active or undated. The stored tier on the listing is unchanged. `retained_jobs` counts `source_retained=1` across all ages; the two counts overlap and must not be added. |
+
+Fresh filters run before grouping, counting and pagination. `1d` and `7d`
+allow unflagged `FRESH` and `ACTIVE` ages in their respective windows;
+`fresh_jobs` is the `7d` count. Openings, filtered CSV, RSS and MCP Fresh
+search require a valid, non-future check matching the listing observation.
+On Workday and SmartRecruiters partial checks, the listing must also be a
+confirmed window member. An ambiguous tie, failure, skip or link-only source
+cannot contribute. General browsing and unfiltered RSS retain earlier evidence.
+The jobs CSV keeps the stored `freshness_tier` and adds `last_seen_at` and
+`observed_in_latest_check` (1 or 0) before the final `url` column so an earlier
+“Today” label has context.
 
 Company grades use all indexed requisitions, not the deduplicated preview of up to 50.
 The company page, badge, share card, Ghost Index table and copied report withhold
 the letter on partial or failed checks and when listings have no first publication
-dates. Raw API and CSV grades are unchanged. A Workday “Today” label refers to the listing’s `last_seen_at`,
-not the latest board attempt or the day someone opens the page.
+dates. Raw API and CSV grades still measure the dates on file, including
+unconfirmed recent signals. A Workday “Today” label refers to the listing’s
+`last_seen_at`, not the latest board attempt or the day someone opens the page.
+Restoring the same observation does not add elapsed days to a relative label;
+an explicit lower bound still advances from its own anchor.
 
 ## Search and students
 
@@ -49,8 +64,9 @@ not the latest board attempt or the day someone opens the page.
   brackets but preserves technical terms such as C++, C#, .NET and Node.js.
   Within equal ages, core software, AI, data, security and infrastructure roles
   precede non-core ones. Scout's required phrases remain literal.
-- With one result per company, `sort=company` orders the selected listings by
-  employer name in both Openings and CSV. Preferred experience is not a minimum:
+- With one result per company, Openings and CSV prefer observed listings both
+  within each company and when ranking the winners. `sort=company` keeps the
+  winners in employer-name order. Preferred experience is not a minimum:
   a listing preferring 6+ years but requiring 2+ belongs in `2-4`.
 - `intern` matches whole title words intern, interns or internship, not “internal”
   or “international”. Internship programs qualify; roles managing or coordinating

@@ -140,11 +140,27 @@ def test_retained_requisitions_never_displace_observed_roles_or_become_closed_by
         refresh(30, [first, old])
         snap = refresh(6, [current])
         assert snap.total_open == 3 and [j.url for j in snap.jobs] == [current_url, old_url]
+        assert snap.fresh_tier_count == snap.fresh_72h_count == snap.fresh_count == 1
+        assert snap.fresh_pct == 33.3
         for grouped in ("true", "false"):
-            data = client.get("/api/jobs", params={"one_per_company": grouped, "sort": "freshest",
-                                                   "freshness": "fresh_72h"}).json()
+            params = {"one_per_company": grouped, "sort": "freshest"}
+            data = client.get("/api/jobs", params=params).json()
             assert data["total"] == (1 if grouped == "true" else 3)
             assert data["items"][0]["url"] == current_url
+            fresh = client.get("/api/jobs", params={**params, "freshness": "fresh_72h"}).json()
+            assert fresh["total"] == 1 and [j["url"] for j in fresh["items"]] == [current_url]
+        for path in ("/healthz", "/api/stats", "/api/stats/live?summary=true"):
+            metrics = client.get(path).json()
+            assert metrics["to_apply_jobs" if path == "/api/stats" else "active_jobs"] == 3
+            assert metrics["fresh_72h_jobs"] == metrics["fresh_jobs"] == 1
+            assert metrics["retained_jobs"] == metrics["unconfirmed_recent_jobs"] == 2
+        report = client.get("/api/report").json()
+        assert report["total_roles"] == 3 and report["fresh_72h_count"] == report["fresh_count"] == 1
+        assert report["unconfirmed_recent_count"] == 2 and report["unknown_count"] == report["active_count"] == 0
+        assert client.get("/api/jobs/hubs/india").json()["fresh_72h_count"] == 1
+        assert client.get("/api/ghost-index").json()["overall_fresh_pct"] == 33.3
+        assert "Unconfirmed ≤7d 2" in client.get("/report").text
+        card = client.get("/report/card.png")
         for path in ("/companies/nvidia", "/jobs/india"):
             html = client.get(path).text
             assert current_url in html and old_url in html and first_url not in html
@@ -157,7 +173,8 @@ def test_retained_requisitions_never_displace_observed_roles_or_become_closed_by
             else:
                 assert search in cards[0]
         response = client.get("/api/feed.xml?company=NVIDIA&freshness=fresh_72h")
-        items = ET.fromstring(response.content).findall("./channel/item")
+        assert [i.text for i in ET.fromstring(response.content).findall("./channel/item/link")] == [current_url]
+        items = ET.fromstring(client.get("/api/feed.xml?company=NVIDIA").content).findall("./channel/item")
         assert [item.findtext("link") for item in items] == [current_url, old_url]
         assert items[0].findtext("category") == "FRESH"
         assert items[1].findtext("category") == "UNCONFIRMED"
@@ -165,12 +182,19 @@ def test_retained_requisitions_never_displace_observed_roles_or_become_closed_by
         assert items[1].find("pubDate") is None
         failed = refresh(3, [], ok=False)
         assert failed.total_open == 3 and failed.truncated
+        assert not failed.fresh_count and not client.get("/api/stats/live?summary=true").json()["fresh_jobs"]
+        assert not client.get("/api/jobs?freshness=fresh_72h").json()["total"]
+        assert client.get("/api/ghost-index").json()["overall_fresh_pct"] == 0
+        assert client.get("/report/card.png", headers={"If-None-Match": card.headers["etag"]}).status_code == 200
         assert "Direct Apply" not in client.get("/companies/nvidia").text
         feed = client.get("/api/feed.xml?company=NVIDIA&freshness=fresh_72h")
         assert feed.headers["etag"] != response.headers["etag"]
-        assert all(item.findtext("category") == "UNCONFIRMED" for item in ET.fromstring(feed.content).findall("./channel/item"))
+        assert not ET.fromstring(feed.content).findall("./channel/item")
+        prior = ET.fromstring(client.get("/api/feed.xml?company=NVIDIA").content).findall("./channel/item")
+        assert len(prior) == 2 and all(item.findtext("category") == "UNCONFIRMED" for item in prior)
         recovered = refresh(0, [first], complete=True)
         assert recovered.total_open == 1 and recovered.jobs[0].url == first_url
+        assert client.get("/api/stats/live?summary=true").json()["fresh_jobs"] == 1
         assert "Direct Apply" in client.get("/companies/nvidia").text
 
 
@@ -786,8 +810,8 @@ def test_cooldown_skips_keep_last_attempt_and_get_a_turn_next_scan(live_env, tmp
 
 @pytest.mark.parametrize("previous_partial", [False, True])
 def test_unchanged_workday_observations_survive_a_partial_restore(empty_db, live_env, tmp_path, monkeypatch, previous_partial):
-    first = history._stamp(REF_NOW - timedelta(hours=12))
-    old = history._stamp(REF_NOW - timedelta(hours=6))
+    first = history._stamp(REF_NOW - timedelta(hours=36))
+    old = history._stamp(REF_NOW - timedelta(hours=30))
     current = history._stamp(REF_NOW)
     postings = [_posting(1, posted="Posted Today"), _posting(2, posted="Posted Today")]
     postings[1]["externalPath"] = "/job/Pune/Engineer_R-700002-1/apply"
@@ -809,6 +833,8 @@ def test_unchanged_workday_observations_survive_a_partial_restore(empty_db, live
         assert snap.total_open == 2 and not snap.health_ok and snap.truncated
         items = client.get("/api/jobs", params={"company": BOARD["name"], "sort": "freshest"}).json()["items"]
         assert [j["last_seen_at"] for j in items] == [current, old]
+        assert [j["days_open"] for j in items] == [0, 0]  # Both reported Today at their respective observations.
+        assert [j["source_retained"] for j in items] == [0, 1] and snap.fresh_count == 1
         assert items[0]["url"].endswith("_R-700002-1/apply")
         assert all(j["first_seen_at"] == first and not j["first_published_at"] and not j["updated_at"] for j in items)
         feed = ET.fromstring(client.get("/api/feed.xml", params={"company": BOARD["name"]}).content)

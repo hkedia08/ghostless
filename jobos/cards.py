@@ -138,8 +138,9 @@ class _Card:
             x += advance
             limit -= advance
 
-    def distribution(self, y: int, total: int, fresh: int, active: int, aging: int, refreshed: int, stale: int):
-        groups = [(fresh, GREEN), (active, SKY), (aging, AMBER), (refreshed, ORANGE), (stale, ROSE)]
+    def distribution(self, y: int, total: int, fresh: int, active: int, aging: int, refreshed: int, stale: int,
+                     unconfirmed: int = 0):
+        groups = [(fresh, GREEN), (active, SKY), (aging, AMBER), (refreshed, ORANGE), (stale, ROSE), (unconfirmed, INK)]
         self.rect(80, y, 1040, 20, MUTED)
         used = start = 0
         for count, color in groups:
@@ -151,11 +152,14 @@ class _Card:
 
         labels = [(80, "Fresh ≤3d", GREEN), (264, "Active", SKY), (402, "Aging", AMBER),
                   (526, "Refreshed ≤45d", ORANGE), (777, "Open >45d", ROSE)]
+        if unconfirmed:
+            labels = [(80, "Fresh ≤3d", GREEN), (236, "Active", SKY), (348, "Aging", AMBER),
+                      (445, "Refreshed", ORANGE), (603, "Open >45d", ROSE), (764, "Unconfirmed ≤7d", INK)]
         if used < total:
-            labels.append((965, "Undated", MUTED))
+            labels.append((1000 if unconfirmed else 965, "Undated", MUTED))
         for x, label, color in labels:
             self.rect(x, y + 40, 13, 13, color, 4)
-            self.text(x + 22, y + 39, label, 16, MUTED)
+            self.text(x + 22, y + 39, label, 14 if unconfirmed else 16, MUTED)
 
 
 @lru_cache(maxsize=1)
@@ -197,7 +201,7 @@ def company_card(c: CompanySeoRecord, date: str, source: str, median: str) -> by
         card.text(x + 18, 270, label, 16, MUTED)
         card.text(x + 18, 307, value, 40, color, limit=215)
     card.distribution(406, c.total_open, c.fresh_tier_count, c.active_count, c.aging_count,
-                      c.refreshed_under45_count, c.stale_over45_count)
+                      c.refreshed_under45_count, c.stale_over45_count, c.unconfirmed_recent_count)
     detail = (f"{c.stale_over45_count:,} open >45d  /  {c.refreshed_under45_count:,} refreshed ≤45d  /  21d+ gap"
               if c.total_open else "No indexed roles")
     card.text(80, 507, detail, 18, INK, limit=1030)
@@ -210,7 +214,7 @@ def report_card(snap: SeoSnapshot) -> bytes:
     card.text(80, 137, "2026 Tech ATS Listing-Age Report", 28, SKY)
     card.text(80, 190, f"{r.total_roles:,} roles  /  {r.active_companies:,} ATS boards", 40, INK, limit=1030)
     card.distribution(257, r.total_roles, r.fresh_72h_count, r.active_count, r.aging_count,
-                      r.refreshed_under45_count, r.stale_over45_count)
+                      r.refreshed_under45_count, r.stale_over45_count, r.unconfirmed_recent_count)
     card.rect(80, 336, 1040, 2, LINE)
     for x, rows, heading, color in [(80, snap.freshest, "Freshest  /  ≤7d", GREEN),
                                     (620, snap.longest_sitting, "Longest  /  median age", ROSE)]:

@@ -114,9 +114,9 @@ def _evidence(row: dict, now: datetime) -> dict:
     fallback = None
     anchor = row["age_floor_since"]
     if row["ats_type"] == "workday":
+        # A restore is not another observation. Only an explicit lower bound
+        # advances from its anchor in compute_ghost_xray.
         fallback = parse_workday_posted_on(row["posted_at"], now=now).age_days_fallback
-        if fallback is not None and not anchor:
-            fallback += max(0, (now - datetime.fromisoformat(row["last_seen_at"])).days)
     signal = compute_ghost_xray(row["first_published_seen"], row["last_updated_seen"], anchor,
                                 prev_repost_count=row["repost_count"], age_days_fallback=fallback,
                                 age_clamped=bool(anchor), now=now)

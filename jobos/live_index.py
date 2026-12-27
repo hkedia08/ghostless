@@ -55,13 +55,23 @@ DEFAULT_CONCURRENCY = 10
 PUBLIC_PROVIDERS = ("greenhouse", "ashby", "lever", "smartrecruiters", "workday")
 # A bounded check marks the board unhealthy but still confirms the rows it actually saw.
 # Failure preserves the preceding truncation flag. Neither case authorizes closing unseen jobs.
-RETAINED_SQL = """CASE WHEN c.check_status IN ('skipped','link_only') OR c.fail_streak > 0 THEN 1
-    WHEN c.truncated = 1 THEN CASE WHEN j.last_seen_at = c.last_checked_at
+RETAINED_SQL = """CASE WHEN c.fail_streak IS NOT 0 THEN 1
+    WHEN c.truncated = 1 THEN CASE WHEN c.check_status IN ('','partial','partial_error')
+        AND j.last_seen_at = c.last_checked_at
         AND (c.ats_type NOT IN ('workday','smartrecruiters') OR j.window_seen = 1)
         AND julianday(j.last_seen_at) <= julianday('now') THEN 0 ELSE 1 END
-    ELSE c.health_ok IS NOT 1 END"""
+    WHEN c.health_ok = 1 AND c.check_status IN ('','complete')
+        AND (c.last_checked_at IS NULL OR j.last_seen_at = c.last_checked_at) THEN 0
+    ELSE 1 END"""
+# A healthy flag on its own is not proof of an observation (e.g. a new catalog entry).
+# Window membership is required in addition to the timestamp, even when two checks tie.
+OBSERVED_SQL = f"({RETAINED_SQL} = 0 AND valid_check(c.last_checked_at))"
+FRESH_TIER_SQL = f"j.date_known=1 AND j.freshness_tier='FRESH' AND j.days_open BETWEEN 0 AND 3 AND {OBSERVED_SQL}"
+RECENT_AGE_SQL = "j.date_known=1 AND j.freshness_tier IN ('FRESH','ACTIVE') AND j.days_open BETWEEN 0 AND 7"
+FRESH_WEEK_SQL = f"{RECENT_AGE_SQL} AND {OBSERVED_SQL}"
+UNCONFIRMED_RECENT_SQL = f"({RECENT_AGE_SQL} AND NOT {OBSERVED_SQL})"
 WINDOW_UNKNOWN_SQL = """c.ats_type IN ('workday','smartrecruiters') AND c.truncated=1 AND c.fail_streak=0 AND c.jobs_found>0
-    AND c.check_status NOT IN ('skipped','link_only')
+    AND c.check_status IN ('','partial','partial_error')
     AND j.window_seen IS NULL AND j.last_seen_at=c.last_checked_at"""
 MAX_BOARD_BYTES = 15 * 1024 * 1024
 logger = logging.getLogger(__name__)
@@ -893,6 +903,7 @@ def company_summaries(conn, *, public: bool = False) -> list[dict[str, Any]]:
     visible = "j.is_synthetic=0 AND j.inventory_visible=1" if public else visible_jobs_sql("j")
     rows = conn.execute(
         f"""SELECT j.company_name, j.days_open, j.date_known, j.freshness_tier, j.repost_count, j.age_floor_since,
+                   {UNCONFIRMED_RECENT_SQL} AS unconfirmed_recent,
                    c.tier, c.ats_type, c.domain, c.career_url, c.comp_band
             FROM jobs j JOIN companies c ON c.name = j.company_name
             WHERE j.status='NEW' AND {visible}"""
@@ -901,7 +912,7 @@ def company_summaries(conn, *, public: bool = False) -> list[dict[str, Any]]:
     for r in rows:
         cname = r["company_name"]
         days = r["days_open"] if r["date_known"] else None
-        tier_val = str(r["freshness_tier"] or "ACTIVE").upper()
+        tier_val = r["freshness_tier"]
         reposts = int(r["repost_count"] or 0)
 
         entry = grouped.get(cname)
@@ -920,6 +931,7 @@ def company_summaries(conn, *, public: bool = False) -> list[dict[str, Any]]:
                 "aging_count": 0,
                 "fresh_7d": 0,
                 "fresh_72h": 0,
+                "unconfirmed_recent_count": 0,
                 "ghost_count": 0,
                 "stale_over45_count": 0,
                 "reposted_jobs": 0,
@@ -931,19 +943,22 @@ def company_summaries(conn, *, public: bool = False) -> list[dict[str, Any]]:
             continue
         if not r["age_floor_since"]:
             entry["days_list"].append(days)
+        if reposts > 0:
+            entry["reposted_jobs"] += 1
+        if r["unconfirmed_recent"]:
+            entry["unconfirmed_recent_count"] += 1
+            continue
         # A recently updated listing may be ACTIVE despite being at most three days old.
-        entry["fresh_tier_count"] += int(tier_val == "FRESH")
+        entry["fresh_tier_count"] += int(tier_val == "FRESH" and 0 <= days <= 3)
         entry["active_count"] += int(tier_val == "ACTIVE")
         entry["aging_count"] += int(tier_val == "AGING")
         if tier_val == "GHOST":
             entry["ghost_count"] += 1
             entry["stale_over45_count"] += int(days > GHOST_AGE_THRESHOLD_DAYS)
-        elif tier_val in ("FRESH", "ACTIVE") and days <= 7:
+        elif tier_val in ("FRESH", "ACTIVE") and 0 <= days <= 7:
             entry["fresh_7d"] += 1
             if days <= 3:
                 entry["fresh_72h"] += 1
-        if reposts > 0:
-            entry["reposted_jobs"] += 1
 
     leaderboard: list[dict[str, Any]] = []
     for entry in grouped.values():
@@ -952,7 +967,9 @@ def company_summaries(conn, *, public: bool = False) -> list[dict[str, Any]]:
         fresh_72h_pct = round((entry["fresh_72h"] / total_open) * 100.0, 1)
         ghost_pct = round((entry["ghost_count"] / total_open) * 100.0, 1)
         median_days = round(float(statistics.median(entry["days_list"])), 1) if entry["days_list"] else None
-        grade = compute_company_grade(fresh_pct, ghost_pct, median_days)
+        # The legacy raw grade measures the dates on file; incomplete boards are not ranked.
+        date_pct = round(100 * (entry["fresh_7d"] + entry["unconfirmed_recent_count"]) / total_open, 1)
+        grade = compute_company_grade(date_pct, ghost_pct, median_days)
 
         leaderboard.append(
             {
@@ -968,6 +985,7 @@ def company_summaries(conn, *, public: bool = False) -> list[dict[str, Any]]:
                 "aging_count": entry["aging_count"],
                 "fresh_count": entry["fresh_7d"],
                 "fresh_72h_count": entry["fresh_72h"],
+                "unconfirmed_recent_count": entry["unconfirmed_recent_count"],
                 "fresh_pct": fresh_pct,
                 "fresh_72h_pct": fresh_72h_pct,
                 "ghost_count": entry["ghost_count"],
@@ -991,7 +1009,7 @@ def query_ghost_index(
             summaries = company_summaries(conn)
         else:
             summaries = [json.loads(r[0]) for r in conn.execute("SELECT summary FROM company_ghost_stats")]
-            if summaries and "stale_over45_count" not in summaries[0]:
+            if summaries and "unconfirmed_recent_count" not in summaries[0]:
                 summaries = company_summaries(conn)
     finally:
         conn.close()

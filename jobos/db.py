@@ -5,6 +5,7 @@ import logging
 import threading
 from collections import Counter
 from contextvars import ContextVar, Token
+from functools import lru_cache
 from pathlib import Path
 from datetime import datetime, UTC
 
@@ -81,6 +82,13 @@ def visible_jobs_sql(alias: str = "") -> str:
 
 def get_conn(*, read_only: bool = False) -> sqlite3.Connection:
     from .scanner import EUROPE_LOC_RE, INDIA_LOC_RE, US_ONLY_RE, is_tech_student, search_match, tech_priority
+    from .scout import parse_timestamp
+
+    # A batch shares one check time. SQLite's julianday alone also accepts dates
+    # without a time zone and impossible calendar dates such as February 30.
+    @lru_cache(maxsize=256)
+    def valid_check(stamp: str | None) -> bool:
+        return parse_timestamp(stamp, datetime.now(UTC)) is not None
 
     path = active_db_path()
     target = path.resolve().as_uri() + "?mode=ro" if read_only else str(path)
@@ -91,6 +99,7 @@ def get_conn(*, read_only: bool = False) -> sqlite3.Connection:
     conn.create_function("search_match", 6, search_match, deterministic=True)
     conn.create_function("student_role", 1, is_tech_student, deterministic=True)
     conn.create_function("tech_priority", 1, tech_priority, deterministic=True)
+    conn.create_function("valid_check", 1, valid_check)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA synchronous=NORMAL;")
     conn.execute("PRAGMA busy_timeout=10000;")

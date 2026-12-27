@@ -41,10 +41,11 @@ def test_frozen_search_and_student_quality(tmp_path, monkeypatch):
     monkeypatch.setenv("SAAS_ENABLED", "0")
     init_db()
     with closing(get_conn()) as conn, conn:
-        conn.execute("INSERT INTO companies(name,norm_name,tier) VALUES('Fixture','fixture','Test')")
+        conn.execute("INSERT INTO companies(name,norm_name,tier,check_status,last_checked_at) "
+                     "VALUES('Fixture','fixture','Test','complete','2026-01-01T00:00:00Z')")
         conn.executemany(
             "INSERT INTO jobs(job_hash,company_name,tier,title,location,days_open,date_known,freshness_tier,"
-            "fit_score,url,first_seen_at,last_seen_at) VALUES(?,'Fixture','Test',?,?,?,?,?,?,?,'2026-01-01','2026-01-01')",
+            "fit_score,url,first_seen_at,last_seen_at) VALUES(?,'Fixture','Test',?,?,?,?,?,?,?,'2026-01-01','2026-01-01T00:00:00Z')",
             [(key, title, city, days, int(days is not None), tier, 95 if key in "qrst" else 70,
               f"https://jobs.example.test/{key}") for key, title, city, days, tier in CORPUS],
         )

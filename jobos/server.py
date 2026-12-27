@@ -54,8 +54,12 @@ from .ghost_xray import _safe_http_url, parse_iso_datetime
 from .health import assess as assess_health
 from .http_policy import STATIC_DIR, asset_version, client_ip, require_origin, script_nonce, trusted_scripts
 from .live_index import (
+    FRESH_TIER_SQL,
+    FRESH_WEEK_SQL,
     LIVE_INDEX_STATE,
+    OBSERVED_SQL,
     RETAINED_SQL,
+    UNCONFIRMED_RECENT_SQL,
     WINDOW_UNKNOWN_SQL,
     live_index_background_loop,
     query_ghost_index,
@@ -458,11 +462,11 @@ def _build_jobs_where(
 
     f = (freshness or "").strip().lower()
     if f == "1d":
-        where.append("j.date_known = 1 AND j.days_open <= 1 AND j.freshness_tier != 'GHOST'")
+        where.append(f"{FRESH_WEEK_SQL} AND j.days_open <= 1")
     elif f in ("3d", "fresh_72h", "fresh"):
-        where.append("j.date_known = 1 AND j.freshness_tier = 'FRESH'")
+        where.append(FRESH_TIER_SQL)
     elif f == "7d":
-        where.append("j.date_known = 1 AND j.days_open <= 7 AND j.freshness_tier != 'GHOST'")
+        where.append(FRESH_WEEK_SQL)
     elif f in ("no_ghost", "hide_ghosts"):
         where.append("j.freshness_tier != 'GHOST'")
     elif f == "active":
@@ -510,20 +514,23 @@ def _build_jobs_where(
 
 
 def _query_metrics() -> dict:
-    visible = visible_jobs_sql()
+    visible = visible_jobs_sql("j")
     with closing(get_conn()) as conn:
         return dict(conn.execute(f"""
             SELECT (SELECT COUNT(*) FROM companies) AS companies,
                    (SELECT finished_at FROM runs ORDER BY id DESC LIMIT 1) AS last_crawl_at,
                    COUNT(DISTINCT company_name) AS companies_indexed, COUNT(*) AS active_jobs,
                    COUNT(*) FILTER (WHERE is_synthetic=1) AS example_jobs,
-                   COUNT(*) FILTER (WHERE date_known=1 AND freshness_tier='FRESH') AS fresh_72h_jobs,
-                   COUNT(*) FILTER (WHERE date_known=1 AND freshness_tier IN ('FRESH','ACTIVE') AND days_open<=7) AS fresh_jobs,
-                   COUNT(*) FILTER (WHERE freshness_tier='ACTIVE') AS active_tier_jobs,
+                   COUNT(*) FILTER (WHERE {FRESH_TIER_SQL}) AS fresh_72h_jobs,
+                   COUNT(*) FILTER (WHERE {FRESH_WEEK_SQL}) AS fresh_jobs,
+                   COUNT(*) FILTER (WHERE {RETAINED_SQL}) AS retained_jobs,
+                   COUNT(*) FILTER (WHERE {UNCONFIRMED_RECENT_SQL}) AS unconfirmed_recent_jobs,
+                   COUNT(*) FILTER (WHERE freshness_tier='ACTIVE' AND NOT {UNCONFIRMED_RECENT_SQL}) AS active_tier_jobs,
                    COUNT(*) FILTER (WHERE freshness_tier='AGING') AS aging_jobs,
                    COUNT(*) FILTER (WHERE freshness_tier='GHOST') AS ghost_jobs,
                    COUNT(*) FILTER (WHERE repost_count>0) AS reposted_jobs
-            FROM jobs WHERE status='NEW' AND {visible}""").fetchone())
+            FROM jobs j LEFT JOIN companies c ON c.name=j.company_name
+            WHERE j.status='NEW' AND {visible}""").fetchone())
 
 
 @lru_cache(maxsize=16)
@@ -912,7 +919,7 @@ def api_rss_feed(
         cursor = conn.execute(
             f"""
             SELECT j.job_hash, j.company_name, j.title, j.location, j.region, j.ats_type, j.url,
-                   j.first_published_at, j.age_floor_since, j.last_seen_at, {RETAINED_SQL} AS retained,
+                   j.first_published_at, j.age_floor_since, j.last_seen_at, NOT {OBSERVED_SQL} AS retained,
                    {WINDOW_UNKNOWN_SQL} AS window_unknown, c.check_status,
                    j.days_open, j.freshness_tier, j.repost_count, j.ghost_reason,
                    j.fit_score, j.work_mode, j.salary_text, j.department
@@ -1050,36 +1057,21 @@ def api_export_csv(
     )
     columns = (
         "company_name", "tier", "title", "location", "region", "work_mode", "fit_score", "fit_label",
-        "apply_lane", "days_open", "freshness_tier", "repost_count", "posted_at", "url",
+        "apply_lane", "days_open", "freshness_tier", "repost_count", "posted_at", "last_seen_at",
     )
     with closing(get_conn()) as conn:
         conn.execute("BEGIN")
         rows, total = _query_job_rows(
-            conn, cols=", ".join(f"j.{column}" for column in columns), where_sql=where_sql, params=params,
+            conn, cols=", ".join(f"j.{column}" for column in columns) + f", {OBSERVED_SQL} AS observed_in_latest_check, j.url",
+            where_sql=where_sql, params=params,
             sort=sort, one_per_company=one_per_company and not company, limit=limit,
         )
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(
-        [
-            "company",
-            "tier",
-            "title",
-            "location",
-            "region",
-            "work_mode",
-            "fit_score",
-            "fit_label",
-            "apply_lane",
-            "days_open",
-            "freshness_tier",
-            "repost_count",
-            "posted_at",
-            "url",
-        ]
-    )
+    writer.writerow(["company", *columns[1:], "observed_in_latest_check", "url"])
     for r in rows:
-        values = [r[column] if column != "url" else _safe_http_url(r[column]) for column in columns]
+        values = [r[column] for column in columns]
+        values.extend((r["observed_in_latest_check"], _safe_http_url(r["url"])))
         writer.writerow([_csv_cell(v) for v in values])
     return PlainTextResponse(
         buf.getvalue(),
@@ -1156,7 +1148,7 @@ def api_stats(response: Response):
         f"SELECT COUNT(*) FROM jobs WHERE status = 'NEW' AND apply_lane = 'AUTO_FORM' AND {visible}"
     ).fetchone()[0]
     stats["contacts_total"] = 0 if _is_live_index() else cur.execute("SELECT COUNT(*) FROM contacts").fetchone()[0]
-    for key in ("fresh_jobs", "fresh_72h_jobs", "active_tier_jobs", "aging_jobs", "ghost_jobs",
+    for key in ("fresh_jobs", "fresh_72h_jobs", "retained_jobs", "unconfirmed_recent_jobs", "active_tier_jobs", "aging_jobs", "ghost_jobs",
                 "reposted_jobs", "companies_indexed", "index_state"):
         stats[key] = metrics[key]
     stats["tier_breakdown"] = [
@@ -1204,9 +1196,11 @@ def _query_job_rows(
         else:
             rank_order = "j.fit_score DESC, j.days_open ASC NULLS LAST, j.job_hash"
             order_sql = "company_name ASC" if sort == "company" else "fit_score DESC, days_open ASC, company_name ASC"
+        if sort != "company":
+            order_sql = f"retained, {order_sql}"
         source = f"""
             FROM (
-                SELECT j.rowid AS job_id, j.title, j.days_open, j.fit_score, j.company_name,
+                SELECT j.rowid AS job_id, j.title, j.days_open, j.fit_score, j.company_name, {RETAINED_SQL} AS retained,
                        ROW_NUMBER() OVER (PARTITION BY j.company_name ORDER BY {RETAINED_SQL}, {rank_order}) AS rn
                 {source}
             ) WHERE rn = 1

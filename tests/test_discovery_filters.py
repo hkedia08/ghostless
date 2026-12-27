@@ -183,6 +183,68 @@ def test_grouped_company_sort_orders_openings_and_csv(client):
         assert [row["company"] for row in rows] == expected
 
 
+def test_fresh_discovery_uses_observed_rows_before_ranking_counting_and_paging(client):
+    from jobos import mcp_server
+
+    with closing(db.get_conn()) as conn, conn:
+        conn.execute("UPDATE companies SET ats_type='smartrecruiters', check_status='partial', health_ok=0,"
+                     " truncated=1, jobs_found=11 WHERE name='Acme'")
+        conn.execute("UPDATE companies SET check_status='failed', health_ok=0, fail_streak=1 WHERE name='Other'")
+    evidence = dict(title="Software Engineer Intern", first_published_at=FIRST, date_known=1,
+                    freshness_tier="FRESH", days_open=1)
+    for i in range(11):
+        add(f"seen{i}", window_seen=1, fit_score=80-i, **evidence)
+    add("missed", window_seen=0, fit_score=99, **evidence)
+    add("tied", window_seen=None, fit_score=98, **evidence)
+    add("failed", company_name="Other", fit_score=100, **{**evidence, "days_open": 0})
+    add("complete", company_name="Stra\u00dfe Labs", fit_score=65, **evidence)
+    base = {"q": "intern", "loc": "india", "sort": "freshest"}
+    params = {**base, "freshness": "fresh_72h"}
+    expected = {f"seen{i}" for i in range(11)} | {"complete"}
+    for freshness in ("1d", "3d", "fresh", "fresh_72h", "7d"):
+        assert matches(client, **base, freshness=freshness) == expected
+    page = client.get("/api/jobs", params={**params, "page_size": 10, "page": 2}).json()
+    assert page["total"] == 12 and [j["job_hash"] for j in page["items"]] == ["seen10", "complete"]
+    grouped = {**params, "one_per_company": True}
+    assert matches(client, **grouped) == {"seen0", "complete"}
+    exported = client.get("/api/export/csv", params={**grouped, "limit": 1})
+    assert exported.headers["x-export-total"] == "2" and exported.headers["x-export-truncated"] == "true"
+    [record] = csv.DictReader(io.StringIO(exported.text))
+    assert "/seen0?" in record["url"] and record["observed_in_latest_check"] == "1"
+    unfiltered = client.get("/api/export/csv", params={**base, "one_per_company": True})
+    rows = list(csv.DictReader(io.StringIO(unfiltered.text)))
+    assert [r["observed_in_latest_check"] for r in rows] == ["1", "1", "0"]
+    assert rows[-1]["last_seen_at"] == LAST and rows[-1]["freshness_tier"] == "FRESH"
+    result = mcp_server.tool_search_fresh_jobs({"query": "intern", "location": "india", "freshness": "fresh_72h"})
+    assert result["total_matches"] == 12 and {j["job_hash"] for j in result["jobs"]} == expected
+    for sort in ("freshest", "newest", "score"):
+        rows = client.get("/api/jobs", params={**base, "sort": sort, "one_per_company": True}).json()["items"]
+        assert [j["job_hash"] for j in rows] == ["seen0", "complete", "failed"]
+    assert matches(client, **base) == expected | {"missed", "tied", "failed"}
+
+
+def test_fresh_filters_reject_unproven_checks_and_preserve_the_age_tier_exception(client):
+    with closing(db.get_conn()) as conn, conn:
+        conn.execute("UPDATE companies SET last_checked_at=NULL WHERE name='Other'")
+        conn.execute("UPDATE companies SET last_checked_at='2025-02-30T00:00:00Z' WHERE name='Stra\u00dfe Labs'")
+    evidence = dict(first_published_at=FIRST, date_known=1, freshness_tier="FRESH", days_open=1)
+    add("never-checked", company_name="Other", **evidence)
+    add("future", last_seen_at="2999-01-01T00:00:00Z", **evidence)
+    add("invalid", company_name="Stra\u00dfe Labs", last_seen_at="2025-02-30T00:00:00Z", **evidence)
+    add("older-week", last_seen_at=FIRST, date_known=1, freshness_tier="ACTIVE", days_open=6)
+    add("edited", first_published_at=FIRST, date_known=1, freshness_tier="ACTIVE", days_open=1, repost_count=1)
+    add("unknown")
+    assert not matches(client, freshness="fresh_72h")
+    assert matches(client, freshness="7d") == matches(client, freshness="1d") == {"edited"}
+    assert matches(client) == {"never-checked", "future", "invalid", "edited", "unknown", "older-week"}
+    health = client.get("/api/stats/live").json()
+    assert health["fresh_72h_jobs"] == 0 and health["fresh_jobs"] == 1
+    report = seo.rebuild_seo_snapshot().report
+    assert (report.fresh_72h_count, report.unconfirmed_recent_count, report.unknown_count) == (1, 4, 1)
+    assert report.total_roles == 6 and not report.active_count
+    assert not any(p.board_count or p.median_days_open is not None for p in report.platforms)
+
+
 def test_required_experience_beats_preferred_experience(client):
     add("both", description_snippet="Preferred experience: 6+ years. Required: 2+ years of experience.")
     add("inline", description_snippet="Preferred experience: 6+ years; Required experience: 2+ years.")

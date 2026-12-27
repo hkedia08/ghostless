@@ -223,7 +223,9 @@ def freshness_allows(job: dict[str, Any], freshness: str) -> bool:
     if freshness in ("no_ghost", "hide_ghosts"):
         return tier != "GHOST"
     if freshness in ("fresh_72h", "fresh", "3d"):
-        return tier == "FRESH" and job.get("date_known", 1) == 1
+        days = job.get("days_open")
+        return (tier == "FRESH" and job.get("date_known") == 1 and type(days) is int and 0 <= days <= 3
+                and bool(job.get("last_seen_at")) and job["last_seen_at"] == job.get("source_last_checked_at"))
     if freshness == "active":
         return tier in ("FRESH", "ACTIVE")
     if freshness in ("all", ""):

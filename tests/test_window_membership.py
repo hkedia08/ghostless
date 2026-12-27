@@ -59,7 +59,9 @@ def test_tied_windows_replace_membership_without_rewriting_evidence(empty_db, li
             assert "0 confirmed in the latest check, 4 unconfirmed" in page
         elif 0 < len(current) < len(all_urls):
             assert page.count("Not seen in the latest partial check") == 4 - len(current)
-        feed = ET.fromstring(client.get("/api/feed.xml?segment=internships&freshness=7d").content)
+        recent = ET.fromstring(client.get("/api/feed.xml?segment=internships&freshness=7d").content)
+        assert {i.text for i in recent.findall("./channel/item/link")} == current
+        feed = ET.fromstring(client.get("/api/feed.xml?segment=internships&freshness=all").content)
         rss = {r.findtext("link"): r.findtext("category") for r in feed.findall("./channel/item")}
         assert set(rss) == all_urls
         assert {url for url, label in rss.items() if label == "UNCONFIRMED"} == all_urls - current
@@ -123,6 +125,8 @@ def test_exhausted_prefix_keeps_evidence_but_not_false_membership_on_restore(emp
         items = client.get("/api/jobs").json()["items"]
         assert len(items) == 4 and not alerts._fresh_jobs()
         assert {j["url"][-1] for j in items if not j["source_retained"]} == set(seen)
+        recent = client.get("/api/jobs?freshness=fresh_72h").json()
+        assert recent["total"] == len(seen) and {j["url"][-1] for j in recent["items"]} == set(seen)
         assert all(bool(j["source_window_unknown"]) == ambiguous for j in items)
         assert [j["url"][-1] for j in items if "Revised" in j["title"]] == ["A"]
         with history.get_history_db().read_tx() as tx:

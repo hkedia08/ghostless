@@ -29,7 +29,7 @@ from . import cards
 from .db import active_db_path, get_conn, utc_now
 from .ghost_xray import _safe_http_url, compute_company_grade, parse_iso_datetime
 from .http_policy import career_host, script_nonce, trusted_scripts
-from .live_index import LIVE_INDEX_STATE, RETAINED_SQL, WINDOW_UNKNOWN_SQL, company_summaries, flagged_split
+from .live_index import LIVE_INDEX_STATE, OBSERVED_SQL, RECENT_AGE_SQL, WINDOW_UNKNOWN_SQL, company_summaries, flagged_split
 from .scanner import (
     EUROPE_LOC_RE, INDIA_LOC_RE, REMOTE_LOC_RE, SOFTWARE_ROLE, US_ONLY_RE, is_tech_student,
     listing_identity, normalize_location,
@@ -206,12 +206,17 @@ class CompanySeoRecord:
     silent_repost_count: int | None = None
     sparkline_30d: tuple = ()
     check_status: str = ""
+    unconfirmed_recent_count: int = 0
     _unconfirmed: bool = False
     _published_count: int = 0
     _seen_count: int = 0
     _pay_count: int = 0
     _posted_7d: int = 0
     _history_day: str = ""
+
+    @property
+    def fully_observed(self) -> bool:
+        return self.health_ok and not self.truncated and self._seen_count == self.total_open
 
     @property
     def grade_limit(self) -> str:
@@ -223,6 +228,8 @@ class CompanySeoRecord:
             return "Check failed"
         if self.truncated:
             return "Partial feed"
+        if self._seen_count != self.total_open:
+            return "Check unconfirmed"
         if self.total_open and not self._published_count:
             return "No publication dates"
         return ""
@@ -246,6 +253,7 @@ class RegionSeoRecord:
     ghost_count: int
     median_days_open: float | None
     health_grade: str
+    unconfirmed_recent_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,6 +289,7 @@ class Report:
     fastest_closing: tuple = ()
     highest_repost_churn: tuple = ()
     trend_30d: tuple = ()
+    unconfirmed_recent_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -378,12 +387,12 @@ def get_seo_snapshot() -> SeoSnapshot | None:
         return snap if snap and snap.database == active_db_path() else None
 
 
-def _report(companies: list[CompanySeoRecord], ages: dict[str, list[int]], close_stats: dict) -> Report:
+def _report(companies: list[CompanySeoRecord], company_ages: dict[str, list[int]], close_stats: dict) -> Report:
     platforms = []
     for ats in PLATFORMS:
-        group = [c for c in companies if c.ats_type == ats and c.health_ok and not c.truncated]
+        group = [c for c in companies if c.ats_type == ats and c.fully_observed]
         total = sum(c.total_open for c in group)
-        dated = ages.get(ats)
+        dated = [age for company in group for age in company_ages.get(company.slug, ())]
         platforms.append(PlatformStats(
             ats, len(group), total,
             round(100 * sum(c.fresh_count for c in group) / total, 1) if total else 0.0,
@@ -394,11 +403,12 @@ def _report(companies: list[CompanySeoRecord], ages: dict[str, list[int]], close
     total = sum(c.total_open for c in companies)
     fresh_3 = sum(c.fresh_72h_count for c in companies)
     fresh_7 = sum(c.fresh_count for c in companies)
+    unconfirmed = sum(c.unconfirmed_recent_count for c in companies)
     # This chart uses age intervals. ACTIVE can also contain recently edited <=3d listings.
     active = sum(c.active_count + c.fresh_tier_count for c in companies) - fresh_3
     aging = sum(c.aging_count for c in companies)
     flagged = sum(c.ghost_count for c in companies)
-    observed = [c for c in companies if c.health_ok and not c.truncated and c.silent_repost_count is not None]
+    observed = [c for c in companies if c.fully_observed and c.silent_repost_count is not None]
     fastest = sorted((c for c in observed if c.closed_90d_count >= 10 and c.median_time_to_close_days is not None),
                      key=lambda c: (c.median_time_to_close_days, c.name))
     relisted = sorted((c for c in observed if c.silent_repost_count), key=lambda c: (-c.silent_repost_count, c.name))
@@ -415,7 +425,8 @@ def _report(companies: list[CompanySeoRecord], ages: dict[str, list[int]], close
         total_roles=total, active_companies=len(companies),
         fresh_72h_count=fresh_3, fresh_72h_pct=round(100 * fresh_3 / total, 1) if total else 0.0,
         fresh_count=fresh_7, fresh_pct=round(100 * fresh_7 / total, 1) if total else 0.0,
-        active_count=active, aging_count=aging, unknown_count=total - fresh_3 - active - aging - flagged,
+        active_count=active, aging_count=aging, unconfirmed_recent_count=unconfirmed,
+        unknown_count=total - fresh_3 - active - aging - flagged - unconfirmed,
         ghost_count=flagged, **flagged_split(total, flagged, sum(c.stale_over45_count for c in companies)),
         platforms=tuple(platforms),
         median_time_to_close_days=close_stats.get("all"),
@@ -460,7 +471,7 @@ def build_seo_snapshot(connection: sqlite3.Connection) -> SeoSnapshot:
     recent = defaultdict(Counter)
     tiers = defaultdict(Counter)
     ages = defaultdict(list)
-    platform_ages = defaultdict(list)
+    company_ages = defaultdict(list)
     published = Counter()
     seen_count = Counter()
     pay_count = Counter()
@@ -488,11 +499,11 @@ def build_seo_snapshot(connection: sqlite3.Connection) -> SeoSnapshot:
             SELECT j.company_name, j.title, j.location, j.region, j.work_mode, j.salary_text, j.ats_type, j.url,
                    j.freshness_tier, j.days_open, j.date_known, j.first_published_at, j.updated_at, j.posted_at,
                    j.last_seen_at, j.external_job_id, j.repost_count, j.age_floor_since, c.truncated, c.fail_streak,
-                   c.check_status, j.last_seen_at=c.last_checked_at AS seen_in_check,
-                   {WINDOW_UNKNOWN_SQL} AS window_unknown, {RETAINED_SQL} AS retained
+                   c.check_status, c.health_ok, {OBSERVED_SQL} AS seen_in_check, {RECENT_AGE_SQL} AS recent_age,
+                   {WINDOW_UNKNOWN_SQL} AS window_unknown
             FROM jobs j JOIN companies c ON c.name=j.company_name
             WHERE j.status='NEW' AND j.is_synthetic=0 AND j.inventory_visible=1
-            ORDER BY retained, date_known DESC, CASE freshness_tier WHEN 'FRESH' THEN 0 WHEN 'ACTIVE' THEN 1 WHEN 'AGING' THEN 2
+            ORDER BY seen_in_check DESC, date_known DESC, CASE freshness_tier WHEN 'FRESH' THEN 0 WHEN 'ACTIVE' THEN 1 WHEN 'AGING' THEN 2
                      WHEN 'GHOST' THEN 3 ELSE 4 END, days_open ASC NULLS LAST, tech_priority(title) DESC,
                      (NULLIF(first_published_at, '') IS NOT NULL) DESC, fit_score DESC, job_hash"""):
             slug = slugs.get(job["company_name"])
@@ -506,7 +517,7 @@ def build_seo_snapshot(connection: sqlite3.Connection) -> SeoSnapshot:
                 upd = None
             # Count requisitions before preview grouping. A timestamp tie alone cannot confirm a partial window.
             checked = checks[job["company_name"]]
-            if checked and job["seen_in_check"] and not job["retained"]:
+            if checked and job["seen_in_check"]:
                 seen_count[slug] += 1
                 pay = (job["salary_text"] or "").strip().lower()
                 if pay not in {"", "-", "n/a", "unknown", "not listed", "not disclosed", "not provided"}:
@@ -514,7 +525,7 @@ def build_seo_snapshot(connection: sqlite3.Connection) -> SeoSnapshot:
                 if pub and pub <= checked and checked - pub <= timedelta(days=7):
                     posted_7d[slug] += 1
             if slug and job["company_name"] in healthy and job["date_known"] and job["days_open"] is not None and not job["age_floor_since"]:
-                platform_ages[platforms[job["company_name"]]].append(job["days_open"])
+                company_ages[slug].append(job["days_open"])
             url = _safe_http_url(job["url"])
             if not slug or not url:
                 continue
@@ -526,9 +537,9 @@ def build_seo_snapshot(connection: sqlite3.Connection) -> SeoSnapshot:
             tier = job["freshness_tier"] if job["date_known"] else "UNKNOWN"
             loc = normalize_location(job["location"])
             workday = job["ats_type"] == "workday" and not (pub or upd)
-            seen = parse_timestamp(job["last_seen_at"], now) if workday or job["retained"] else None
+            seen = parse_timestamp(job["last_seen_at"], now) if workday or not job["seen_in_check"] else None
             retained = ""
-            if job["retained"]:
+            if not job["seen_in_check"]:
                 if job["check_status"] == "skipped":
                     retained = "Source check skipped during cooldown"
                 elif job["check_status"] == "link_only":
@@ -537,8 +548,10 @@ def build_seo_snapshot(connection: sqlite3.Connection) -> SeoSnapshot:
                     retained = "Unable to confirm this listing in the latest partial check"
                 elif job["truncated"] and not job["fail_streak"]:
                     retained = "Not seen in the latest partial check"
-                else:
+                elif job["fail_streak"] or not job["health_ok"] or job["check_status"] == "failed":
                     retained = "Latest source check failed"
+                else:
+                    retained = "Source verification unavailable"
             card = JobCard(job["title"], job["company_name"], loc, url, tier,
                            job["days_open"] if job["date_known"] else None, gap, job["work_mode"] or "",
                            job["salary_text"] or "", job["ats_type"] or "", bool(job["age_floor_since"]),
@@ -551,7 +564,7 @@ def build_seo_snapshot(connection: sqlite3.Connection) -> SeoSnapshot:
             ext_index.add(card, job, slug, boards[job["company_name"]])
             if len(examples) < 3 and card.days_open is not None and card.company_name in healthy:
                 label = ""
-                if tier == "FRESH" and card.days_open <= 3 and SOFTWARE_ROLE.search(card.title):
+                if tier == "FRESH" and job["seen_in_check"] and card.days_open <= 3 and SOFTWARE_ROLE.search(card.title):
                     label = "Fresh ≤3d"
                 elif tier == "GHOST" and card.days_open <= 45 and gap and gap >= 21:
                     label = "Refreshed ≤45d"
@@ -573,15 +586,15 @@ def build_seo_snapshot(connection: sqlite3.Connection) -> SeoSnapshot:
             for region in REGIONS:
                 if not in_region(job, region):
                     continue
-                tiers[region][tier] += 1
+                tiers[region]["unconfirmed" if job["recent_age"] and not job["seen_in_check"] else tier] += 1
                 if card.days_open is not None and not card.age_clamped:
                     ages[region].append(card.days_open)
-                    if tier in ("FRESH", "ACTIVE") and card.days_open <= 7:
+                    if job["recent_age"] and job["seen_in_check"]:
                         tiers[region]["seven_days"] += 1
                 if tier == "GHOST":
                     continue
                 counts[region][slug] += 1
-                if tier == "FRESH":
+                if tier == "FRESH" and job["seen_in_check"] and job["recent_age"] and card.days_open <= 3:
                     recent[region][slug] += 1
                 if len(by_region[region]) < 50:
                     by_region[region].setdefault(identity, card)
@@ -611,7 +624,7 @@ def build_seo_snapshot(connection: sqlite3.Connection) -> SeoSnapshot:
             metrics.get("ghost_rate_30d_delta"), metrics.get("new_7d_count"), metrics.get("closed_7d_count"),
             metrics.get("weekly_velocity_net"), metrics.get("silent_repost_count"),
             tuple(tuple(point) for point in json.loads(metrics.get("sparkline_json", "[]"))),
-            check_status=row["check_status"],
+            check_status=row["check_status"], unconfirmed_recent_count=stats.get("unconfirmed_recent_count", 0),
             _unconfirmed=bool(row["check_status"] in ("skipped", "link_only") or row["fail_streak"]
                               or (not row["health_ok"] and not row["truncated"])),
             _published_count=published[slug],
@@ -631,10 +644,11 @@ def build_seo_snapshot(connection: sqlite3.Connection) -> SeoSnapshot:
         regions[region] = RegionSeoRecord(
             label, total, recent[region].total(), flagged_pct, len(top), tuple(top[:20]), tuple(by_region[region].values()),
             bucket["ACTIVE"], bucket["AGING"], bucket["GHOST"], median, grade,
+            unconfirmed_recent_count=bucket["unconfirmed"],
         )
     populated = [c for c in companies.values() if c.total_open]
-    report = _report(populated, platform_ages, close_stats)
-    eligible = [c for c in populated if c.name in healthy and c.total_open >= 10 and c.median_days_open is not None]
+    report = _report(populated, company_ages, close_stats)
+    eligible = [c for c in populated if c.fully_observed and c.total_open >= 10 and c.median_days_open is not None]
     freshest = sorted(eligible, key=lambda c: (-c.fresh_pct, -c.fresh_72h_count / c.total_open, -c.total_open, c.name))
     longest = sorted(eligible, key=lambda c: (-c.median_days_open, -c.stale_over45_pct, c.name))
     snap = SeoSnapshot(active_db_path(), utc_now(), report.total_roles,
@@ -776,6 +790,7 @@ REPORT_COLUMNS = (
     "name", "slug", "ats_type", "total_open", "fresh_72h_count", "fresh_count", "fresh_pct", "median_days_open",
     "ghost_count", "stale_over45_count", "stale_over45_pct", "refreshed_under45_count", "refreshed_under45_pct",
     "health_grade", "health_ok", "last_checked_at",
+    "unconfirmed_recent_count",
 )
 
 
@@ -814,9 +829,11 @@ def _age_bar(buckets: list[tuple[str, str, int]], legend: bool) -> str:
 
 def _distribution(record: CompanySeoRecord | RegionSeoRecord, *, legend: bool = False) -> str:
     total, fresh = _signal_counts(record)
-    unknown = total - fresh - record.active_count - record.aging_count - record.ghost_count
+    unknown = total - fresh - record.active_count - record.aging_count - record.ghost_count - record.unconfirmed_recent_count
     buckets = [("fresh", "Fresh", fresh), ("active", "Active", record.active_count),
                ("aging", "Aging", record.aging_count), ("ghost", "Older / flagged", record.ghost_count)]
+    if record.unconfirmed_recent_count:
+        buckets.append(("unknown", "Unconfirmed ≤7d", record.unconfirmed_recent_count))
     if unknown > 0:
         buckets.append(("unknown", "Undated", unknown))
     return _age_bar(buckets, legend)
@@ -1012,6 +1029,8 @@ def _study(snap: SeoSnapshot) -> str:
         ("aging", "Aging 22–45d", r.aging_count), ("refreshed", "Refreshed ≤45d (+21d gap)", r.refreshed_under45_count),
         ("ghost", "Open &gt;45d", r.stale_over45_count),
     ]
+    if r.unconfirmed_recent_count:
+        buckets.append(("unknown", "Unconfirmed ≤7d", r.unconfirmed_recent_count))
     if r.unknown_count:
         buckets.append(("unknown", "Undated", r.unknown_count))
     kpis = "".join([
@@ -1044,7 +1063,9 @@ def _study(snap: SeoSnapshot) -> str:
           published timestamp, falling back to an update date or a relative Workday age when publication is unavailable.
           A listing over 45 days old counts only as open &gt;45d, even if updated. A newer listing counts
           as refreshed only when its update is at least 21 days after publication.</p>
-          <p>Fresh counts exclude flagged roles; the 7-day figure includes the first 3 days.
+          <p>Fresh counts include only unflagged listings seen in the latest check, even on partial feeds.
+          The 7-day figure includes the first 3 days. Earlier or unverified signals of up to 7 days
+          count separately as unconfirmed, not fresh or undated.
           Percentages use all listings in each group, including undated roles. Medians exclude unknown dates.
           Rankings and platform comparisons exclude partial or failed feeds, including capped SmartRecruiters and Workday boards.
           Workday ages marked + are lower bounds, excluded from median ages.
@@ -1166,6 +1187,8 @@ def _stats(record: CompanySeoRecord | RegionSeoRecord, source: str, updated: str
             reason += "The check stopped early. Only listings from validated pages were confirmed."
         elif company.truncated:
             reason += "The sample can miss roles and retain older observations."
+        elif company._seen_count != company.total_open:
+            reason = "Not all indexed listings could be verified in the latest check."
         else:
             reason = "The feed supplied no first publication dates."
         context = (f'<p class="split-note"><strong>Date grade withheld.</strong> {reason} '
@@ -1397,7 +1420,8 @@ def _render_card(snap: SeoSnapshot, slug: str | None) -> bytes:
     if slug == "":
         return cards.internship_card(snap)
     c = snap.companies[slug]
-    return cards.company_card(c, snap.generated_at, _source(c.ats_type), _days(c.median_days_open))
+    source = "Employer website" if c.check_status == "link_only" else _source(c.ats_type)
+    return cards.company_card(c, snap.generated_at, source, _days(c.median_days_open))
 
 
 class _Renderers:
@@ -1493,7 +1517,7 @@ def listing_page(request: Request, slug: str):
             links = f'<a href="/?{escape(filters)}">View {count:,} {label} →</a>'
         if not record.total_open:
             alert = ""
-        elif not record._published_count or not record.health_ok:
+        elif not record._published_count or not record.fully_observed:
             reason = ("No first publication dates in this sample." if not record._published_count
                       else "This feed isn’t verified for email right now.")
             alert = f'<p class="signal-summary"><strong>{reason}</strong> {ALERT_DATES}</p>'

@@ -159,7 +159,8 @@ def _fresh_jobs() -> list[dict]:
             FROM jobs j JOIN companies c ON c.name=j.company_name
             WHERE j.status='NEW' AND j.is_synthetic=0 AND j.inventory_visible=1
               AND j.date_known=1 AND j.freshness_tier IN ('FRESH','ACTIVE')
-              AND j.days_open<=3 AND c.health_ok=1 AND c.truncated=0 AND c.fail_streak=0
+              AND j.days_open BETWEEN 0 AND 3 AND j.last_seen_at=c.last_checked_at
+              AND c.health_ok=1 AND c.truncated=0 AND c.fail_streak=0
               AND c.check_status IN ('','complete')
             ORDER BY j.first_published_at DESC,j.fit_score DESC,j.job_hash
         """):

@@ -84,6 +84,7 @@ def test_unverified_board_preserves_observations_not_new_badges_or_alerts(live_e
     assert row["status"] == "NEW" and row["retained"] and not row["health_ok"] and not row["is_new_this_run"]
     assert row["first_seen_at"] == row["last_seen_at"] == first
     assert row["last_checked_at"] == (first if fault == "cooldown" else live.utc_now())
+    assert not live.query_ghost_index()["overall_fresh_pct"]
     if fault == "missing":
         seo.rebuild_seo_snapshot()
         response = TestClient(app).get("/companies/coursera")
@@ -97,6 +98,7 @@ def test_unverified_board_preserves_observations_not_new_badges_or_alerts(live_e
     assert live._persist_batch_results([_fetch(monkeypatch, board, policy, healthy)]) == (1, 0, 1, 0)
     [recovered] = alerts._fresh_jobs()
     assert recovered["job_hash"] == prior["job_hash"] and recovered["last_seen_at"] == live.utc_now()
+    assert live.query_ghost_index()["overall_fresh_pct"] == 100
 
 
 def test_careers_only_retains_old_evidence_without_ats_checks_or_alerts(live_env, monkeypatch, tmp_path):
@@ -135,6 +137,8 @@ def test_careers_only_retains_old_evidence_without_ats_checks_or_alerts(live_env
         [role] = client.get("/api/jobs?company=Coursera").json()["items"]
         assert role["source_retained"] and role["source_check_status"] == "link_only" and role["last_seen_at"] == first
         assert not role["is_new_this_run"]
+        assert not client.get("/api/jobs?company=Coursera&freshness=7d").json()["total"]
+        assert client.get("/api/companies/coursera").json()["unconfirmed_recent_count"] == 1
         for path in ("/companies/coursera", "/check/greenhouse/coursera/1"):
             page = client.get(path)
             assert "Careers link only" in page.text and "Search Coursera careers" in page.text
@@ -145,6 +149,29 @@ def test_careers_only_retains_old_evidence_without_ats_checks_or_alerts(live_env
     with TestClient(app) as client:
         [role] = client.get("/api/jobs?company=Coursera").json()["items"]
         assert role["last_seen_at"] == first and role["source_retained"] and not alerts._fresh_jobs()
+
+
+def test_current_observation_is_required_for_search_and_email_but_their_date_windows_differ(live_env, monkeypatch):
+    now = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=5)
+    monkeypatch.setattr(alerts, "now", lambda: now)
+    board = {**LEGACY, "name": "Fixture", "slug": "fixture"}
+    monkeypatch.setattr(live, "load_public_catalog", lambda: [board])
+    roles = [dict(title=f"Software Engineer {hours}", url=f"https://example.test/jobs/{hours}",
+                  first_published_at=history._stamp(now - timedelta(hours=hours))) for hours in (24, 84)]
+    with TestClient(app) as client:
+        live._persist_batch_results([(board, roles, True)], checked_at=history._stamp(now))
+        seo.rebuild_seo_snapshot()
+        scout_feed = "/api/scout/feed.xml?required=engineer&freshness=fresh_72h"
+        assert client.get("/api/jobs?freshness=fresh_72h").json()["total"] == 2
+        assert client.get(scout_feed).text.count("<item>") == 2
+        assert [j["title"] for j in alerts._fresh_jobs()] == ["Software Engineer 24"]
+        with closing(get_conn()) as conn, conn:
+            conn.execute("UPDATE companies SET last_checked_at=?", (history._stamp(now + timedelta(minutes=1)),))
+        assert not alerts._fresh_jobs()
+        assert not client.get("/api/jobs?freshness=fresh_72h").json()["total"]
+        assert "<item>" not in client.get(scout_feed).text
+        assert not client.get("/api/ghost-index").json()["overall_fresh_pct"]
+        assert all(j["source_retained"] for j in client.get("/api/jobs").json()["items"])
 
 
 @pytest.mark.parametrize("status", [204, 206])
