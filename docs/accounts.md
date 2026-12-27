@@ -148,6 +148,25 @@ proceed without headroom, even when the current connection count is low.
    code. Legacy writes invalidate revision guarantees: after draining them,
    require a fresh coordinated publication before trusting synchronization.
 
+To check the PostgreSQL lease, run this read-only query against the shared
+Ghostless database during steps 2 and 3. `pg_locks` covers the whole server,
+so the query is limited to the current database:
+
+```sql
+SELECT pid FROM pg_locks
+WHERE locktype = 'advisory' AND granted AND mode = 'ExclusiveLock'
+  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+  AND classid = 0 AND objid = 72620007 AND objsubid = 1;
+```
+
+The result is a point-in-time observation. One row means a coordinated writer
+held the lease at that moment; no rows means none did. It is not proof that an
+old scheduler stopped: a legacy scheduler ignores the lease, so still confirm
+that old processes have stopped. A writer whose session ends loses the
+lease and cannot commit its pending publication through another connection.
+With SQLite, the lease is an OS lock on `<history file>.ingest.lock` and ends
+when the owning process exits.
+
 To sell Pro, configure accounts, set `BILLING_ENABLED=1` and choose **one** `BILLING_PROVIDER`:
 
 | Provider | Server settings | Setup |
