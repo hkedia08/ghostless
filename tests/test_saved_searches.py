@@ -81,11 +81,12 @@ def open_app(page):
     playwright.expect(page.locator("#resultMeta")).to_contain_text("matching role")
 
 
-def select_hyderabad(page):
+def select_hyderabad(page, recent=True):
     page.get_by_role("textbox", name="Search openings").fill("Hyderabad")
     page.locator("#filtersPanel > summary").click()
     page.get_by_role("group", name="Location filter").get_by_role("button", name="India", exact=True).click()
-    page.get_by_role("group", name="Freshness filter").get_by_role("button", name="Recent (0-3d)", exact=True).click()
+    if recent:
+        page.get_by_role("group", name="Freshness filter").get_by_role("button", name="Recent (0-3d)", exact=True).click()
     page.get_by_role("button", name="1 per company", exact=True).click()
     page.get_by_label("Company filter").select_option("Databricks")
     page.get_by_label("Sort openings").select_option("score")
@@ -239,7 +240,7 @@ def test_retained_link_recovery_and_exact_saved_posting_refresh(browser_app, wid
     board = next(b for b in live_index.load_public_catalog() if b["name"] == "NVIDIA")
     career = board["career_url"]
     now = datetime.now(UTC)
-    url = "https://ghostless.test/?company=NVIDIA&freshness=fresh_72h"
+    url = "https://ghostless.test/?company=NVIDIA"
 
     def observe(hours, *tails):
         posts = [dict(title="Software Engineer", locationsText="Pune", postedOn="Posted Today",
@@ -269,7 +270,10 @@ def test_retained_link_recovery_and_exact_saved_posting_refresh(browser_app, wid
 
     before = entry()
     other = observe(10, "Other_R-700002")
-    page.reload()
+    page.goto(url + "&freshness=fresh_72h")
+    expect(page.locator("#resultMeta")).to_contain_text("1 matching role")
+    expect(saved).to_have_count(0)
+    page.goto(url)
     expect(card.get_by_role("link", name="Direct Apply")).to_have_attribute("href", other)
     expect(saved).to_contain_text("Not seen in latest partial check")
     expect(saved).not_to_contain_text("FRESH")
@@ -1869,7 +1873,11 @@ def test_source_check_time_is_distinct_from_publication_and_failed_check_is_not_
     conn.commit()
     conn.close()
     open_app(page)
-    select_hyderabad(page)
+    # A failed check keeps the listing in inventory but never confirms it as Fresh.
+    totals = page.evaluate("""() => Promise.all(['fresh_72h', 'all'].map(f =>
+        fetch('/api/jobs?company=Databricks&q=Hyderabad&freshness=' + f).then(r => r.json()).then(d => d.total)))""")
+    assert totals == [0, 1]
+    select_hyderabad(page, recent=False)
     playwright.expect(page.locator("#main")).to_contain_text("Source check failed")
     playwright.expect(page.locator("#main")).to_contain_text("not known closed")
     page.get_by_role("button", name="Date evidence").click()
