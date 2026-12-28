@@ -865,7 +865,9 @@ async def live_index_background_loop(interval_hours: float = DEFAULT_REFRESH_INT
                             recovery_checked = local_revision
                             await refresh_live_index(owner=owner, catch_up=True)
                             local_revision = LIVE_INDEX_STATE["inventory"]["revision"]
-                        if saas.RUNTIME.ready and saas.RUNTIME.db is db and loop.time() >= next_check:
+                        # A withheld check stays due, including on the first safe publication.
+                        if (saas.RUNTIME.ready and saas.RUNTIME.db is db and loop.time() >= next_check
+                                and await inventory.blocking(inventory.notifications_ready, owner, LIVE_INDEX_STATE)):
                             await inventory.blocking(inventory.notify, owner, interval, LIVE_INDEX_STATE)
                             next_check = loop.time() + interval.total_seconds()
                         await asyncio.sleep(min(inventory.POLL_SECONDS, max(0, next_scan - loop.time())))

@@ -863,6 +863,81 @@ def test_retitled_return_keeps_native_identity_and_notification_markers(shared, 
         assert tx.one("SELECT COUNT(*) AS n FROM scout_seen")["n"] == 1
 
 
+@pytest.mark.parametrize("case", ["marker_zero", "rollback", "handoff", "stale", "current"])
+def test_first_due_notifications_require_current_coordinated_checks(shared, monkeypatch, tmp_path, case):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from jobos import inventory
+    from jobos.saas import alerts, data, email
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    checked = now - timedelta(hours=13 if case == "stale" else 1)
+    job = dict(title="Engineer", location="Pune", external_job_id="1", url="https://jobs.example.test/1",
+               first_published_at=history._stamp(checked - timedelta(hours=1)))
+    monkeypatch.setenv("JOBOS_REFRESH_HOURS", "6")
+    monkeypatch.setenv("SAAS_INBOX_FIRST_DELAY_SECONDS", "0")
+    monkeypatch.setattr(live, "load_public_catalog", lambda *_: [board("fixture"), board("peer")])
+    sent = []
+    monkeypatch.setattr(email, "send", lambda *args, **kwargs: sent.append(1))
+
+    async def fetch(client, sem, source, policy):
+        return (source, [job], True) if source["slug"] == "fixture" else (source, [], False)
+
+    def legacy_check():
+        # A v7 rollback can advance one source without updating its sweep metadata or the revision.
+        stamp = history._stamp(now - timedelta(minutes=10))
+        with shared.tx() as tx:
+            tx.run("UPDATE board_crawl_state SET last_checked_at=?, last_ok_at=? WHERE company_slug='fixture'",
+                   (stamp, stamp))
+
+    monkeypatch.setattr(live, "_fetch_single_board", fetch)
+    with TestClient(app), monkeypatch.context() as previous:
+        previous.setattr(live, "utc_now", lambda: history._stamp(checked))
+        if case == "marker_zero":
+            batch = [(board("fixture"), [job], True)]
+            live._persist_batch_results(batch)
+            history.sync_board_batch_to_history(shared, batch)
+        else:
+            assert asyncio.run(live.refresh_live_index())["published"]
+    if case == "rollback":
+        legacy_check()
+    monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "successor.db"))
+    with TestClient(app) as client, monkeypatch.context() as scheduler:
+        db = history.get_history_db()
+        db.email = email.Config("fake", "from@example.test")
+        account = subscribe_fixture(db)
+        with db.tx() as tx:
+            tx.run("UPDATE scouts SET baseline_done=1")
+        if case == "handoff":
+            legacy_check()
+        assert client.get("/api/jobs").json()["total"] == len(alerts._fresh_jobs()) == 1
+        initial = int(case != "marker_zero")
+        ticks = []
+        elapsed = 0
+
+        async def advance(seconds):
+            nonlocal elapsed
+            ticks.append((live.LIVE_INDEX_STATE["inventory"]["revision"], len(sent),
+                          data.account_summary(db, account)["counts"]["unread"]))
+            if len(ticks) == 3:
+                raise asyncio.CancelledError
+            elapsed += seconds
+
+        # A due tick, a sweep with fake feeds five seconds later, then one more poll.
+        timer = SimpleNamespace(**vars(asyncio))
+        timer.get_running_loop = lambda: SimpleNamespace(time=lambda: elapsed)
+        timer.sleep = advance
+        notify = Mock(wraps=inventory.notify)
+        scheduler.setattr(inventory, "notify", notify)
+        scheduler.setattr(live, "asyncio", timer)
+        scheduler.setattr(server.saas, "RUNTIME", SimpleNamespace(ready=True, db=db))
+        asyncio.run(live.live_index_background_loop())
+        early = int(case == "current")
+        assert ticks == [(initial, early, early), (initial + 1, 1, 1), (initial + 1, 1, 1)]
+        notify.assert_called_once()
+
+
 def test_owner_notifications_are_deduplicated_and_not_public_counters(shared, monkeypatch):
     from jobos import analytics, inventory
     from jobos.saas import data, email

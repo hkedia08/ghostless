@@ -290,6 +290,36 @@ async def reader_loop(db: Database):
             continue
 
 
+def notifications_ready(owner: Owner, index_state: dict) -> bool:
+    """A warm restore or a new lease is not proof of a coordinated sweep."""
+    from . import health, seo
+
+    version = index_state["inventory"]
+    sweep = version.get("last_sweep_at")
+    if (not sweep or not version["revision"] or not version["synchronized"]
+            or index_state["running"] or expired(version)):
+        return False
+    snap = seo.get_seo_snapshot()
+    if not snap or not snap.total_jobs:
+        return False
+    now, limit = datetime.now(UTC), health._stale_after()
+    age = health._age_seconds(version.get("last_successful_check_at"), now)
+    if age is None or age >= limit:
+        return False
+
+    # A v7 rollback can change one board without advancing the revision. Match
+    # the local sources to their exact durable attempts, not just MAX(sweep_at).
+    with owner.transaction(read_only=True) as tx:
+        rows = tx.all(f"""SELECT ats_type,company_slug,last_checked_at,jobs_found
+                          FROM ({history.BOARD_STATES}) AS states
+                          WHERE sweep_at=? AND check_status='complete' AND last_ok_at=last_checked_at""", (sweep,))
+    checked = {(r["ats_type"], r["company_slug"], r["last_checked_at"], r["jobs_found"]) for r in rows
+               if (source_age := health._age_seconds(r["last_checked_at"], now)) is not None and source_age < limit}
+    active = {(b.ats_type, b.slug, b.last_checked_at, b.total_open) for b in snap.companies.values()
+              if b.total_open and b.health_ok and not b.truncated}
+    return bool(active) and active <= checked
+
+
 def notify(owner: Owner, interval: timedelta, index_state: dict) -> None:
     from .saas import alerts, inbox
 
