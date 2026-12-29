@@ -285,7 +285,18 @@ async def _running_app(_app: FastAPI):
         await _flush_counters()
 
 
-app = FastAPI(title="Ghostless API", version=__version__, lifespan=_lifespan)
+async def _reject_head_on_get_routes(request: Request) -> None:
+    # FastAPI 0.170 runs GET endpoints for HEAD. Keep HEAD opt-in so it never runs GET-only side effects.
+    if request.method != "HEAD":
+        return
+    route = request.scope.get("route")
+    methods = getattr(route, "methods", None)
+    if methods and "HEAD" not in methods:
+        raise HTTPException(status_code=405, headers={"Allow": ", ".join(sorted(methods))})
+
+
+app = FastAPI(title="Ghostless API", version=__version__, lifespan=_lifespan,
+              dependencies=[Depends(_reject_head_on_get_routes)])
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 app.include_router(seo.router)
 app.include_router(checker.router)

@@ -41,6 +41,16 @@ def test_home_head_matches_get_without_counting_a_visit(live_env):
         assert client.head("/missing").status_code == 404
 
 
+def test_head_stays_opt_in_for_get_only_routes(live_env):
+    # FastAPI 0.170+ would otherwise run these GET endpoints, including cacheable index reads, for HEAD.
+    with TestClient(app, base_url="https://testserver", headers=ORIGIN) as client:
+        for path in ("/api/jobs", "/api/companies", "/api/companies?picker=1", "/api/ghost-index", "/api/feed.xml", "/healthz", "/companies"):
+            head = client.head(path)
+            assert (head.status_code, head.headers["allow"], head.headers["x-frame-options"]) == (405, "GET", "DENY")
+            assert client.get(path).status_code == 200
+        assert client.head("/").status_code == client.head("/static/js/core.js").status_code == 200
+
+
 def _http_errors(caplog):
     counts = {}
     for record in caplog.records:
