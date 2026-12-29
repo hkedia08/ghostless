@@ -1,5 +1,5 @@
 import { LS_KEYS, S, SKILL_ALIASES, SKILL_LEXICON, STOPWORDS, esc, pingEvent, toast } from './core.js';
-import { alertLimit, searchAlertSupported } from './discovery.js';
+import { alertLimit, searchAlertForm, searchAlertSupported } from './discovery.js';
 import { hasAtsDate, isExampleJob, listingAge } from './feeds-metrics.js';
 import { readResumePdf } from './resume-pdf.js';
 
@@ -44,6 +44,59 @@ export function resumeMention(skill) {
 
 export function roleFields(job, description = job.description_snippet) {
   return [job.title, job.department, description].filter(value => typeof value === 'string' && value.trim());
+}
+
+export const NEGATED = /\b(?:not|no|without|never|except|unless)\b|n['’]t\b/i;
+const LEADING_NEGATION = /^(?:not|no|without|never|except|unless)\b/i;
+const BARE_NEGATION = /^(?:(?:is|are)\s+)?(?:not|never)\s+(?:required|needed|necessary|mandatory|expected)\W*$/i;
+const PREDICATE = /\b(?:is|are|be|required|needed|necessary|expected|mandatory|optional|preferred|must|should|will|needs?|uses?)\b|n['’]t\b/i;
+
+// Comma and parenthesis segments without a predicate are list items: they join the following clause
+// ("Python, Kubernetes are not required") or the phrase they follow. A segment that opens with a
+// negation ("not Kubernetes", "no relocation") starts its own clause.
+export function roleClauses(text) {
+  const clauses = [];
+  for (const part of String(text).split(/(?<=[.!?])\s+|[;|\n]|\s+(?=\b(?:but|whereas|although|though|however|while)\b)/i)) {
+    let pending = '', emitted = false;
+    for (const raw of part.split(/[,()]/)) {
+      const segment = raw.trim();
+      if (!segment) continue;
+      if (BARE_NEGATION.test(segment)) {
+        if (pending) clauses.push(`${pending}, ${segment}`);
+        else if (clauses.length) clauses[clauses.length - 1] += `, ${segment}`;
+        else clauses.push(segment);
+        pending = '';
+        emitted = true;
+        continue;
+      }
+      if (LEADING_NEGATION.test(segment) && pending) {
+        clauses.push(pending);
+        pending = '';
+      }
+      // List items after a complete phrase ("You do not need Kubernetes, Docker or Python") continue it.
+      if (!pending && emitted && !LEADING_NEGATION.test(segment) && !PREDICATE.test(segment)) {
+        clauses[clauses.length - 1] += `, ${segment}`;
+        continue;
+      }
+      pending = pending ? `${pending}, ${segment}` : segment;
+      if (PREDICATE.test(segment)) {
+        clauses.push(pending);
+        pending = '';
+        emitted = true;
+      }
+    }
+    if (pending) clauses.push(pending);
+  }
+  return clauses;
+}
+
+export function affirmedText(fields) {
+  return fields.flatMap(roleClauses).filter(part => !NEGATED.test(part)).join('\n');
+}
+
+// Negated clauses such as "Kubernetes is not required" are not shared evidence.
+export function affirmedRoleText(job) {
+  return affirmedText(roleFields(job));
 }
 
 export function roleScope(job) {
@@ -111,7 +164,8 @@ export function computeMatchesForJobs(jobs) {
   const docCount = jobs.length;
   const df = new Map();
   const jobDocs = jobs.map(j => {
-    const blob = `${j.title || ''} ${j.department || ''} ${j.domain || ''} ${j.description_snippet || ''} ${j.company_name || ''} ${j.location || ''} ${j.work_mode || ''}`;
+    const role = affirmedRoleText(j);
+    const blob = `${role} ${j.domain || ''} ${j.company_name || ''} ${j.location || ''} ${j.work_mode || ''}`;
     const tf = tokenize(blob);
     const skills = extractSkills(blob);
     for (const term of tf.keys()) df.set(term, (df.get(term) || 0) + 1);
@@ -160,7 +214,7 @@ export function computeMatchesForJobs(jobs) {
     results.set(doc.job.job_hash, match);
 
     // The legacy sort includes company, location, domain and mode. They aren't role skills.
-    const role = roleFields(doc.job).join('\n');
+    const role = affirmedRoleText(doc.job);
     const skills = extractSkills(role);
     const words = tokenize(role);
     shared.sort((a, b) => b.weight - a.weight);
@@ -217,6 +271,8 @@ export function closeSearchAlert({keepSkills = false} = {}) {
 }
 
 export function showSearchAlert(skills = false) {
+  const form = searchAlertForm;
+  if (!form) return toast('Email alerts require a live index.');
   if (!skills && !searchAlertSupported()) {
     closeSearchAlert();
     document.getElementById('filtersPanel').open = false;
@@ -225,7 +281,6 @@ export function showSearchAlert(skills = false) {
     return;
   }
   const box = document.getElementById('searchAlert');
-  const form = box.querySelector('form');
   if (!skills && (document.querySelector('.search-form.check-form') || /:\/\/|\bwww\.|\b[\w-]+\.[a-z]{2,}\//i.test(S.q))) {
     toast('Use job keywords rather than a listing URL for email alerts.');
     return;
@@ -271,7 +326,7 @@ export function readiness(items, matches) {
     (top ? ` · Listed but not found in resume text: ${top} (${missing.get(top)} ${missing.get(top) === 1 ? 'role' : 'roles'})` : '');
   return `<div class="readiness"><strong>${esc(text)}</strong><br>
     <span>Matches here share a skill keyword in the title, department or snippet. A missing mention is not a skill gap.</span><br>
-    ${S.resumeSkills.size ? '<button class="text-action" data-skills-alert>Email me ≤72h matches for my top skills</button>' : ''}
+    ${searchAlertForm && S.resumeSkills.size ? '<button class="text-action" data-skills-alert>Email me ≤72h matches for my top skills</button>' : ''}
     <button class="text-action" data-gap="${esc(text)}">Copy Skill-Gap Snapshot</button></div>`;
 }
 

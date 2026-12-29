@@ -96,7 +96,7 @@ def test_robots_and_sitemap(client, monkeypatch, base):
     assert root.tag == f"{{{NS['s']}}}urlset"
     urls = root.findall("s:url", NS)
     assert [url.findtext("s:loc", namespaces=NS) for url in urls] == [
-        canonical + path for path in ("/", "/ghost-index", "/report", "/internships", "/check", "/companies", "/jobs",
+        canonical + path for path in ("/", "/ghost-index", "/check", "/companies", "/jobs",
                                       "/pricing", "/privacy", "/terms")
     ]
     assert all(0 < float(url.findtext("s:priority", namespaces=NS)) <= 1 for url in urls)
@@ -722,6 +722,25 @@ def test_directory_hubs_metadata_and_sitemap_are_snapshot_only(live_index, monke
     assert "https://new.example/companies/stripe" in live_index.get("/sitemap.xml").text
 
 
+@pytest.mark.parametrize("missing", [True, False], ids=["absent", "empty"])
+def test_sitemap_omits_noindex_reports_but_keeps_directory_hubs(live_index, monkeypatch, missing):
+    if missing:
+        monkeypatch.setattr(seo, "_SNAPSHOT", None)
+    root = ET.fromstring(live_index.get("/sitemap.xml").content)
+    urls = {loc.text for loc in root.findall("s:url/s:loc", NS)}
+    for path in ("/report", "/internships", "/jobs", "/companies"):
+        response = live_index.get(path)
+        assert response.status_code == 200
+        page = PageMetadata(response.text)
+        url = "https://jobs.example.test" + path
+        assert page.values("link", "rel", "canonical", "href") == [url]
+        if path in {"/report", "/internships"}:
+            assert page.values("meta", "name", "robots") == ["noindex, follow"]
+            assert url not in urls
+        else:
+            assert "noindex" not in response.text and url in urls
+
+
 def test_internships_sitemap_entry_follows_page_indexability(live_index):
     stripe = next(b for b in load_public_catalog() if b["name"] == "Stripe")
     roles = [_role(i, "London") for i in range(6)]
@@ -736,6 +755,47 @@ def test_internships_sitemap_entry_follows_page_indexability(live_index):
     seo.rebuild_seo_snapshot()
     assert "/internships</loc>" in live_index.get("/sitemap.xml").text
     assert "noindex" not in live_index.get("/internships").text
+
+
+def test_company_and_hub_json_flag_jobs_the_latest_check_did_not_confirm(live_index, monkeypatch):
+    stripe = next(b for b in load_public_catalog() if b["name"] == "Stripe")
+    roles = [_role(i, "Pune") for i in range(2)]
+    earlier = datetime.now(UTC) - timedelta(hours=1)
+    with monkeypatch.context() as clock:
+        clock.setattr("jobos.live_index.utc_now", lambda: earlier.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        _persist_batch_results([(stripe, roles, True)])
+
+    def flags():
+        seo.rebuild_seo_snapshot()
+        search = {j["url"]: j for j in live_index.get("/api/jobs?company=Stripe&one_per_company=false").json()["items"]}
+        result = []
+        for path in ("/api/companies/stripe", "/api/jobs/hubs/india"):
+            for job in live_index.get(path).json()["jobs"]:
+                assert job["freshness_tier"] == "FRESH" and job["days_open"] == 0
+                assert job["source_retained"] == search[job["url"]]["source_retained"]
+                assert job["source_window_unknown"] == search[job["url"]]["source_window_unknown"] == 0
+                result.append((path, job["url"][-1], job["source_retained"]))
+        return sorted(result)
+
+    assert flags() == [(p, str(i), 0) for p in ("/api/companies/stripe", "/api/jobs/hubs/india") for i in range(2)]
+    _persist_batch_results([({**stripe, "truncated": True}, roles[:1], True)])
+    assert flags() == [(p, str(i), i) for p in ("/api/companies/stripe", "/api/jobs/hubs/india") for i in range(2)]
+    _persist_batch_results([(stripe, [], False)])
+    assert flags() == [(p, str(i), 1) for p in ("/api/companies/stripe", "/api/jobs/hubs/india") for i in range(2)]
+
+    workday = next(b for b in load_public_catalog() if b["ats_type"] == "workday")
+    slug = seo.canonical_slug(workday["name"])
+    _persist_batch_results([({**workday, "truncated": True}, [_role(i, "Remote") for i in range(2)], True)])
+    with closing(get_conn()) as conn, conn:
+        # A restored partial window cannot say which rows the latest check covered.
+        conn.execute("UPDATE jobs SET window_seen=NULL WHERE company_name=?", (workday["name"],))
+    seo.rebuild_seo_snapshot()
+    search = live_index.get("/api/jobs", params={"company": workday["name"], "one_per_company": "false"}).json()["items"]
+    company = {j["url"]: j for j in live_index.get(f"/api/companies/{slug}").json()["jobs"]}
+    assert len(search) == len(company) == 2
+    assert [(j["source_window_unknown"], j["source_retained"]) for j in search] == [(1, 1), (1, 1)]
+    assert all((company[j["url"]]["source_retained"], company[j["url"]]["source_window_unknown"])
+               == (j["source_retained"], j["source_window_unknown"]) for j in search)
 
 
 def test_report_age_boundaries_platform_medians_and_full_csv(live_index):

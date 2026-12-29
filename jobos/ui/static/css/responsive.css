@@ -104,6 +104,7 @@
   .saved-search-row .pill-btn { font-size: 12px; padding: 8px; }
 }
 @media (max-width:365px) {
+  #dock [data-ws="tab"] { min-width:44px; padding-inline:8px }
   body:has(.gl-firstlight) .search-form .search-box .ico { display:none }
   body:has(.gl-firstlight) .search-form .search-input { padding-left:10px }
   .quick-scroll .chip { font-size:10px; padding-inline:2px }

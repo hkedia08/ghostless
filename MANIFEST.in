@@ -1,0 +1,7 @@
+# Setuptools includes test_*.py, but not their helpers or the files they load from the project root.
+include tests/eval_fixtures.py tests/oidc_test_provider.py tests/storage_fixtures.py
+include api/index.py vercel.json .vercelignore
+include extension/manifest.json extension/popup.html extension/popup.css
+include extension/ats.js extension/contact.js extension/content.js extension/sw.js
+include extension/popup.js extension/review.js extension/saved.js
+include extension/icons/icon-16.png extension/icons/icon-32.png extension/icons/icon-48.png extension/icons/icon-128.png

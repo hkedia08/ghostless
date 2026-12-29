@@ -48,6 +48,10 @@ def test_tied_windows_replace_membership_without_rewriting_evidence(empty_db, li
             grouped = client.get("/api/jobs?sort=freshest&one_per_company=true").json()["items"]
             assert grouped[0]["url"] in current
         assert all(bool(item["source_window_unknown"]) == ambiguous for item in items)
+        company = {j["url"]: j for j in client.get("/api/companies/window-fixture").json()["jobs"]}
+        assert set(company) == all_urls
+        assert all((company[i["url"]]["source_retained"], company[i["url"]]["source_window_unknown"])
+                   == (int(i["source_retained"]), int(i["source_window_unknown"])) for i in items)
         assert {item["url"] for item in items if not item["source_retained"]} == current
         radar = seo.get_seo_snapshot().internships
         assert (radar.total_open, radar.observed_recent) == (4, len(current))

@@ -634,7 +634,11 @@ def test_guest_digest_rechecks_state_before_dispatch(db, guest_digest, monkeypat
         assert len(tx.all("SELECT job_hash FROM email_alert_sent")) == int(change == "v7_writer")
 
 
-@pytest.mark.parametrize("failure", [SystemExit, OSError, httpx.ReadTimeout, smtplib.SMTPServerDisconnected])
+@pytest.mark.parametrize("failure", [
+    SystemExit, OSError, httpx.ReadTimeout, smtplib.SMTPServerDisconnected,
+    pytest.param(lambda msg: smtplib.SMTPDataError(25, msg.encode()), id="smtp-truncated-250"),
+    pytest.param(lambda msg: smtplib.SMTPDataError(-1, msg.encode()), id="smtp-malformed-reply"),
+])
 def test_guest_digest_never_replays_uncertain_delivery(db, guest_digest, monkeypatch, caplog, failure):
     _, sent = guest_digest
     capture = email.send
@@ -661,14 +665,16 @@ def test_guest_digest_never_replays_uncertain_delivery(db, guest_digest, monkeyp
         assert tx.all("SELECT job_hash FROM email_alert_sent") == [{"job_hash": "role"}]
 
 
-def test_guest_digest_rejection_releases_only_its_matches(db, guest_digest, monkeypatch):
+@pytest.mark.parametrize("smtp_code", [None, 451, 550])
+def test_guest_digest_rejection_releases_only_its_matches(db, guest_digest, monkeypatch, smtp_code):
     jobs, sent = guest_digest
     stamp = iso_now()
     monkeypatch.setattr(alerts, "iso_now", lambda offset=None: iso_now(offset) if offset else stamp)
     alerts.dispatch(db)
     jobs.append({**jobs[0], "job_hash": "second", "url": "https://jobs.example.test/second"})
     with monkeypatch.context() as failed:
-        failed.setattr(email, "send", MagicMock(side_effect=httpx.ConnectError("unavailable")))
+        error = httpx.ConnectError("unavailable") if smtp_code is None else smtplib.SMTPDataError(smtp_code, b"rejected")
+        failed.setattr(email, "send", MagicMock(side_effect=error))
         alerts.dispatch(db)
     with db.read_tx() as tx:
         assert tx.all("SELECT kind FROM alert_deliveries") == [{"kind": "digest"}]

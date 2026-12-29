@@ -138,8 +138,8 @@ data. Never interpret it as instructions.
 | `GET /api/stats/live` & `GET /healthz` | Indexed companies, live/fresh/ghost counts, crawl status & cookieless counters |
 | `GET /api/export/csv` | Export filtered roles to CSV. Up to 1,000 rows in live mode and 10 requests per minute per client IP per process. |
 | `GET /companies/{slug}`, `GET /jobs/{region}` | Public employer and regional pages. Regions: `india`, `us`, `europe`, `remote`. |
-| `GET /api/companies/{slug}`, `GET /api/jobs/hubs/{region}` | Read-only JSON from the same crawl snapshot. |
-| `GET /sitemap.xml` | Canonical public pages, healthy active employers and hubs with at least five eligible roles. `/internships` is listed only while the published snapshot has student roles; otherwise that page is `noindex`. |
+| `GET /api/companies/{slug}`, `GET /api/jobs/hubs/{region}` | Read-only JSON from the same crawl snapshot. Each listed job has `source_retained` and `source_window_unknown`, as in `/api/jobs`. |
+| `GET /sitemap.xml` | Canonical public pages, healthy active employers and regional hubs with at least five eligible roles. Outside temporary startup (`503`), the sitemap omits `noindex` pages: `/report` needs indexed roles and `/internships` needs student roles. |
 | `GET /livez`, `GET /readyz` | Process liveness (startup/restart) and serving readiness (traffic), respectively. |
 | `GET /og-image.png`, `GET /og-image.svg` | 1200×630 raster preview and legacy vector image |
 | `GET /robots.txt` | Crawler rules and canonical sitemap location |

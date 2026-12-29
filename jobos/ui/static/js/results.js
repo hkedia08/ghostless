@@ -33,7 +33,7 @@ function loadOpenings(params) {
   const url = '/api/jobs?' + params;
   // If the debounce already fired, submitting the same search can use its pending response.
   if (pendingSearch?.url === url) return pendingSearch.promise;
-  const promise = fetch(url).then(response => {
+  const promise = fetch(url, {cache: 'no-cache'}).then(response => {
     if (!response.ok) throw new Error('Jobs request failed');
     return response.json();
   }).finally(async () => {

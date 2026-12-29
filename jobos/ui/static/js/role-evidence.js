@@ -1,14 +1,11 @@
 import { S, SKILL_ALIASES, SKILL_LEXICON, esc } from './core.js';
-import { extractSkills, resumeMention, roleFields, roleScope, tokenize } from './resume-matcher.js';
-
-const negated = /\b(?:not|no|without|never|except|unless)\b|n['’]t\b/i;
+import { NEGATED as negated, affirmedRoleText, affirmedText, extractSkills, resumeMention, roleFields, roleScope, tokenize } from './resume-matcher.js';
 
 export function roleTerms(job) {
-  const parts = roleFields(job).flatMap(field => field.split(/(?<=[.!?])\s+|[;|\n]/));
-  const terms = extractSkills(parts.filter(part => !negated.test(part)).join('\n'));
+  const terms = extractSkills(affirmedRoleText(job));
   const context = tokenize(`${job.company_name || ''} ${job.location || ''}`);
-  if (!negated.test(job.title)) {
-    for (const term of tokenize(job.title).keys()) {
+  if (typeof job.title === 'string') {
+    for (const term of tokenize(affirmedText([job.title])).keys()) {
       if (term.length >= 3 && term.length <= 36 && !context.has(term) && !Object.hasOwn(SKILL_ALIASES, term)) terms.add(term);
     }
   }

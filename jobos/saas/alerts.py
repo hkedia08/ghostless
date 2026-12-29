@@ -209,10 +209,13 @@ def _rejected(exc: Exception) -> bool:
     # An interrupted response (including an SMTP disconnect on QUIT) is not a rejection.
     if isinstance(exc, httpx.HTTPStatusError):
         return exc.response.is_client_error and exc.response.status_code not in (408, 409)
+    if isinstance(exc, smtplib.SMTPDataError):
+        # After sending the body, smtplib can report a truncated 250 as 25 or a malformed reply as -1.
+        return 400 <= exc.smtp_code < 600
     return type(exc) is ValueError or isinstance(exc, (
         ConnectionRefusedError, httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout,
         smtplib.SMTPConnectError, smtplib.SMTPHeloError, smtplib.SMTPAuthenticationError,
-        smtplib.SMTPNotSupportedError, smtplib.SMTPSenderRefused, smtplib.SMTPRecipientsRefused, smtplib.SMTPDataError,
+        smtplib.SMTPNotSupportedError, smtplib.SMTPSenderRefused, smtplib.SMTPRecipientsRefused,
     ))
 
 

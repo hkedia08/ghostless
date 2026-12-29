@@ -201,7 +201,8 @@ An interrupted guest digest draft (`digest_pending`) consumes no quota and marks
 The next check rebuilds it from currently eligible jobs and verified alerts, not a stored email.
 Immediately before contacting the provider, the worker rechecks consent, duplicates and the
 mailbox limit, then commits the normal v7 `digest` receipt and matches together. A definite
-rejection releases that attempt for a later check. A crash after this final commit or an
+rejection releases that attempt for a later check. For SMTP DATA, only a 4xx or 5xx reply
+confirms rejection; an incomplete or malformed status code does not. A crash after this final commit or an
 uncertain provider response leaves the receipt in place: the message may have been accepted,
 so Ghostless does not resend it automatically. This can miss a delivery, including if the
 process stops between the final commit and the provider call.

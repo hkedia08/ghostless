@@ -3,7 +3,9 @@
 [Search jobs](https://getghostless.vercel.app/) · [Check a listing](https://getghostless.vercel.app/check) · [Internships](https://getghostless.vercel.app/internships)
 
 This guide describes the live-index features in [Ghostless 3.3.0](https://github.com/hkedia08/ghostless/releases/tag/v3.3.0).
-The hosted site is updated separately. The offline demo uses examples and has no application links.
+The hosted site is updated separately. The offline demo uses examples and has
+no application links or email alerts. You can still save searches and rank
+examples by resume keywords in your browser.
 
 ## Where to start
 
@@ -182,7 +184,12 @@ Choose **Match Resume** and drop a `.pdf`, `.md` or `.txt` file, paste text or b
 a draft from your own examples. Keyword points explain the order of the loaded
 roles, not a hiring probability. Open **Explain & prepare** to see shared words,
 skill terms and the number of listings compared. Similarity is not proof of
-eligibility. Subscribing to a skill alert sends the displayed skills and your
+eligibility. A clause with negating wording, such as "Kubernetes is not required",
+adds no keyword points or shared terms; the drawer still lists the skill under
+**Other mentions**. Clauses split at sentences, semicolons, contrasts such as
+"but", and commas that end a complete phrase, so "Python is required, but
+Kubernetes is not" still credits Python while a list such as "Python, Kubernetes
+are not required" credits neither. Ambiguous wording is left uncredited. Subscribing to a skill alert sends the displayed skills and your
 address; matching alone does not.
 
 Use a PDF with selectable text (up to 5 MB). Review the extracted text before

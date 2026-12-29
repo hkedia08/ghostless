@@ -1971,6 +1971,33 @@ def test_explicit_demo_keeps_examples_labeled_and_non_actionable(browser_app):
     playwright.expect(card).not_to_contain_text("Posted salary")
 
 
+@pytest.mark.parametrize("browser_app,width", [("demo", 390), ("demo", 1366)], indirect=["browser_app"])
+def test_demo_keeps_search_saves_and_local_ranking_without_email_alerts(browser_app, width):
+    page, requests = browser_app
+    page.set_viewport_size({"width": width, "height": 844})
+    page.goto("https://ghostless.test/?q=Ledger")
+    expect = playwright.expect
+    expect(page.locator("#resultMeta")).to_contain_text("1 matching role")
+    page.get_by_role("button", name="Save this search", exact=True).click()
+    expect(page.locator(".restore-search")).to_have_count(1)
+
+    open_resume(page)
+    page.locator("#resumeTextarea").fill("Python Kubernetes")
+    page.get_by_role("button", name="Score & Rank Jobs Locally").click()
+    expect(page.locator("#resultMeta")).to_contain_text("Ranked by local resume keywords")
+    expect(page.locator(".readiness")).to_contain_text("skills detected locally")
+    expect(page.locator(".alert-toggle, [data-skills-alert], #searchAlert form")).to_have_count(0)
+    page.get_by_role("navigation", name="Main").get_by_role("link", name="Profile").click()
+    profile = page.get_by_role("dialog", name="Profile")
+    expect(profile).to_be_visible()
+    expect(profile.get_by_role("button", name="Email alerts")).to_have_count(0)
+    page.keyboard.press("Escape")
+    page.locator("#searchInput").fill("NoSuchExampleRole")
+    expect(page.locator("#main")).to_contain_text("No roles match")
+    expect(page.locator("[data-search-alert]")).to_have_count(0)
+    assert not any("/api/alerts/" in url for url in requests)
+
+
 @pytest.mark.parametrize("browser_app", ["demo"], indirect=True)
 def test_ghost_index_without_profiles_opens_the_selected_employers_roles(browser_app):
     page, requests = browser_app

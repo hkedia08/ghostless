@@ -1,6 +1,7 @@
 import { ICON, S, esc, pingEvent } from './core.js';
 import {
-  alertLimit, discoveryCriteria, discoveryProblem, editDiscovery, hasDiscoveryFilters, hideKeys, renderDiscovery, searchAlertSupported
+  alertLimit, discoveryCriteria, discoveryProblem, editDiscovery, hasDiscoveryFilters, hideKeys, renderDiscovery,
+  searchAlertForm, searchAlertSupported
 } from './discovery.js';
 import { renderWorkspaceDock, renderWorkspaceHero } from './workspace.js';
 import { invalidateScout, renderScoutForm, scoutAiDisclosure, stopSetup } from './career-scout.js';
@@ -169,7 +170,7 @@ export function updateFilterSummary() {
     field.closest('fieldset').append(error);
   }
   error.textContent = problem?.message || '';
-  document.querySelector('.alert-toggle').title = searchAlertSupported() ? '' : alertLimit;
+  if (searchAlertForm) document.querySelector('.alert-toggle').title = searchAlertSupported() ? '' : alertLimit;
   syncSaveSearch();
   const filters = [];
   if (S.loc) filters.push(['loc', {india:'India', us:'US', europe:'Europe', remote:'Remote'}[S.loc]]);
@@ -363,7 +364,7 @@ export function renderDock() {
         <button type="button" class="pill-btn save-search" data-command="save-search" aria-controls="savedSearches"
           aria-description="Keep the query and filters in this browser. Use Save on a role to add it to Tracker."
           title="Save this search">${ICON.search}<span>Save this search</span></button>
-        <button type="button" class="pill-btn alert-toggle" aria-label="Email alerts" aria-controls="searchAlert" aria-expanded="false">Alerts</button>
+        ${searchAlertForm ? '<button type="button" class="pill-btn alert-toggle" aria-label="Email alerts" aria-controls="searchAlert" aria-expanded="false">Alerts</button>' : ''}
         </div>
         <span class="saved-search-note" id="savedSearchStatus" role="status"></span>
         <section id="savedSearches" aria-label="Saved searches"></section>

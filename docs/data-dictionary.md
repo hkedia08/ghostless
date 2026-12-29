@@ -222,6 +222,9 @@ the cached tier. A matching Workday path keeps its full posting suffix, includin
 
 For `/api/jobs`, `source_retained=1` means earlier evidence, not a current
 observation. Check this field rather than comparing second-resolution times.
+Each item in `jobs` from `/api/companies/{slug}` and `/api/jobs/hubs/{region}`
+carries the same `source_retained` and `source_window_unknown` flags. Its
+`freshness_tier` and `days_open` remain the stored date signal.
 The local index records actual Workday and SmartRecruiters window membership, including verified
 pages from a terminally failed check. Only those members update history.
 On a fresh restore, schema v7 has no window IDs: the count of raw observations

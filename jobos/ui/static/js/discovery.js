@@ -28,10 +28,11 @@ export function hasDiscoveryFilters() {
   return !!linkProblem || publicKeys.some(key => S[key]) || hideKeys.some(key => S[key]);
 }
 
+export const searchAlertForm = document.querySelector('#searchAlert form');
 export const alertLimit = 'Email alerts only support keywords, company and location for new ≤72h roles. Save this search to keep all filters.';
 
 export function searchAlertSupported() {
-  return !hasDiscoveryFilters() && S.freshness !== 'ghost';
+  return !!searchAlertForm && !hasDiscoveryFilters() && S.freshness !== 'ghost';
 }
 
 export function replaceDiscovery(f = {}) {

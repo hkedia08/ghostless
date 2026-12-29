@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections import OrderedDict
 from pathlib import Path
 
 import pytest
@@ -29,6 +30,15 @@ def demo_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     seed_demo_db()
     with TestClient(app) as client:
         yield client
+
+
+def test_demo_omits_guest_email_forms_including_company_template_and_receipt(demo_client, monkeypatch):
+    monkeypatch.setattr(server.checker, "_cache", OrderedDict())
+    monkeypatch.setattr(server.checker, "_fetch", lambda _: {"id": 68042, "title": "Example engineer"})
+    for path in ("/", "/ghost-index", "/check/greenhouse/stripe/68042"):
+        response = demo_client.get(path)
+        assert response.status_code == 200
+        assert 'class="alert-form"' not in response.text and "Alert me free" not in response.text
 
 
 def test_scout_snapshot_order_cap_and_equal_count_refresh(demo_client, monkeypatch):

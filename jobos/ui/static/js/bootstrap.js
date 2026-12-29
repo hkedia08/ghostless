@@ -3,7 +3,7 @@ import {
   openJobDetail, openPrep, openResumeDrawer, openSheet
 } from './drawers.js';
 import { LS_KEYS, S, pingEvent, publicBase, toast } from './core.js';
-import { readDiscoveryLink, replaceDiscovery } from './discovery.js';
+import { readDiscoveryLink, replaceDiscovery, searchAlertForm } from './discovery.js';
 import { rememberViewed } from './discovery-history.js';
 import {
   cancelPendingSearch, changeDiscoveryFilter, changeSearchFilter, debouncedRender,
@@ -29,6 +29,7 @@ function openProfile() {
   const trigger = document.querySelector('.command-nav [data-view=profile]');
   openSheet('Profile', 'Your preferences on this browser. No account required.',
     document.getElementById('profileControls').innerHTML, trigger);
+  if (!searchAlertForm) document.querySelector('#s-body .profile-alerts').remove();
   const saved = document.querySelector('#s-body [data-preference=searches] span');
   saved.textContent = S.savedSearchError ? 'Check storage' : `${S.savedSearches.length} saved`;
 }

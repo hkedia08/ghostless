@@ -81,6 +81,56 @@ def test_card_contract_counts_uncapped_aliases_and_ignores_metadata_only_evidenc
     assert result["command"] == "prepare"
 
 
+def test_negated_skill_mentions_earn_no_rank_or_shared_card_evidence(browser_app):
+    page, _ = browser_app
+    guest.open_app(page)
+    result = page.evaluate("""async jobs => {
+        const m = await import('/static/js/resume-matcher.js');
+        m.setResumeText('Kubernetes Docker Python', {persist: false, silent: true});
+        const matches = m.computeMatchesForJobs(jobs);
+        return Object.fromEntries(jobs.map(job => {
+            const card = document.createElement('div');
+            card.innerHTML = m.renderMatchSummary(job, matches.get(job.job_hash));
+            return [job.job_hash, {...matches.get(job.job_hash), card: card.textContent.replace(/\\s+/g, ' ').trim(),
+                                   rank: m.renderRankExplanation(job)}];
+        }));
+    }""", [
+        listing("negated", "Engineer", description_snippet="Kubernetes is not required. You will build APIs."),
+        listing("positive", "Engineer", description_snippet="Operate Kubernetes clusters."),
+        listing("mixed", "Engineer", description_snippet="Python required; Docker isn't needed. Kubernetes is not required."),
+        listing("both", "Engineer", description_snippet="Kubernetes is not required. Bonus points for Kubernetes."),
+        listing("contrast", "Engineer", description_snippet="Python is required, but Kubernetes is not required."),
+        listing("leading", "Engineer", description_snippet="No Kubernetes required, Python is required."),
+        listing("list", "Engineer", description_snippet="Python, Kubernetes are not required."),
+        listing("need", "Engineer", description_snippet="You do not need Kubernetes, Docker or Python."),
+        listing("experience", "Engineer", description_snippet="No experience required with Python, Kubernetes, or Docker."),
+        listing("contrast_not", "Engineer", description_snippet="We need Python, not Kubernetes."),
+        listing("relocation", "Kubernetes Engineer (no relocation)",
+                description_snippet="Kubernetes experience required, no relocation."),
+    ])
+    negated = result["negated"]
+    assert negated["score"] == 5 and negated["matched"] == negated["missing"] == []
+    assert negated["card"] == "" and "No recognized terms in the listing" in negated["rank"]
+    assert result["positive"]["matched"] == ["kubernetes"] and "Shared skill terms kubernetes" in result["positive"]["card"]
+    assert result["mixed"]["matched"] == ["python"] and not result["mixed"]["missing"]
+    assert "1 of 1 recognized terms" in result["mixed"]["rank"]
+    assert result["both"]["matched"] == ["kubernetes"]
+    assert result["contrast"]["matched"] == result["leading"]["matched"] == ["python"]
+    assert result["list"]["matched"] == [] and result["list"]["card"] == ""
+    for case in ("need", "experience"):
+        assert result[case]["matched"] == [] and result[case]["score"] == negated["score"]
+    assert result["contrast_not"]["matched"] == ["python"]
+    assert result["relocation"]["matched"] == ["kubernetes"]
+    assert result["positive"]["score"] > negated["score"]
+
+    open_detail(page, [listing("negated", "Engineer", description_snippet="Kubernetes is not required.")],
+                "Kubernetes")
+    expect(page.locator("#sheet .match-summary")).to_have_count(0)
+    evidence = page.locator("#sheet .match-evidence").first
+    expect(evidence.locator("dt")).to_have_text("Other mentions")
+    expect(evidence).to_contain_text("In resume text: kubernetes")
+
+
 @pytest.mark.parametrize("width,theme", [(320, "light"), (1280, "dark")])
 def test_private_description_self_checks_and_editable_referral(browser_app, width, theme):
     page, _ = browser_app

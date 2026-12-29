@@ -753,8 +753,12 @@ def _sitemap_xml(snap: SeoSnapshot | None, base: str, today: str, cold: bool) ->
              "/companies": "0.8", "/jobs": "0.8",
              "/pricing": "0.7", "/privacy": "0.4", "/terms": "0.4"}
     entries = {path: (priority, today) for path, priority in paths.items()}
-    if snap and not cold and not _internships_indexable(snap):
-        del entries["/internships"]
+    # During warmup these pages return a retryable 503, not a noindex placeholder.
+    if not cold:
+        if not snap or not snap.total_jobs:
+            del entries["/report"]
+        if not snap or not _internships_indexable(snap):
+            del entries["/internships"]
     if snap:
         for region in REGIONS:
             if cold or snap.regions[region].total_open >= 5:
@@ -873,6 +877,9 @@ def company_request_form() -> str:
 
 
 def alert_form(kind: str, value: str, prompt: str) -> str:
+    # Guest subscriptions require a public snapshot. Demo sessions never have one.
+    if get_seo_snapshot() is None:
+        return ""
     return f"""<form method="post" class="alert-form" data-scope="{escape(kind)}" data-value="{escape(value)}">
         <strong>{escape(prompt)}</strong>
         <div class="entry"><input type="email" required maxlength="254" autocomplete="email"
@@ -1497,6 +1504,10 @@ def listing_page(request: Request, slug: str):
     if api:
         # Display-only evidence stays out of the existing company and hub JSON contracts.
         fields = asdict(record, dict_factory=lambda pairs: {k: v for k, v in pairs if not k.startswith("_")})
+        # Match /api/jobs: the stored tier stays as-is, and these flags say whether the latest check confirmed it.
+        fields["jobs"] = [{**item, "source_retained": int(bool(job._retained)),
+                           "source_window_unknown": int(job._window_unknown)}
+                          for item, job in zip(fields["jobs"], record.jobs, strict=True)]
         return _cached(request, JSONResponse({**fields, "generated_at": snap.generated_at}))
     name = escape(record.name)
     extra = ""
