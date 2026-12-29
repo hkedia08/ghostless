@@ -1020,6 +1020,14 @@ def test_student_radar_does_not_rank_earlier_or_minimum_ages_as_current(live_ind
     assert page.count("No qualifying listings in this snapshot.") == 2
 
 
+def test_student_recent_counts_exclude_first_sighting_minimums():
+    def card(title, days, clamped):
+        return seo.JobCard(title, "NVIDIA", "Hyderabad", f"https://example.test/{days}", "ACTIVE", days, None, "", "",
+                           "workday", age_clamped=clamped, _workday_label="Posted Yesterday" if clamped else "Posted 2 Days Ago")
+    ordinary, minimum = card("Software Engineer Intern", 2, False), card("Embedded Intern", 4, True)
+    stats = seo._student_stats([("nvidia", ordinary), ("nvidia", minimum)])
+    assert stats.total_open == 2 and stats.fresh_count == 1 and stats.jobs == (ordinary,)
+
 def test_india_student_ingestion_search_and_ranking(live_index):
     from jobos.scanner import parse_jobs_from_response
 

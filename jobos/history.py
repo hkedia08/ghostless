@@ -17,7 +17,7 @@ from .db import active_db_path, get_conn
 from .ghost_xray import _safe_http_url, compute_ghost_xray, parse_iso_datetime
 from .saas.config import _valid_database_url
 from .saas.storage import Database, Tx, pool_errors
-from .scanner import normalize_location
+from .scanner import normalize_location, rescore_public_job
 from .workday_cxs import parse_workday_posted_on, verified_prefix
 
 logger = logging.getLogger(__name__)
@@ -32,6 +32,7 @@ _FIELDS = ("ats_type", "company_slug", "external_job_id", "company_name", "job_h
 _SIGNALS = ("days_open", "date_known", "freshness_tier", "ghost_reason", "repost_count")
 _OBSERVED = ("first_seen_at", "reappearance_count", "lineage_repost_count", "lineage_first_seen_at", "updated_at_changes")
 _MIRROR = (*_OBSERVED, "first_published_at", "updated_at", *_SIGNALS, "age_days", "age_floor_since")
+_SCORE = ("fit_score", "fit_label", "fit_reasons")
 # A legacy writer can change v7 rows without maintaining the optional refresh metadata.
 # Only use a disposition that still belongs to this feed and this attempt.
 BOARD_STATES = """
@@ -112,17 +113,21 @@ def _upsert(tx: Tx, table: str, rows: list[dict], keys: tuple[str, ...]) -> None
 
 def _evidence(row: dict, now: datetime) -> dict:
     fallback = None
+    clamped = False
     anchor = row["age_floor_since"]
     if row["ats_type"] == "workday":
         # A restore is not another observation. Only an explicit lower bound
         # advances from its anchor in compute_ghost_xray.
-        fallback = parse_workday_posted_on(row["posted_at"], now=now).age_days_fallback
+        parsed = parse_workday_posted_on(row["posted_at"], now=now)
+        fallback, clamped = parsed.age_days_fallback, parsed.age_clamped
     signal = compute_ghost_xray(row["first_published_seen"], row["last_updated_seen"], anchor,
                                 prev_repost_count=row["repost_count"], age_days_fallback=fallback,
-                                age_clamped=bool(anchor), now=now)
+                                age_clamped=bool(anchor) and clamped, seen_since=row["first_seen_at"],
+                                seen_until=row["last_seen_at"], now=now)
+    floor = anchor if clamped else row["first_seen_at"] if signal["seen_floor"] else ""
     return {**{k: row[k] for k in _OBSERVED}, **{k: signal[k] for k in _SIGNALS},
             "first_published_at": signal["first_published_at"], "updated_at": signal["updated_at"],
-            "age_days": signal["days_open"], "age_floor_since": anchor}
+            "age_days": signal["days_open"], "age_floor_since": floor}
 
 
 def _merge(job: dict, old: dict, pred: dict | None, now: datetime) -> tuple[dict, dict]:
@@ -142,8 +147,8 @@ def _merge(job: dict, old: dict, pred: dict | None, now: datetime) -> tuple[dict
         first_seen_at=old.get("first_seen_at") or job["first_seen_at"], last_seen_at=stamp, disappeared_at=None,
         reappearance_count=old.get("reappearance_count", 0) + int(bool(old.get("disappeared_at"))),
         first_published_seen=_stamp(min(published)) if published else "",
-        age_floor_since=(old.get("age_floor_since") or job["age_floor_since"])
-        if job["age_floor_since"] and not published else "",
+        age_floor_since=(old.get("age_floor_since") if parse_workday_posted_on(old.get("posted_at")).age_clamped else "")
+        or job["age_floor_since"] if job["age_floor_since"] and not published else "",
         last_updated_seen=_stamp(latest) if latest else "",
         updated_at_changes=old.get("updated_at_changes", 0) + int(advanced),
         lineage_first_seen_at=(pred["lineage_first_seen_at"] or pred["first_seen_at"]) if pred else old.get("lineage_first_seen_at"),
@@ -152,7 +157,10 @@ def _merge(job: dict, old: dict, pred: dict | None, now: datetime) -> tuple[dict
         repost_count=max(old.get("repost_count", 0), job["repost_count"]),
     )
     evidence = _evidence(row, now)
-    row.update({k: evidence[k] for k in _SIGNALS})
+    # Keep a public priority in step with the date signal that history re-derived.
+    fit = {k: job[k] for k in _SCORE} | rescore_public_job(job, evidence)
+    evidence.update(fit)
+    row.update({k: evidence[k] for k in _SIGNALS}, age_floor_since=evidence["age_floor_since"], **fit)
     return row, evidence
 
 
@@ -276,8 +284,8 @@ def sync_board_batch_to_history(db: Database, batch: list, connection: sqlite3.C
                 if (not old or old["last_seen_at"] <= _stamp(checked - timedelta(days=1))
                         or any(old[k] != value for k, value in row.items() if not complete or k != "last_seen_at")):
                     changes[key, ext] = row
-                if any(job[k] != evidence[k] for k in _MIRROR):
-                    mirrors.append((*[evidence[k] for k in _MIRROR], job["job_hash"]))
+                if any(job[k] != evidence[k] for k in (*_MIRROR, *_SCORE)):
+                    mirrors.append((*[evidence[k] for k in (*_MIRROR, *_SCORE)], job["job_hash"]))
         refresh = []
         for state in states:
             source = sources[state["company_name"]]
@@ -295,7 +303,7 @@ def sync_board_batch_to_history(db: Database, batch: list, connection: sqlite3.C
     if mirrors or known or restored or rekeys:
         with _mirror(connection) as conn:
             _restore_boards(conn, restored)
-            conn.executemany("UPDATE jobs SET " + ",".join(f"{k}=?" for k in _MIRROR) + " WHERE job_hash=?", mirrors)
+            conn.executemany("UPDATE jobs SET " + ",".join(f"{k}=?" for k in (*_MIRROR, *_SCORE)) + " WHERE job_hash=?", mirrors)
             conn.executemany("UPDATE jobs SET is_new_this_run=0 WHERE job_hash=?", known)
             conn.executemany("UPDATE jobs SET job_hash=? WHERE job_hash=? AND external_job_id=?", rekeys)
     return len(changes)
@@ -364,7 +372,8 @@ def compute_and_store_daily_metrics(db: Database, connection: sqlite3.Connection
             counts = Counter(r["freshness_tier"] for r in active)
             ages = [r["days_open"] for r in active if r["days_open"] is not None]
             dated = [r["days_open"] for r in active if r["days_open"] is not None and not r["age_floor_since"]]
-            fresh = [r["days_open"] for r in active if r["freshness_tier"] in ("FRESH", "ACTIVE") and r["days_open"] is not None]
+            fresh = [r["days_open"] for r in active if r["freshness_tier"] in ("FRESH", "ACTIVE")
+                     and r["days_open"] is not None and not r["age_floor_since"]]
             new = sum(r["first_seen_at"] >= week for r in rows)
             gone = sum(r["disappeared_at"] >= week for r in closed)
             stale = sum(age > 45 for age in ages)
@@ -483,8 +492,10 @@ def hydrate_sqlite_from_history(db: Database, *, now: datetime | None = None,
                     continue
             else:
                 r["last_seen_at"] = state["last_ok_at"]
-            r.update(_evidence(r, now), tier=catalog[key]["tier"], company_name=catalog[key]["name"],
-                     status="NEW", is_new_this_run=0)
+            evidence = _evidence(r, now)
+            # The stored priority was scored at the crawl; follow the restored date signal.
+            r.update(evidence, **rescore_public_job({**r, "tier": catalog[key]["tier"]}, evidence),
+                     tier=catalog[key]["tier"], company_name=catalog[key]["name"], status="NEW", is_new_this_run=0)
             rows.append(r)
         if version and version["revision"]:
             sizes = Counter((r["ats_type"], r["company_slug"]) for r in rows)

@@ -13,8 +13,8 @@ an HR system sync. Confirm availability on the official listing.
 | `first_published_at` | Original ATS publication timestamp when supplied. Unavailable is not “today”. On repeat crawls retain the original publication evidence. |
 | `updated_at` | ATS update timestamp when available. Some adapters repeat publication when no update is given. The URL checker shows missing updates as Unknown. |
 | `last_seen_at` / `source_checked_at` | Last observation of the listing / latest company check, respectively. Check success is separate. Scout requires a successful, valid check no earlier than the last observation, neither in the future. |
-| `days_open` | Whole elapsed UTC days since publication, falling back to an ATS update or Workday's relative age, never to observation alone. MCP `date_basis` is `first_published_at`, `updated_at`, `workday_relative`, `workday_lower_bound` or `unknown`. The checker does not infer days open from an update alone. |
-| `age_clamped` / `age_floor_since` | A Workday `30+` label is a minimum. Add elapsed whole days since the first such label, not earlier observations before the clamp. At 16 elapsed days the minimum is 46 days. Exclude lower bounds from exact age medians. Relative labels never supply publication or update timestamps, RSS publication dates or email eligibility. |
+| `days_open` | Whole elapsed UTC days since publication, falling back to an ATS update or Workday's relative age, never to observation alone. A relative-only age younger than Ghostless's first sighting of the same listing ID is raised to the whole days since that sighting, as a lower bound: the first sighting is still not a publication date, and edits, titles or earlier lineage never set it. MCP `date_basis` is `first_published_at`, `updated_at`, `workday_relative`, `workday_lower_bound` or `unknown`. The checker does not infer days open from an update alone. |
+| `age_clamped` / `age_floor_since` | A Workday `30+` label is a minimum. Add elapsed whole days since the first such label, not earlier observations before the clamp. At 16 elapsed days the minimum is 46 days. A first-sighting lower bound (above) anchors at `first_seen_at` and never becomes a later `30+` anchor. When a stored or restored date signal is re-derived, a public `fit_score`/`fit_label`/`fit_reasons` priority follows it; personal or custom scores are left unchanged. Exclude lower bounds from exact age medians and from the ≤7-day recent windows. Relative labels never supply publication or update timestamps, RSS publication dates or email eligibility. |
 | `repost_count` | Count of observed update advances with a gap of at least seven days from publication or the previous update. This is not the number of proven reposts. |
 | `unknown` / `UNKNOWN` | No usable ATS age signal: null age, `date_known=0`. Never counted as fresh. Included in inventory denominators, excluded from median ages. |
 | `companies.truncated` | Incomplete SmartRecruiters or Workday coverage: a bounded sample or unverified page. A subsequent confirmed complete fetch clears the flag. Unseen jobs cannot be closed by a partial response. |
@@ -29,14 +29,15 @@ flagged dates, then the remaining age bands.
 | Signal | Rule |
 | --- | --- |
 | `ghost` / `GHOST` | More than 45 days old **or** `updated_at - first_published_at >= 21 days`. The `stale_over45` group includes overlaps; `refreshed_under45` covers only flagged listings at most 45 days old. |
-| `fresh` / `FRESH` | At most three whole days old, unflagged, with no observed repost signals. `fresh_72h` (`fresh`, `3d`) and `fresh_72h_jobs` require this tier **and** an observation in the latest check (so 84 hours can still be 3d). Guest email requires a complete, successful check and first publication within the last 72 hours, not just this tier. |
-| `active_tier` / `ACTIVE` | Normally 4–21 days. Unflagged listings aged 0–3 days with an observed update signal also land here. The `active` search filter combines `FRESH` and `ACTIVE`, unlike the inventory count above. |
+| `fresh` / `FRESH` | At most three whole days old, unflagged, with no observed repost signals and not a first-sighting lower bound. `fresh_72h` (`fresh`, `3d`) and `fresh_72h_jobs` require this tier **and** an observation in the latest check (so 84 hours can still be 3d). Guest email requires a complete, successful check and first publication within the last 72 hours, not just this tier. |
+| `active_tier` / `ACTIVE` | Normally 4–21 days. Unflagged listings aged 0–3 days with an observed update signal or a first-sighting lower bound also land here. The `active` search filter combines `FRESH` and `ACTIVE`, unlike the inventory count above. |
 | `aging` / `AGING` | 22–45 days inclusive, unflagged. |
 | `fresh_count`, `fresh_pct` | Ghost Index: unflagged listings observed in the latest check aged at most seven days, and their share of **all** visible roles in the group. `fresh_72h_count` in the company report is the ≤3-day subset, including recently edited `ACTIVE` listings. `fresh_tier_count` and regional Fresh counts use the narrower search tier. |
 | `unconfirmed_recent_count` / `unconfirmed_recent_jobs` | Visible, unflagged ≤7-day signals without a confirmed observation in the latest check. In the report and tier totals these count separately, not as Fresh, Active or undated. The stored tier on the listing is unchanged. `retained_jobs` counts `source_retained=1` across all ages; the two counts overlap and must not be added. |
 
 Fresh filters run before grouping, counting and pagination. `1d` and `7d`
-allow unflagged `FRESH` and `ACTIVE` ages in their respective windows;
+allow unflagged `FRESH` and `ACTIVE` ages in their respective windows, never
+lower bounds;
 `fresh_jobs` is the `7d` count. Openings, filtered CSV, RSS and MCP Fresh
 search require a valid, non-future check matching the listing observation.
 On Workday and SmartRecruiters partial checks, the listing must also be a

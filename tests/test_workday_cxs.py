@@ -137,7 +137,7 @@ def test_retained_requisitions_never_displace_observed_roles_or_become_closed_by
     current = dict(_posting(3, "Pune", "Posted 2 Days Ago"), title=first["title"])
     first_url, old_url, current_url = [BOARD["career_url"] + j["externalPath"] for j in (first, old, current)]
     with TestClient(app) as client:
-        refresh(30, [first, old])
+        refresh(20, [first, old])
         snap = refresh(6, [current])
         assert snap.total_open == 3 and [j.url for j in snap.jobs] == [current_url, old_url]
         assert snap.fresh_tier_count == snap.fresh_72h_count == snap.fresh_count == 1
@@ -810,8 +810,8 @@ def test_cooldown_skips_keep_last_attempt_and_get_a_turn_next_scan(live_env, tmp
 
 @pytest.mark.parametrize("previous_partial", [False, True])
 def test_unchanged_workday_observations_survive_a_partial_restore(empty_db, live_env, tmp_path, monkeypatch, previous_partial):
-    first = history._stamp(REF_NOW - timedelta(hours=36))
-    old = history._stamp(REF_NOW - timedelta(hours=30))
+    first = history._stamp(REF_NOW - timedelta(hours=22))
+    old = history._stamp(REF_NOW - timedelta(hours=16))
     current = history._stamp(REF_NOW)
     postings = [_posting(1, posted="Posted Today"), _posting(2, posted="Posted Today")]
     postings[1]["externalPath"] = "/job/Pune/Engineer_R-700002-1/apply"
@@ -950,3 +950,174 @@ def test_workday_floor_persists_and_advances_only_from_first_clamp(empty_db, liv
         assert not one["first_published_at"] and not one["updated_at"]
         assert one["first_seen_at"] == one["age_floor_since"] and two["age_floor_since"] == history._stamp(REF_NOW)
     assert seo.rebuild_seo_snapshot().companies["nvidia"].median_days_open is None
+
+
+def _crawl(empty_db, monkeypatch, when, labels):
+    monkeypatch.setattr(live, "utc_now", lambda: history._stamp(when))
+    posts = [_posting(i, "Hyderabad", label) for i, label in labels.items()]
+    jobs = scanner.parse_jobs_from_response("workday", BOARD, {"jobPostings": posts}, 200, strict=True)
+    batch = [({**BOARD, "truncated": True}, jobs, True)]
+    live._persist_batch_results(batch)
+    history.sync_board_batch_to_history(empty_db, batch, now=when)
+
+
+def _rows():
+    with closing(get_conn()) as conn:
+        return {r["external_job_id"]: dict(r) for r in conn.execute("SELECT * FROM jobs")}
+
+
+def test_first_sighting_bounds_a_younger_relative_label_of_the_same_id(empty_db, live_env, monkeypatch, tmp_path):
+    # Live finding: a partial Workday board said "Posted Yesterday" for an ID first seen 146.9 hours earlier.
+    empty_db.migrate()
+    live.initialize_public_index([BOARD])
+    earlier = REF_NOW - timedelta(hours=146.9)
+    _crawl(empty_db, monkeypatch, earlier, {1: "Posted Today", 3: "Posted 7 Days Ago"})
+    _crawl(empty_db, monkeypatch, REF_NOW, {1: "Posted Yesterday", 2: "Posted Yesterday", 3: "Posted 13 Days Ago"})
+    url = {i: BOARD["career_url"] + _posting(i)["externalPath"] for i in (1, 2, 3)}
+    for restored in (False, True):
+        if restored:
+            monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "restored.db"))
+            live.initialize_public_index([BOARD])
+            # Restoring later is not another observation: the bound stays measured to the last sighting.
+            assert history.hydrate_sqlite_from_history(empty_db, now=REF_NOW + timedelta(days=2)) == 2 * 86400
+        rows = _rows()
+        stale, new, older = rows["R1"], rows["R2"], rows["R3"]
+        assert stale["first_seen_at"] == stale["age_floor_since"] == history._stamp(earlier)
+        assert (stale["days_open"], stale["freshness_tier"], stale["date_known"]) == (6, "ACTIVE", 1)
+        assert not stale["first_published_at"] and not stale["updated_at"]
+        assert stale["ghost_reason"] == "At least 6d (first seen 6d ago; relative label 1d)"
+        assert (new["days_open"], new["freshness_tier"], new["age_floor_since"]) == (1, "FRESH", "")
+        assert (older["days_open"], older["freshness_tier"], older["age_floor_since"]) == (13, "ACTIVE", "")
+        with TestClient(app) as client:
+            for freshness in ("1d", "3d", "7d"):
+                found = client.get("/api/jobs", params={"company": BOARD["name"], "freshness": freshness}).json()
+                assert [j["url"] for j in found["items"]] == [url[2]]
+            items = {j["url"]: j for j in client.get("/api/jobs", params={"company": BOARD["name"]}).json()["items"]}
+            assert items[url[1]]["age_clamped"] and items[url[1]]["days_open"] == 6
+            assert not items[url[2]]["age_clamped"] and items[url[2]]["freshness_tier"] == "FRESH"
+            assert client.get("/healthz").json()["fresh_jobs"] == 1
+    with empty_db.read_tx() as tx:
+        durable = tx.one("SELECT days_open, freshness_tier, age_floor_since FROM job_observations WHERE external_job_id='R1'")
+    assert durable == {"days_open": 6, "freshness_tier": "ACTIVE", "age_floor_since": history._stamp(earlier)}
+
+
+def test_first_sighting_floor_never_becomes_a_30_plus_anchor(empty_db, live_env, monkeypatch):
+    empty_db.migrate()
+    live.initialize_public_index([BOARD])
+    for ago, label in ((10, "Posted Today"), (5, "Posted Today"), (0, "Posted 30+ Days Ago")):
+        _crawl(empty_db, monkeypatch, REF_NOW - timedelta(days=ago), {1: label})
+        row = _rows()["R1"]
+        if ago == 5:
+            assert (row["days_open"], row["age_floor_since"]) == (5, row["first_seen_at"])
+    assert (row["days_open"], row["freshness_tier"], row["age_floor_since"]) == (30, "AGING", history._stamp(REF_NOW))
+
+
+def test_stored_relative_ages_contradicted_by_first_sighting_are_repaired(live_env, monkeypatch):
+    from jobos.db import init_db
+
+    live.initialize_public_index([BOARD])
+    seen = REF_NOW - timedelta(hours=116.4)
+    for i, label in ((1, "Posted Yesterday"), (2, "Posted 7 Days Ago")):
+        stamp = history._stamp(REF_NOW - timedelta(hours=10) if i == 2 else seen)
+        monkeypatch.setattr(live, "utc_now", lambda stamp=stamp: stamp)
+        jobs = scanner.parse_jobs_from_response("workday", BOARD, {"jobPostings": [_posting(i, posted=label)]}, 200, strict=True)
+        live._persist_batch_results([({**BOARD, "truncated": True}, jobs, True)])
+    with closing(get_conn()) as conn, conn:
+        # A row written before the fix kept the latest label's age and tier.
+        conn.execute("UPDATE jobs SET last_seen_at=?, days_open=1, age_days=1, freshness_tier='FRESH' WHERE external_job_id='R1'",
+                     (history._stamp(REF_NOW),))
+    init_db()
+    rows = _rows()
+    assert (rows["R1"]["days_open"], rows["R1"]["freshness_tier"]) == (4, "ACTIVE")
+    assert rows["R1"]["age_floor_since"] == rows["R1"]["first_seen_at"] == history._stamp(seen)
+    assert (rows["R2"]["days_open"], rows["R2"]["freshness_tier"], rows["R2"]["age_floor_since"]) == (7, "ACTIVE", "")
+    init_db()
+    assert _rows() == rows
+
+
+def test_first_sighting_bound_uses_the_observation_not_a_delayed_write(live_env):
+    # Live replay: first seen 2026-12-24T19:47:17Z, observed 2026-12-29T16:11:04Z, written at 20:05Z.
+    checked = REF_NOW - timedelta(hours=3, minutes=54)
+    first = checked - timedelta(days=4, hours=20, minutes=23, seconds=47)
+    live.initialize_public_index([BOARD])
+    for stamp, label in ((first, "Posted Today"), (checked, "Posted Yesterday")):
+        jobs = scanner.parse_jobs_from_response("workday", BOARD, {"jobPostings": [_posting(1, posted=label)]}, 200, strict=True)
+        live._persist_batch_results([({**BOARD, "truncated": True}, jobs, True)], checked_at=history._stamp(stamp))
+    row = _rows()["R1"]
+    assert (row["days_open"], row["freshness_tier"], row["age_floor_since"]) == (4, "ACTIVE", history._stamp(first))
+    assert row["last_seen_at"] == history._stamp(checked)
+
+
+def test_listing_page_states_a_first_sighting_lower_bound():
+    card = SimpleNamespace(days_open=6, freshness_tier="ACTIVE", _published="", _updated="", age_clamped=True,
+                           _workday_label="Posted Yesterday", _observed="2026-12-29")
+    tone, label, text = seo._listing_signal(card)
+    assert (tone, label) == ("unknown", "MINIMUM · 6+d")
+    assert text == ("Workday reported about 1d on 2026-12-29, but Ghostless first saw this listing ID "
+                    "at least 6d before then. Publication date unconfirmed.")
+
+
+def _public_fit(row, days, tier):
+    score, label, _, _, reasons = scanner.score_public_job({"tier": row["tier"]}, row["title"], row["location"], "workday",
+                                                           days_open=days, freshness_tier=tier)
+    return {"fit_score": score, "fit_label": label, "fit_reasons": reasons}
+
+
+def _as_before_fix(tx, table, fit):
+    # What 6a81f12b stored for "Posted Yesterday": a Fresh 1d signal; R2 carries a non-public score.
+    for ext, (score, label, reasons) in (("R1", fit.values()), ("R2", (42, "CHECK", "Custom"))):
+        tx(f"UPDATE {table} SET days_open=1, freshness_tier='FRESH', ghost_reason='', age_floor_since='',"
+           " fit_score=?, fit_label=?, fit_reasons=? WHERE external_job_id=?", [score, label, reasons, ext])
+        if table == "jobs":
+            tx("UPDATE jobs SET age_days=1 WHERE external_job_id=?", [ext])
+
+def test_upgraded_public_rows_follow_the_repaired_date_signal_without_a_crawl(empty_db, live_env, monkeypatch, tmp_path):
+    from jobos.db import init_db
+
+    empty_db.migrate()
+    live.initialize_public_index([BOARD])
+    earlier = REF_NOW - timedelta(hours=146.9)
+    _crawl(empty_db, monkeypatch, earlier, {1: "Posted Today", 2: "Posted Today"})
+    _crawl(empty_db, monkeypatch, REF_NOW, {1: "Posted Yesterday", 2: "Posted Yesterday"})
+    ingested = _rows()["R1"]
+    fixed = {k: ingested[k] for k in ("fit_score", "fit_label", "fit_reasons")}
+    assert fixed == _public_fit(ingested, 6, "ACTIVE") and "Fresh" not in fixed["fit_reasons"]
+    stale = _public_fit(ingested, 1, "FRESH")
+    assert stale["fit_score"] > fixed["fit_score"] and "Fresh 1d" in stale["fit_reasons"]
+    with closing(get_conn()) as conn, conn:
+        _as_before_fix(conn.execute, "jobs", stale)
+    with empty_db.tx() as tx:
+        _as_before_fix(tx.run, "job_observations", stale)
+    init_db()  # Upgrade of the warm local cache: no crawl.
+    rows = _rows()
+    assert {k: rows["R1"][k] for k in fixed} == fixed and (rows["R1"]["days_open"], rows["R1"]["freshness_tier"]) == (6, "ACTIVE")
+    assert (rows["R2"]["fit_score"], rows["R2"]["fit_reasons"], rows["R2"]["days_open"]) == (42, "Custom", 6)
+    # Restore from the history written before the fix into a cold cache.
+    monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "restored.db"))
+    live.initialize_public_index([BOARD])
+    assert history.hydrate_sqlite_from_history(empty_db, now=REF_NOW + timedelta(days=2)) == 2 * 86400
+    rows = _rows()
+    assert {k: rows["R1"][k] for k in fixed} == fixed and rows["R1"]["age_floor_since"] == history._stamp(earlier)
+    assert (rows["R2"]["fit_score"], rows["R2"]["fit_reasons"]) == (42, "Custom")
+    with TestClient(app) as client:
+        item = next(j for j in client.get("/api/jobs", params={"company": BOARD["name"]}).json()["items"]
+                    if j["url"].endswith("Engineer_R1"))
+    assert (item["days_open"], item["freshness_tier"], item["age_clamped"]) == (6, "ACTIVE", True)
+    assert (item["fit_score"], item["fit_label"], item["fit_reasons"]) == tuple(fixed.values())
+
+
+def test_history_older_first_sighting_rescores_the_local_public_row(empty_db, live_env, monkeypatch, tmp_path):
+    empty_db.migrate()
+    live.initialize_public_index([BOARD])
+    earlier = REF_NOW - timedelta(hours=116.4)
+    _crawl(empty_db, monkeypatch, earlier, {1: "Posted Today"})
+    # A cold local cache first meets the ID now; only history knows the earlier sighting.
+    monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "cold.db"))
+    live.initialize_public_index([BOARD])
+    _crawl(empty_db, monkeypatch, REF_NOW, {1: "Posted Yesterday"})
+    row = _rows()["R1"]
+    assert (row["days_open"], row["freshness_tier"], row["age_floor_since"]) == (4, "ACTIVE", history._stamp(earlier))
+    assert {k: row[k] for k in ("fit_score", "fit_label", "fit_reasons")} == _public_fit(row, 4, "ACTIVE")
+    with empty_db.read_tx() as tx:
+        durable = tx.one("SELECT fit_score, fit_label, fit_reasons FROM job_observations WHERE external_job_id='R1'")
+    assert durable == _public_fit(row, 4, "ACTIVE")

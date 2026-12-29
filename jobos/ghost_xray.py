@@ -99,14 +99,20 @@ def compute_ghost_xray(
     prev_repost_count: int = 0,
     age_days_fallback: int | None = None,
     age_clamped: bool = False,
+    seen_since: str | None = None,
+    seen_until: str | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Compute Ghost X-Ray fields: days_open, repost_count, freshness_tier, and ghost_reason.
 
+    ``seen_since`` is the first sighting of this same listing ID. It never supplies a
+    publication date, but a relative-only age younger than it is raised to that lower bound,
+    measured to ``seen_until`` (the observation reporting the label), defaulting to ``now``.
+
     Tiers:
     - GHOST: days_open > 45 OR hidden repost (updated_at - first_published_at >= 21d)
-    - FRESH: days_open <= 3 AND repost_count == 0
-    - ACTIVE: 4..21d (or <=3d with prior reposts)
+    - FRESH: days_open <= 3 AND repost_count == 0, never a lower bound from a first sighting
+    - ACTIVE: 4..21d (or <=3d with prior reposts or a first-sighting lower bound)
     - AGING: 22..45d
     """
     ref_now = (now or datetime.now(UTC)).astimezone(UTC)
@@ -118,10 +124,15 @@ def compute_ghost_xray(
     effective_pub_dt = pub_dt or upd_dt
     days_open = max(0, (ref_now - effective_pub_dt).days) if effective_pub_dt else None
     age_clamped = age_clamped and days_open is None and age_days_fallback is not None
+    seen_floor = False
     if days_open is None and type(age_days_fallback) is int and age_days_fallback >= 0:
         days_open = age_days_fallback
         if age_clamped and (anchor := parse_iso_datetime(first_seen_at)):
             days_open += max(0, (ref_now - anchor).days)
+        # The same ID already existed at its first sighting, so a younger relative label cannot be its age.
+        until = min(parse_iso_datetime(seen_until) or ref_now, ref_now)
+        if (seen := parse_iso_datetime(seen_since)) and (until - seen).days > days_open:
+            days_open, seen_floor = (until - seen).days, True
 
     repost_count = max(0, int(prev_repost_count or 0))
     # Detect updated_at jumping forward on an existing job whose first_published_at remains older
@@ -138,7 +149,9 @@ def compute_ghost_xray(
     is_hidden_repost = repost_gap_days >= HIDDEN_REPOST_GAP_DAYS
 
     reasons: list[str] = []
-    if age_clamped and days_open is not None:
+    if seen_floor:
+        reasons.append(f"At least {days_open}d (first seen {days_open}d ago; relative label {age_days_fallback}{'+' if age_clamped else ''}d)")
+    elif age_clamped and days_open is not None:
         reasons.append(f"At least {days_open}d (Workday lower bound)")
     elif days_open is not None and days_open > GHOST_AGE_THRESHOLD_DAYS:
         reasons.append(f"Open {days_open}d (>{GHOST_AGE_THRESHOLD_DAYS}d)")
@@ -151,7 +164,7 @@ def compute_ghost_xray(
         tier = "UNKNOWN"
     elif days_open > GHOST_AGE_THRESHOLD_DAYS or is_hidden_repost:
         tier = "GHOST"
-    elif days_open <= FRESH_THRESHOLD_DAYS and repost_count == 0:
+    elif days_open <= FRESH_THRESHOLD_DAYS and repost_count == 0 and not seen_floor:
         tier = "FRESH"
     elif days_open <= ACTIVE_THRESHOLD_DAYS:
         tier = "ACTIVE"
@@ -168,7 +181,8 @@ def compute_ghost_xray(
         "updated_at": norm_upd,
         "days_open": days_open,
         "date_known": int(days_open is not None),
-        "age_clamped": age_clamped,
+        "age_clamped": age_clamped or seen_floor,
+        "seen_floor": seen_floor,
         "repost_count": repost_count,
         "freshness_tier": tier,
         "ghost_reason": " · ".join(reasons),

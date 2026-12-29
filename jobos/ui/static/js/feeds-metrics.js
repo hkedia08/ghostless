@@ -64,7 +64,7 @@ export function freshnessExplanation(job) {
   if (isExampleJob(job)) return 'Illustrative example, not a confirmed opening. Dates and salary are synthetic.';
   const days = listingAge(job);
   const {published, updated} = listingDates(job);
-  if (job.age_clamped && days !== null) return `At least ${days} days old, based on Workday's lower bound and subsequent observations. Exact publication date unknown.`;
+  if (job.age_clamped && days !== null) return `At least ${days} days old, based on Workday's age label and Ghostless sightings of this listing. Exact publication date unknown.`;
   if (published === null && updated !== null) return 'Age is based on an update, not the original publication date.';
   if (published === null && job.ats_type === 'workday' && days !== null) return `Workday relative age: ${days} day(s). Exact publication date unknown.`;
   if (published === null) return 'No publication date available; listing age is unknown.';

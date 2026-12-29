@@ -7,8 +7,9 @@ import math
 import re
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime, UTC
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 import httpx
 from .bootstrap import career_host, pinned_request
@@ -239,6 +240,24 @@ def score_public_job(
     lane = "AUTO_FORM" if ats_type in ("greenhouse", "ashby", "lever", "workable") else "PORTAL"
     wmode = detect_work_mode(title, location)
     return (score, label, lane, wmode, " · ".join(reasons))
+
+
+def rescore_public_job(row: Mapping[str, Any], signal: Mapping[str, Any]) -> dict[str, Any]:
+    """Public fit fields for a re-derived date signal, or {} for any other stored score.
+
+    Only a score the public scorer produced from the row's stored signal is replaced,
+    so personal or custom scoring is never overwritten.
+    """
+    def public(src: Mapping[str, Any]) -> tuple:
+        return score_public_job({"tier": row.get("tier")}, row.get("title") or "", row.get("location") or "",
+                                row.get("ats_type") or "", days_open=src.get("days_open"),
+                                freshness_tier=src.get("freshness_tier") or "", repost_count=src.get("repost_count") or 0)
+
+    old = public(row)
+    if old[0] < 0 or (old[0], old[1], old[4]) != (row.get("fit_score"), row.get("fit_label"), row.get("fit_reasons")):
+        return {}
+    score, label, _, _, reasons = public(signal)
+    return {"fit_score": score, "fit_label": label, "fit_reasons": reasons} if score >= 0 else {}
 
 
 def make_job_hash(company: str, title: str, url: str) -> str:
@@ -1073,7 +1092,7 @@ async def run_full_scan(days_filter: int = 30, max_concurrency: int = 50) -> dic
             comp_counts[cname] = comp_counts.get(cname, 0) + 1
             jhash = make_job_hash(cname, title, url)
 
-            lookup = ("SELECT url, first_seen_at, first_published_at, updated_at, repost_count, age_floor_since "
+            lookup = ("SELECT url, posted_at, first_seen_at, first_published_at, updated_at, repost_count, age_floor_since "
                       "FROM jobs WHERE job_hash = ?")
             existing = cur.execute(lookup, (jhash,)).fetchone()
             if existing is None and "gh_jid=" in url:
@@ -1082,7 +1101,8 @@ async def run_full_scan(days_filter: int = 30, max_concurrency: int = 50) -> dic
                 legacy = cur.execute(lookup, (legacy_hash,)).fetchone()
                 if legacy and make_job_hash(cname, title, legacy["url"]) == jhash:
                     jhash, existing = legacy_hash, legacy
-            floor_since = ((existing["age_floor_since"] if existing else "") or now) if j.get("age_clamped") else ""
+            clamped_before = existing and workday_cxs.parse_workday_posted_on(existing["posted_at"]).age_clamped
+            floor_since = ((existing["age_floor_since"] if clamped_before else "") or now) if j.get("age_clamped") else ""
             if existing is None:
                 xray = compute_ghost_xray(first_pub, upd_at, now, age_days_fallback=age_days,
                                           age_clamped=j.get("age_clamped", False))
@@ -1142,7 +1162,11 @@ async def run_full_scan(days_filter: int = 30, max_concurrency: int = 50) -> dic
                     prev_repost_count=existing["repost_count"] or 0,
                     age_days_fallback=age_days,
                     age_clamped=j.get("age_clamped", False),
+                    seen_since=existing["first_seen_at"],
+                    seen_until=now,
                 )
+                if xray["seen_floor"] and not floor_since:
+                    floor_since = existing["first_seen_at"]
                 cur.execute(
                     """
                     UPDATE jobs

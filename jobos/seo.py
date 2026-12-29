@@ -350,7 +350,7 @@ def _student_stats(jobs: list[tuple[str, JobCard]]) -> InternshipSeoRecord:
             if not job._retained and not job.age_clamped:
                 ages[slug].append(job.days_open)
             older += ghost and job.days_open > 45
-            if job.days_open <= 7 and not ghost:
+            if job.days_open <= 7 and not ghost and not job.age_clamped:
                 fresh.append(job)
                 if not job._retained:
                     recent[slug] += 1
@@ -1292,6 +1292,11 @@ def _listing_signal(job: JobCard) -> tuple[str, str, str]:
     if reported.age_clamped:
         label = f"MINIMUM · {job.days_open}+d"
         signal = f"at least {reported.age_days_fallback}d"
+    elif job.age_clamped:
+        label = f"MINIMUM · {job.days_open}+d"
+        signal = (f"about {reported.age_days_fallback}d {when}, but Ghostless first saw this listing ID "
+                  f"at least {job.days_open}d before then")
+        return "unknown", label, f"Workday reported {signal}. Publication date unconfirmed."
     else:
         label = "RELATIVE AGE"
         signal = ("“Today”" if job._observed and reported.raw.lower() in {"posted today", "today"}

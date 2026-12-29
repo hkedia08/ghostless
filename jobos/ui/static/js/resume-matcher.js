@@ -313,7 +313,7 @@ export function readiness(items, matches) {
     return '<div class="readiness">No comparable keywords detected. Check your extracted resume text before comparing roles.</div>';
   }
   const fresh = items.filter(j => !isExampleJob(j) && hasAtsDate(j) && listingAge(j) !== null &&
-    listingAge(j) <= 7 && ['FRESH','ACTIVE'].includes(j.freshness_tier));
+    listingAge(j) <= 7 && !j.age_clamped && ['FRESH','ACTIVE'].includes(j.freshness_tier));
   const missing = new Map();
   let count = 0;
   for (const job of fresh) {

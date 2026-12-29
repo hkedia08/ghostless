@@ -67,7 +67,7 @@ RETAINED_SQL = """CASE WHEN c.fail_streak IS NOT 0 THEN 1
 # Window membership is required in addition to the timestamp, even when two checks tie.
 OBSERVED_SQL = f"({RETAINED_SQL} = 0 AND valid_check(c.last_checked_at))"
 FRESH_TIER_SQL = f"j.date_known=1 AND j.freshness_tier='FRESH' AND j.days_open BETWEEN 0 AND 3 AND {OBSERVED_SQL}"
-RECENT_AGE_SQL = "j.date_known=1 AND j.freshness_tier IN ('FRESH','ACTIVE') AND j.days_open BETWEEN 0 AND 7"
+RECENT_AGE_SQL = "j.date_known=1 AND j.freshness_tier IN ('FRESH','ACTIVE') AND j.days_open BETWEEN 0 AND 7 AND j.age_floor_since=''"
 FRESH_WEEK_SQL = f"{RECENT_AGE_SQL} AND {OBSERVED_SQL}"
 UNCONFIRMED_RECENT_SQL = f"({RECENT_AGE_SQL} AND NOT {OBSERVED_SQL})"
 WINDOW_UNKNOWN_SQL = """c.ats_type IN ('workday','smartrecruiters') AND c.truncated=1 AND c.fail_streak=0 AND c.jobs_found>0
@@ -341,7 +341,7 @@ def _persist_batch_results(
 
             comp_matched = 0
             previous = {r["job_hash"]: r for r in cur.execute(
-                "SELECT job_hash, status, external_job_id, first_seen_at, last_seen_at, first_published_at, updated_at, repost_count, age_floor_since"
+                "SELECT job_hash, status, external_job_id, posted_at, first_seen_at, last_seen_at, first_published_at, updated_at, repost_count, age_floor_since"
                 " FROM jobs WHERE company_name = ? ORDER BY inventory_visible, status='NEW'", (cname,))}
             by_external = {r["external_job_id"]: r["job_hash"] for r in previous.values() if r["external_job_id"]}
             unseen = {key for key, row in previous.items() if row["status"] == "NEW"}
@@ -379,13 +379,18 @@ def _persist_batch_results(
                         orig_pub = first_pub
                     first_pub = orig_pub
                 if j.get("age_clamped") and not first_pub:
-                    floor_since = (existing["age_floor_since"] if existing else "") or now
+                    # Only an earlier 30+ label anchors the clamp, never an earlier first-sighting floor.
+                    clamped_before = existing and workday_cxs.parse_workday_posted_on(existing["posted_at"]).age_clamped
+                    floor_since = (existing["age_floor_since"] if clamped_before else "") or now
                 xray = compute_ghost_xray(
                     first_pub, upd_at, floor_since or now,
                     prev_updated_at=existing["updated_at"] if existing else None,
                     prev_repost_count=(existing["repost_count"] or 0) if existing else 0,
-                    age_days_fallback=age_fallback, age_clamped=bool(floor_since), now=ref_now,
+                    age_days_fallback=age_fallback, age_clamped=bool(floor_since),
+                    seen_since=existing["first_seen_at"] if existing else None, seen_until=now, now=ref_now,
                 )
+                if xray["seen_floor"] and not floor_since:
+                    floor_since = existing["first_seen_at"]
 
                 score, label, lane, wmode, reasons = score_public_job(
                     board,
@@ -957,7 +962,7 @@ def company_summaries(conn, *, public: bool = False) -> list[dict[str, Any]]:
         if tier_val == "GHOST":
             entry["ghost_count"] += 1
             entry["stale_over45_count"] += int(days > GHOST_AGE_THRESHOLD_DAYS)
-        elif tier_val in ("FRESH", "ACTIVE") and 0 <= days <= 7:
+        elif tier_val in ("FRESH", "ACTIVE") and 0 <= days <= 7 and not r["age_floor_since"]:
             entry["fresh_7d"] += 1
             if days <= 3:
                 entry["fresh_72h"] += 1

@@ -345,8 +345,34 @@ def init_db() -> None:
         CREATE INDEX IF NOT EXISTS idx_jobs_days_open ON jobs(days_open ASC, fit_score DESC);
         CREATE INDEX IF NOT EXISTS idx_jobs_company_freshness ON jobs(company_name, status, freshness_tier);
     """)
+    _repair_relative_age_floors(conn)
     conn.commit()
     conn.close()
+
+
+def _repair_relative_age_floors(conn: sqlite3.Connection) -> None:
+    """Re-derive rows stored before first sightings bounded a contradictory Workday relative age."""
+    from .ghost_xray import compute_ghost_xray, parse_iso_datetime
+    from .scanner import rescore_public_job
+
+    rows = conn.execute("""SELECT job_hash, tier, title, location, ats_type, fit_score, fit_label, fit_reasons,
+          freshness_tier, first_seen_at, last_seen_at, days_open, repost_count FROM jobs
+        WHERE ats_type='workday' AND is_synthetic=0 AND date_known=1 AND days_open >= 0 AND age_floor_since=''
+          AND julianday(first_published_at) IS NULL AND julianday(updated_at) IS NULL
+          AND julianday(last_seen_at) - julianday(first_seen_at) >= days_open + 1""").fetchall()
+    for r in rows:
+        if not (seen := parse_iso_datetime(r["last_seen_at"])):
+            continue
+        x = compute_ghost_xray("", "", None, prev_repost_count=r["repost_count"] or 0,
+                               age_days_fallback=r["days_open"], seen_since=r["first_seen_at"], now=seen)
+        if x["seen_floor"]:
+            fit = {"fit_score": r["fit_score"], "fit_label": r["fit_label"], "fit_reasons": r["fit_reasons"],
+                   **rescore_public_job(dict(r), x)}
+            conn.execute("""UPDATE jobs SET days_open=?, age_days=?, freshness_tier=?, ghost_reason=?, age_floor_since=?,
+                                            fit_score=?, fit_label=?, fit_reasons=?
+                            WHERE job_hash=?""", (x["days_open"], x["days_open"], x["freshness_tier"],
+                                                  x["ghost_reason"], r["first_seen_at"], fit["fit_score"],
+                                                  fit["fit_label"], fit["fit_reasons"], r["job_hash"]))
 
 
 _events_lock = threading.Lock()
