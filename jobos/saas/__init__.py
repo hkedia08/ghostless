@@ -1,7 +1,7 @@
 """Optional Ghostless accounts (OpenID Connect sign-in, synced workspace and Scout inbox).
 
-Disabled unless ``SAAS_ENABLED=1`` with a complete, valid configuration; the guest app, CLI,
-RSS feeds and MCP server never depend on it. See ``docs/accounts.md``.
+Disabled unless ``SAAS_ENABLED=1`` with a complete, valid configuration. Deployments can
+require a specific OIDC registration at startup. See ``docs/accounts.md``.
 """
 
 from __future__ import annotations
@@ -31,15 +31,20 @@ def close_runtime() -> None:
 
 
 def init_runtime() -> None:
-    """(Re)load configuration and open the account database. Never raises."""
+    """Initialize optional accounts, refusing guest fallback for a pinned OIDC registration."""
     close_runtime()
     RUNTIME.reset_limits()
     cfg, problems = saas_config.load()
     RUNTIME.problems = problems
     if problems:
         logger.warning("Accounts disabled: %s", "; ".join(problems))
-    if cfg is None:
-        return
+    if cfg is not None:
+        _open_accounts(cfg)
+    if not RUNTIME.ready and saas_config.oidc_pinned():
+        raise RuntimeError("Pinned OIDC registration requires accounts: " + "; ".join(RUNTIME.problems))
+
+
+def _open_accounts(cfg: saas_config.SaasConfig) -> None:
     db = None
     try:
         from .oidc import Provider

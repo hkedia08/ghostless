@@ -4,7 +4,7 @@ import { hiddenInBrowser, recordVisit } from './discovery-history.js';
 import { getLocalStatus, refreshTrackedListings, rememberOpeningsEntry, searchFilters, trackerKey, updateEmptySearchHint } from './storage.js';
 import { companyPath, freshRolesButton, medianLabel, spotlightStrip, statusVersion } from './job-actions.js';
 import {
-  atsLabel, freshnessBadge, gradeClass, hasAtsDate, indexGrade, isExampleJob, listingLinks, locationLabel, monogram,
+  atsLabel, companySourceLabel, freshnessBadge, gradeClass, hasAtsDate, indexGrade, isExampleJob, listingLinks, locationLabel, monogram,
   observationHistory, referrerUrl, salaryLabel, sourceCheckNote
 } from './feeds-metrics.js';
 import { W, renderWorkspace } from './workspace.js';
@@ -328,7 +328,7 @@ export async function renderMain(preferredHash, {reusePage = false} = {}) {
 
     const bento = `
       <div class="bento">
-        <div class="bento-card"><div class="k">Companies Ranked</div><div class="v">${data.total_companies}</div><div class="sub">Direct ATS feeds</div></div>
+        <div class="bento-card"><div class="k">Companies Ranked</div><div class="v">${data.total_companies}</div><div class="sub">With indexed listings</div></div>
         <div class="bento-card"><div class="k">Listings Indexed</div><div class="v">${(data.total_open_roles || 0).toLocaleString()}</div><div class="sub">Availability may change between crawls</div></div>
         <div class="bento-card"><div class="k">Fresh (≤7 Days)</div><div class="v" style="color:var(--green)">${data.overall_fresh_pct}%</div><div class="sub">Recent listing age signals</div></div>
         <div class="bento-card"><div class="k">Older / Flagged Rate</div><div class="v" style="color:var(--red)">${data.overall_ghost_pct}%</div><div class="sub">${data.ghost_count.toLocaleString()} flagged listings</div></div>
@@ -440,18 +440,18 @@ export async function renderMain(preferredHash, {reusePage = false} = {}) {
     }
     if (request !== renderRequest) return;
     const rm = document.getElementById('resultMeta');
-    if (rm) rm.textContent = `${(res.total || 0).toLocaleString()} company feeds`;
+    if (rm) rm.textContent = `${res.total.toLocaleString()} ${res.total === 1 ? 'employer' : 'employers'}`;
     const cards = (res.items || []).map(c => `
       <article class="card">
         <div class="card-top" style="align-items:center">
           ${monogram(c.name)}
           <div class="job-info">
             <span style="font-size:15px;font-weight:680">${esc(c.name)}</span>
-            <span class="badge" style="margin-left:7px">${esc(atsLabel(c.ats_type))}</span>
+            <span class="badge" style="margin-left:7px">${esc(companySourceLabel(c))}</span>
             <div class="comp-row">${esc(c.domain)} ${c.market ? `<span class="dot-sep">·</span><span>${esc(c.market)}</span>` : ''}</div>
           </div>
           <div class="card-actions">
-            ${c.jobs_found > 0 ? `<button class="pill-btn primary" data-company="${esc(c.name)}">${c.jobs_found} Openings</button>` : ''}
+            ${c.jobs_found > 0 ? `<button class="pill-btn primary" data-company="${esc(c.name)}">${c.jobs_found} indexed ${c.jobs_found === 1 ? 'role' : 'roles'}</button>` : ''}
             <a class="pill-btn" href="${esc(referrerUrl(c.name, ''))}" target="_blank" rel="noopener noreferrer">${ICON.users} Referrers</a>
             ${safeUrl(c.career_url) ? `<a class="pill-btn" href="${safeUrl(c.career_url)}" target="_blank" rel="noopener noreferrer">Careers ${ICON.ext}</a>` : ''}
           </div>

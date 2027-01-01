@@ -212,7 +212,7 @@ def report_card(snap: SeoSnapshot) -> bytes:
     r = snap.report
     card = _Card(snap.generated_at)
     card.text(80, 137, "2026 Tech ATS Listing-Age Report", 28, SKY)
-    card.text(80, 190, f"{r.total_roles:,} roles  /  {r.active_companies:,} ATS boards", 40, INK, limit=1030)
+    card.text(80, 190, f"Roles: {r.total_roles:,}  /  Employers: {r.active_companies:,}", 40, INK, limit=1030)
     card.distribution(257, r.total_roles, r.fresh_72h_count, r.active_count, r.aging_count,
                       r.refreshed_under45_count, r.stale_over45_count, r.unconfirmed_recent_count)
     card.rect(80, 336, 1040, 2, LINE)

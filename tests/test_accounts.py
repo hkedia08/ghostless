@@ -222,6 +222,66 @@ def test_partial_or_invalid_config_never_enables_sign_in(env, monkeypatch, caplo
     assert CLIENT_SECRET not in caplog.text
 
 
+def _pin_registration(monkeypatch, provider):
+    monkeypatch.setenv("SAAS_EXPECTED_OIDC_ISSUER", provider.state.issuer)
+    monkeypatch.setenv("SAAS_EXPECTED_OIDC_CLIENT_ID", CLIENT_ID)
+
+
+@pytest.mark.parametrize("override", [
+    {"SAAS_EXPECTED_OIDC_ISSUER": None},
+    {"SAAS_EXPECTED_OIDC_CLIENT_ID": None},
+    {"SAAS_EXPECTED_OIDC_ISSUER": "", "SAAS_EXPECTED_OIDC_CLIENT_ID": None},
+    {"SAAS_EXPECTED_OIDC_ISSUER": None, "SAAS_EXPECTED_OIDC_CLIENT_ID": ""},
+    {"SAAS_EXPECTED_OIDC_CLIENT_ID": "   "},
+    {"SAAS_EXPECTED_OIDC_ISSUER": "https://issuer.test", "SAAS_OIDC_ISSUER": "https://issuer.test/"},
+    {"SAAS_OIDC_CLIENT_ID": CLIENT_ID.upper()},
+    {"SAAS_OIDC_CLIENT_ID": CLIENT_ID + " "},
+    {"SAAS_EXPECTED_OIDC_CLIENT_ID": " " + CLIENT_ID},
+    {"SAAS_ENABLED": "0"},
+    {"SAAS_OIDC_CLIENT_SECRET": ""},
+    {"SAAS_DATABASE_URL": "sqlite:///:memory:"},
+    {"JOBOS_DEMO": "1", "JOBOS_LIVE_INDEX": "0"},
+])
+def test_pinned_oidc_rejects_bad_settings_before_opening_accounts(env, provider, monkeypatch, caplog, override):
+    _pin_registration(monkeypatch, provider)
+    for key, value in override.items():
+        if value is None:
+            monkeypatch.delenv(key)
+        else:
+            monkeypatch.setenv(key, value)
+    monkeypatch.setattr(Database, "__init__", lambda *a, **kw: pytest.fail("account database opened"))
+    with pytest.raises(RuntimeError, match="Pinned OIDC") as failure, browser():
+        pytest.fail("startup should not complete")
+    reported = str(failure.value) + caplog.text
+    for value in (provider.state.issuer, "issuer.test", CLIENT_ID, CLIENT_ID.upper(), CLIENT_SECRET, str(env)):
+        assert value not in reported
+
+
+def test_pinned_oidc_requires_account_dependencies(env, provider, monkeypatch):
+    _pin_registration(monkeypatch, provider)
+    monkeypatch.setitem(sys.modules, "jobos.saas.oidc", None)
+    with pytest.raises(RuntimeError, match="account dependencies"), browser():
+        pytest.fail("pinned accounts must not fall back to guest mode")
+
+
+def test_pinned_oidc_keeps_workspace_with_separate_public_origin(env, provider, monkeypatch):
+    with browser() as original:
+        assert sign_in(original, provider, "returning").headers["location"] == "/?signin=welcome"
+        profile = {"base_version": 1, "display_name": "Returning"}
+        assert write(original, "PUT", "/api/me/profile", json=profile).status_code == 200
+
+    public = "https://public.example.test"
+    monkeypatch.setenv("PUBLIC_BASE_URL", public)
+    _pin_registration(monkeypatch, provider)
+    with browser() as client:
+        redirect = client.get(public + "/auth/login", follow_redirects=False)
+        assert redirect.status_code == 302 and redirect.headers["location"] == ORIGIN + "/auth/login?next=%2F"
+        assert "set-cookie" not in redirect.headers
+        assert sign_in(client, provider, "returning").headers["location"] == "/?signin=ok"
+        assert account(client)["profile"]["display_name"] == "Returning"
+        assert client.get(public + "/api/me/scouts").status_code == 401
+
+
 def test_missing_account_libraries_keep_accounts_disabled(env, monkeypatch, caplog):
     monkeypatch.setitem(sys.modules, "jwt", None)
     monkeypatch.delitem(sys.modules, "jobos.saas.oidc", raising=False)

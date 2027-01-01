@@ -1,4 +1,4 @@
-"""Opt-in, best-effort transactional mail. No identity claims or guest data are used."""
+"""Opt-in transactional mail. Guest and Scout digests share a per-role delivery limit, not consent."""
 
 from __future__ import annotations
 
@@ -13,10 +13,12 @@ import re
 import secrets
 import smtplib
 import ssl
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import timedelta
 from email.message import EmailMessage
 from email.utils import format_datetime
+from itertools import islice
 from urllib.parse import urlsplit
 
 import httpx
@@ -28,6 +30,7 @@ from .storage import Database, Tx, iso_now, now
 
 logger = logging.getLogger(__name__)
 TEST_COOLDOWN = timedelta(minutes=5)
+DIGEST_RETENTION = timedelta(days=7)
 
 
 @dataclass(frozen=True, repr=False)
@@ -56,6 +59,74 @@ def canonical_email_hash(address: str) -> str:
     if domain in {"gmail.com", "googlemail.com"}:
         local, domain = local.replace(".", ""), "gmail.com"
     return hashlib.sha256(f"{local}@{domain}".encode()).hexdigest()
+
+
+def _role_key(email_hash: str, job_hash: str) -> str:
+    # Neither a mailbox nor a listing can be looked up on its own.
+    return hashlib.sha256(f"{email_hash}:{job_hash}".encode()).hexdigest()
+
+
+def expire_digest_roles(tx: Tx) -> None:
+    tx.run("DELETE FROM digest_roles_v1 WHERE sent_at<=?", (iso_now(-DIGEST_RETENTION),))
+
+
+def unsent_roles(tx: Tx, email_hash: str, jobs: Iterable[dict], *, limit: int | None = None) -> list[dict]:
+    """Under the quota lock, filter only this verified address's roles before truncation."""
+    cutoff = iso_now(-DIGEST_RETENTION)
+    # Guest marks from older v7 writers are still authoritative during an upgrade.
+    seen = {r["job_hash"] for r in tx.all(
+        "SELECT s.job_hash FROM email_alert_sent s JOIN email_alerts a ON a.id=s.alert_id"
+        " WHERE a.email_hash=? AND a.verified_at IS NOT NULL AND s.sent_at>?", (email_hash, cutoff))}
+    candidates = (j for j in jobs if j.get("job_hash") not in seen)
+    selected = []
+    while batch := list(islice(candidates, limit or 250)):
+        keys = {j["job_hash"]: _role_key(email_hash, j["job_hash"]) for j in batch if j.get("job_hash")}
+        if keys:
+            claimed = {r["role_key"] for r in tx.all(
+                f"SELECT role_key FROM digest_roles_v1 WHERE role_key IN ({','.join('?' * len(keys))}) AND sent_at>?",
+                (*keys.values(), cutoff))}
+            seen.update(role for role, key in keys.items() if key in claimed)
+        for job in batch:
+            # Legacy direct callers may have only a label. Never deduplicate by title.
+            role = job.get("job_hash")
+            if role in seen:
+                continue
+            if role:
+                seen.add(role)
+            selected.append(job)
+            if len(selected) == limit:
+                return selected
+    return selected
+
+
+def reserve_roles(tx: Tx, email_hash: str, jobs: list[dict], stamp: str) -> list[str]:
+    """Commit only the displayed roles together with the channel's existing attempt receipt."""
+    keys = [_role_key(email_hash, j["job_hash"]) for j in jobs if j.get("job_hash")]
+    if keys:
+        expire_digest_roles(tx)
+        tx.run("INSERT INTO digest_roles_v1(role_key,sent_at) VALUES " + ",".join(["(?,?)"] * len(keys)),
+               [value for key in keys for value in (key, stamp)])
+    return keys
+
+
+def release_roles(tx: Tx, keys: list[str], stamp: str) -> None:
+    if keys:
+        tx.run(f"DELETE FROM digest_roles_v1 WHERE sent_at=? AND role_key IN ({','.join('?' * len(keys))})",
+               (stamp, *keys))
+
+
+def rejected(exc: Exception) -> bool:
+    # An interrupted response (including an SMTP disconnect on QUIT) is not a rejection.
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.is_client_error and exc.response.status_code not in (408, 409)
+    if isinstance(exc, smtplib.SMTPDataError):
+        # After sending the body, smtplib can report a truncated 250 as 25 or a malformed reply as -1.
+        return 400 <= exc.smtp_code < 600
+    return type(exc) is ValueError or isinstance(exc, (
+        ConnectionRefusedError, httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout,
+        smtplib.SMTPConnectError, smtplib.SMTPHeloError, smtplib.SMTPAuthenticationError,
+        smtplib.SMTPNotSupportedError, smtplib.SMTPSenderRefused, smtplib.SMTPRecipientsRefused,
+    ))
 
 
 def load() -> Config | None:
@@ -281,7 +352,9 @@ def send_test(db: Database, account_id: str) -> tuple[int, str]:
     return 200, "Test email accepted for delivery."
 
 
-def digest(db: Database, account_id: str, jobs: list[dict]) -> None:
+def digest(db: Database, account_id: str, jobs: list[dict], *, sender: Callable[..., None] | None = None) -> None:
+    from .data import token_hash
+
     if not db.email or not db.public_origin or not jobs:
         return
     try:
@@ -297,7 +370,16 @@ def digest(db: Database, account_id: str, jobs: list[dict]) -> None:
                    (account_id, iso_now(-timedelta(days=1))))
             if tx.one("SELECT COUNT(*) AS n FROM digest_deliveries WHERE account_id=?", (account_id,))["n"] >= 10:
                 return
-            tx.run("INSERT INTO digest_deliveries VALUES (?, ?)", (account_id, iso_now()))
+            recipient = canonical_email_hash(row["notification_email"])
+            tx.lock_recipient(recipient)
+            # Match Guest's email_hash, not the broader alias group used for abuse limits.
+            email_hash = token_hash(row["notification_email"].strip().lower())
+            jobs = unsent_roles(tx, email_hash, jobs)
+            if not jobs:
+                return
+            stamp = iso_now()
+            keys = reserve_roles(tx, email_hash, jobs[:25], stamp)
+            tx.run("INSERT INTO digest_deliveries VALUES (?, ?)", (account_id, stamp))
         count = len(jobs)
         subject = f"Ghostless: {count} new Scout match{'es' if count != 1 else ''}"
         lines = [" ".join(f"{job['title']} at {job['company_name']}".split())[:160] for job in jobs[:25]]
@@ -306,6 +388,15 @@ def digest(db: Database, account_id: str, jobs: list[dict]) -> None:
                           db.public_origin + "/?workspace=inbox",
                           "", "To stop Scout digests, turn off email alerts in Workspace > Profile & data:",
                           db.public_origin + "/?workspace=profile"])
-        send(db.email, row["notification_email"], subject, text, origin=db.public_origin)
+        deliver = send if sender is None else sender
+        try:
+            deliver(db.email, row["notification_email"], subject, text, origin=db.public_origin)
+        except (httpx.HTTPError, OSError, ValueError, smtplib.SMTPException) as exc:
+            if keys and rejected(exc):
+                # Keep Scout's attempt charge and inbox; a separately eligible guest alert can still run.
+                with db.tx() as tx:
+                    tx.lock_recipient(recipient)
+                    release_roles(tx, keys, stamp)
+            raise
     except Exception as exc:  # The inbox has committed. Never retry the insert or expose recipient/provider details.
         logger.warning("Scout email failed; inbox items preserved (%s)", type(exc).__name__)

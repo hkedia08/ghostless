@@ -178,7 +178,7 @@ def check_scout(db: Database, account_id: str, scout_id: str, snapshot: dict[str
                 "INSERT INTO inbox_items (id, account_id, scout_id, scout_name, job_hash, company_name, title,"
                 " location, url, evidence, index_first_seen_at, created_at) VALUES "
                 + ",".join(["(?,?,?,?,?,?,?,?,?,?,?,?)"] * len(notify))
-                + " ON CONFLICT DO NOTHING RETURNING title, company_name", params,
+                + " ON CONFLICT DO NOTHING RETURNING job_hash, title, company_name", params,
             )
         added = len(inserted)
         pending = len(fresh) - len(notify) if current["baseline_done"] else 0

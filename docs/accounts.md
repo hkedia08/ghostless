@@ -16,7 +16,7 @@ The CLI, RSS feeds and MCP server never use accounts.
 
 ## Configuration
 
-Accounts activate only when **all** of these are set and valid. Any missing or invalid value keeps
+Accounts activate only when **all** of these are set and valid. By default, a missing or invalid value keeps
 accounts disabled (the guest app is unchanged and `GET /api/account` reports `enabled: false`).
 Problems are logged by name only, without values.
 
@@ -42,11 +42,20 @@ from any working directory.
 Register a confidential web client for Ghostless with your provider:
 
 - Grant: authorization code with PKCE (S256). Scope: `openid email`. Only an ID token with `email_verified: true` and a valid address can prefill the notification address at account creation. Existing preferences are preserved.
-- Redirect URI: exactly `https://<ghostless-origin>/auth/callback`.
+- Redirect URI: exactly `<SAAS_PUBLIC_ORIGIN>/auth/callback`. If `PUBLIC_BASE_URL` and
+  `SAAS_PUBLIC_ORIGIN` differ, register the callback on the account host, not the public site.
 - Asymmetrically signed ID tokens (for example RS256/ES256), published in the provider's JWKS.
 
 Ghostless keeps its own server-side sessions with a **host-only** cookie and stores account data in its
 own database. Deleting Ghostless data does not change the user's identity provider account.
+
+**Optional registration guard.** Pin `SAAS_EXPECTED_OIDC_ISSUER` and `SAAS_EXPECTED_OIDC_CLIENT_ID`
+to the issuer and client ID from the known-good Ghostless registration. Do not derive them from the
+active settings at startup. Setting either variable, even to an empty string, requires `SAAS_ENABLED=1`,
+valid account settings and both nonblank pins. They must match `SAAS_OIDC_ISSUER` and
+`SAAS_OIDC_CLIENT_ID` exactly, including case and trailing slashes, with no surrounding whitespace.
+A mismatch stops startup before the account database is opened or migrated. If accounts cannot
+initialize, startup also fails. Leave both pins unset for the default guest fallback.
 
 ### Custom domain and branded Entra External ID
 
@@ -197,6 +206,24 @@ In **Workspace → Profile & data**, save an address you control and click **Ver
 
 Requests are limited to five per minute per IP, three confirmations per 15 minutes per mailbox, and three active alerts per mailbox. Quota keys ignore plus tags and, for Gmail and Googlemail, dots in the local part. Global rolling caps are `SAAS_ALERT_GLOBAL_HOURLY_CAP` (default 60) and `SAAS_ALERT_GLOBAL_DAILY_CAP` (default 250); set either to zero to pause new verification mail. The database reserves capacity before contacting the provider. Confirmation links expire after 24 hours. GET only displays a form; the same-origin confirmation POST activates the alert and sends up to three current matches. The Scout worker checks every 30 minutes by default, combining up to ten fresh listings per digest and limiting digests to two per rolling day per mailbox. Unsubscribe requires a form POST or the mail client's one-click POST. Disable URL logging for `/alerts/` paths in proxies and observability tools, and configure sender-domain DKIM signing for both unsubscribe headers.
 
+Guest and Scout email share a rolling limit of one handoff per listing to
+the same verified address for seven days. Both trim surrounding whitespace
+and lowercase the address. Unlike abuse limits, this check keeps plus tags,
+dots and domain names distinct. Confirmation, unsubscribe, Workspace settings
+and inbox items stay independent. Only overlapping roles are omitted. Scout
+emails reserve only the titles listed, not items beyond the 25-title preview.
+
+Startup adds `digest_roles_v1` under the v7 migration lock, including on an
+existing v7 store. It stores a hash of the normalized address hash paired with
+the listing hash, and the attempt time. This record has no account or subscription
+reference. It expires seven days after the attempt, even if the recipient
+unsubscribes, disables digests or deletes their Workspace in the meantime.
+Startup, guest cleanup and new reservations purge expired records. A definite
+rejection releases only those roles; an uncertain reply keeps them reserved.
+Neither proves delivery. Upgrade all sending processes together: older writers
+do not enforce this limit. Prior guest sent marks are honored while available;
+old Scout attempts lack listing IDs and are not inferred from inbox contents.
+
 An interrupted guest digest draft (`digest_pending`) consumes no quota and marks no jobs sent.
 The next check rebuilds it from currently eligible jobs and verified alerts, not a stored email.
 Immediately before contacting the provider, the worker rechecks consent, duplicates and the
@@ -210,6 +237,34 @@ process stops between the final commit and the provider call.
 `POST /api/alerts/subscribe`, `/api/check-url`, and `/api/events` require a configured browser Origin. Public event counters are buffered by UTC day, flushed about every 20 seconds and at graceful shutdown, and included immediately in live stats. An abrupt restart can lose the last unflushed batch. Board discovery stores at most 5,000 distinct normalized boards and counts uncached lookups only.
 
 Enable background checks and digests separately. Each scheduled batch combines new matches across Scouts into one email per account (up to 25 titles, at most 10 digest attempts per rolling 24 hours). The first baseline, failed sources, duplicates and paused checks send nothing. Delivery runs after the inbox commit and rechecks consent and entitlement. A provider error never rolls back the inbox. Delivery is best effort, with no retry queue. Use the unsubscribe link to change preferences.
+
+### Optional single notification pass
+
+`jobos.notification_job.run_once(*, enabled=False, sender=None, batch_size=10)`
+is a synchronous callable, not a scheduler. Nothing registers or activates it.
+It requires an initialized, ready Workspace runtime sharing its migrated database
+with history, demo mode off, `SAAS_ENABLED=1`, `JOBOS_LIVE_INDEX=1`, `JOBOS_DISABLE_SCHEDULER=1`
+and a dedicated `JOBOS_DB_PATH` mirror. If OIDC pins are set, they must match the runtime's
+registration; the scan job refuses any pinned environment. A mail-enabled store requires an explicit
+synchronous `email.send`-compatible transport; without mail configuration only
+inbox work runs. No provider, schedule or transport is configured by this module.
+
+The caller owns the 30-minute cadence. `busy` and `withheld` leave work due.
+`idle` rules out current candidates and retention cleanup, including expired
+`digest_roles_v1` records, without loading listings.
+An unchanged publication can still have eligible work. `evaluated` reports
+attempt counts, not delivery. After `reconciliation_required`, inspect durable
+receipts before doing anything else. Never blindly replay a pass. A definite
+guest rejection can become eligible again; an uncertain acknowledgement keeps
+its receipt. Scout digest failure does not undo the inbox or queue a resend.
+
+`batch_size` (1–10) bounds Scouts and distinct verified guest addresses separately,
+at most 20 digest attempts per invocation. Guest pages rotate in UTC half-hour
+slots; a stable set is covered in one cycle of consecutive slots. Missed slots
+and changing membership can delay coverage. The limit does not bound inventory
+size, SQL scan cost or run time. It is **not** a combined provider-wide quota:
+other invocations, web confirmations, manual checks and the existing scheduler
+do not share this budget. Original per-account and mailbox limits still apply.
 
 ## Security model
 

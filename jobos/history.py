@@ -524,6 +524,7 @@ def hydrate_sqlite_from_history(db: Database, *, now: datetime | None = None,
                             and membership.get(identity) != item["job_hash"]):
                         obsolete.append((item["job_hash"],))
                 conn.executemany("UPDATE jobs SET inventory_visible=0, is_new_this_run=0 WHERE job_hash=?", obsolete)
+                del membership, obsolete
             _restore_boards(conn, [*states.values(), *failed])
             for b in failed:
                 conn.execute("UPDATE jobs SET is_new_this_run=0 WHERE company_name=? AND is_new_this_run=1",
@@ -537,7 +538,12 @@ def hydrate_sqlite_from_history(db: Database, *, now: datetime | None = None,
                 if any(r["window_seen"] is None for r in rows):
                     version["synchronized"] = False
             _cache_metrics(conn, daily, now, closes)
+            last = version.get("last_sweep_at") if version else None
+            if not rechecking and not last:
+                last = max((r["last_seen_at"] for r in rows), default=max(s["last_checked_at"] for s in [*states.values(), *failed]))
             if version is not None:
+                # The next snapshot reads the mirror. Don't keep the hydrated rows alive alongside both snapshots.
+                del active, rows, matches, retired, daily, closes
                 seo.publish_snapshot(conn, seo.build_seo_snapshot(conn), version)
                 if rechecking:
                     LIVE_INDEX_STATE["last_error"] = None
@@ -545,9 +551,6 @@ def hydrate_sqlite_from_history(db: Database, *, now: datetime | None = None,
                     adopt_coverage(version)
         if rechecking:
             return None  # No new publication: leave the next scheduled crawl in place.
-        last = version.get("last_sweep_at") if version else None
-        if not last:
-            last = max((r["last_seen_at"] for r in rows), default=max(s["last_checked_at"] for s in [*states.values(), *failed]))
         return (now - datetime.fromisoformat(last)).total_seconds() if last else None
 
 

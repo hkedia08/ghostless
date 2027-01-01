@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+import weakref
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
@@ -72,6 +73,45 @@ def test_nonempty_reader_restarts_on_the_latest_publication(shared, monkeypatch,
     with shared.read_tx() as tx:
         assert tx.one("SELECT MAX(version) AS v FROM schema_migrations")["v"] == 7
         assert tx.one("SELECT COUNT(*) AS n FROM job_observations WHERE disappeared_at IS NULL")["n"] == 2
+
+
+def test_reader_releases_restore_rows_before_rebuild_and_startup_index_after_publish(shared, monkeypatch, tmp_path):
+    from jobos import inventory
+
+    with TestClient(app):
+        refresh(4)
+    monkeypatch.setenv("JOBOS_DB_PATH", str(tmp_path / "reader.db"))
+    with TestClient(app) as client:
+        startup = weakref.ref(seo.get_seo_snapshot().ext_index)
+        assert client.get("/api/jobs").json()["total"] == 4
+        observations = []
+        read = history.Tx.all
+        build = seo.build_seo_snapshot
+
+        class Observation(dict):
+            pass
+
+        def watch_rows(tx, sql, params=()):
+            rows = read(tx, sql, params)
+            if rows and "first_published_seen" in rows[0]:
+                rows = [Observation(row) for row in rows]
+                observations.extend(weakref.ref(row) for row in rows)
+            return rows
+
+        def rebuild(conn):
+            assert startup() is seo.get_seo_snapshot().ext_index
+            # The loop variable may still reference its last row, but not the whole restore batch.
+            assert len(observations) == 4 and sum(ref() is not None for ref in observations) <= 1
+            return build(conn)
+
+        monkeypatch.setattr(history.Tx, "all", watch_rows)
+        monkeypatch.setattr(seo, "build_seo_snapshot", rebuild)
+        with shared.tx() as tx:
+            assert tx.run("UPDATE job_observations SET salary_text='Revised'") == 4
+            assert inventory.publish(tx)["revision"] == 2
+        assert inventory.follow(shared) is not None
+        assert startup() is None and not any(ref() is not None for ref in observations)
+        assert [job["salary_text"] for job in client.get("/api/jobs").json()["items"]] == ["Revised"] * 4
 
 
 def smart_scan(monkeypatch, *, empty=False):

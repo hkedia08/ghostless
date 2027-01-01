@@ -9,16 +9,17 @@ import os
 import smtplib
 import time
 from contextlib import closing, contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 from urllib.parse import parse_qs
 
 import httpx
 import pytest
+from starlette.requests import Request
 
 import test_accounts as fixtures
 from jobos import analytics
-from jobos.saas import alerts, billing, data, email
+from jobos.saas import alerts, billing, data, email, inbox, storage
 from jobos.saas.inbox import can_check
 from jobos.saas.routes import RUNTIME
 from jobos.saas.storage import Database, iso_now
@@ -552,6 +553,202 @@ def guest_digest(db, monkeypatch):
     monkeypatch.setattr(alerts.seo, "_public_base_url", lambda: ORIGIN)
     monkeypatch.setattr(email, "send", lambda cfg, to, subject, text, **kw: sent.append((to, text, kw["unsubscribe"])))
     return jobs, sent
+
+
+def _set_guest_address(db, address):
+    with db.tx() as tx:
+        tx.run("UPDATE email_alerts SET email=?,email_hash=?,recipient_hash=? WHERE id='alert'",
+               (address, data.token_hash(address), email.canonical_email_hash(address)))
+
+
+@pytest.fixture
+def dual_digest(db, guest_digest, monkeypatch):
+    jobs, sent = guest_digest
+    db.public_origin = ORIGIN
+    _set_guest_address(db, "guest+scout@example.test")
+    aid = data.sign_in(db, "https://issuer.test", "scout")["account_id"]
+    email.confirm_primary(db, aid, "Guest+scout@example.test", new_account=True)
+    data.update_profile(db, aid, 1, {"email_alerts_enabled": True})
+
+    def capture(cfg, to, subject, text, **kwargs):
+        sent.append(("guest" if "unsubscribe" in kwargs else "scout", subject, text))
+
+    monkeypatch.setattr(email, "send", capture)
+    return aid, jobs, sent
+
+
+@pytest.mark.parametrize("guest_first", [True, False])
+def test_cross_channel_distinct_plus_addresses_share_quota_not_roles(db, dual_digest, guest_first):
+    aid, jobs, _ = dual_digest
+    guest, scout = "guest+alerts@example.test", "Guest+scout@example.test"
+    _set_guest_address(db, guest)
+    recipients = []
+
+    def capture(cfg, to, subject, text, **kwargs):
+        recipients.append(to)
+
+    if guest_first:
+        alerts.dispatch(db, sender=capture)
+    email.digest(db, aid, jobs, sender=capture)
+    alerts.dispatch(db, sender=capture)
+    email.digest(db, aid, jobs, sender=capture)
+    assert recipients == ([guest, scout] if guest_first else [scout, guest])
+    with db.read_tx() as tx:
+        assert tx.one("SELECT COUNT(*) n FROM digest_roles_v1")["n"] == 2
+        assert tx.one("SELECT recipient_hash FROM alert_deliveries")["recipient_hash"] == email.canonical_email_hash(scout)
+
+
+@pytest.mark.parametrize("guest_first", [True, False])
+def test_cross_channel_confirmation_and_scout_keep_other_roles_after_restart(db, dual_digest, monkeypatch, guest_first):
+    aid, jobs, sent = dual_digest
+    jobs[0]["title"] = "Shared Engineer"
+    jobs.append({**jobs[0], "job_hash": "guest", "title": "Guest Engineer", "url": "https://jobs.example.test/guest"})
+    scout = data.create_scout(db, aid, {"required": "engineer", "freshness": "all"})
+    with db.tx() as tx:
+        tx.run("UPDATE scouts SET baseline_done=1 WHERE id=?", (scout["id"],))
+        tx.run("UPDATE email_alerts SET verified_at=NULL, verify_token_hash=?", (data.token_hash("confirm"),))
+
+    def confirm(store):
+        with monkeypatch.context() as local:
+            local.setattr(RUNTIME, "db", store)
+            request = Request({"type": "http", "method": "POST",
+                               "headers": [(b"host", b"testserver"), (b"origin", ORIGIN.encode())]})
+            assert alerts.confirm("confirm", request).status_code == 200
+
+    def check(store):
+        items = [{**jobs[0], "scout_source_verified": True},
+                 {**jobs[0], "scout_source_verified": True, "job_hash": "scout", "title": "Scout Engineer"}]
+        snapshot = dict(total=len(items), items=items, observed_at=iso_now())
+        assert inbox.check_scout(store, aid, scout["id"], snapshot, manual=True)["last_new_count"] == 2
+
+    first, second = (confirm, check) if guest_first else (check, confirm)
+    first(db)
+    with closing(Database(db._url, public_origin=ORIGIN)) as restarted:
+        restarted.migrate()
+        restarted.email = db.email
+        second(restarted)
+        alerts.dispatch(restarted)
+    assert len(sent) == 2 and "Shared Engineer" in sent[0][2] and "Shared Engineer" not in sent[1][2]
+    messages = {kind: (subject, body) for kind, subject, body in sent}
+    assert "Guest Engineer" in messages["guest"][1] and "Scout Engineer" not in messages["guest"][1]
+    assert "Scout Engineer" in messages["scout"][1] and "Guest Engineer" not in messages["scout"][1]
+    assert ("1 new Scout match" if guest_first else "2 new Scout matches") in messages["scout"][0]
+    assert data.list_inbox(db, aid)["unread"] == 2
+    with db.read_tx() as tx:
+        assert tx.one("SELECT COUNT(*) n FROM digest_roles_v1")["n"] == 3
+        assert tx.one("SELECT COUNT(*) n FROM email_alert_sent")["n"] == (2 if guest_first else 1)
+
+
+def test_cross_channel_concurrent_claim_charges_only_the_winner(db, dual_digest, caplog):
+    aid, jobs, sent = dual_digest
+    assert _race(2, lambda i: alerts.dispatch(db) if i else email.digest(db, aid, jobs)) == [None, None]
+    assert len(sent) == 1 and "failed" not in caplog.text
+    with db.read_tx() as tx:
+        assert tx.one("SELECT COUNT(*) n FROM digest_roles_v1")["n"] == 1
+        assert tx.one("SELECT COUNT(*) n FROM digest_deliveries")["n"] == int(sent[0][0] == "scout")
+        assert tx.one("SELECT COUNT(*) n FROM alert_deliveries")["n"] == int(sent[0][0] == "guest")
+
+
+def test_cross_channel_scout_during_guest_draft_filters_only_claimed_roles(db, dual_digest, monkeypatch):
+    aid, jobs, sent = dual_digest
+    jobs.append({**jobs[0], "job_hash": "second", "url": "https://jobs.example.test/second"})
+
+    def during_draft():
+        email.digest(db, aid, jobs[:1])
+        return ORIGIN
+
+    monkeypatch.setattr(alerts.seo, "_public_base_url", during_draft)
+    alerts.dispatch(db)
+    assert [kind for kind, _, _ in sent] == ["scout", "guest"]
+    assert jobs[0]["url"] not in sent[1][2] and jobs[1]["url"] in sent[1][2]
+    with db.read_tx() as tx:
+        assert tx.all("SELECT job_hash FROM email_alert_sent") == [{"job_hash": "second"}]
+
+
+@pytest.mark.parametrize("guest_first", [True, False])
+@pytest.mark.parametrize("failure", [ConnectionRefusedError, TimeoutError])
+def test_cross_channel_rejection_releases_but_unknown_reply_blocks(db, dual_digest, guest_first, failure, caplog):
+    aid, jobs, sent = dual_digest
+    attempts = []
+
+    def interrupted(*args, **kwargs):
+        attempts.append(1)
+        raise failure("private-reply")
+
+    def issue(store, guest, sender=None):
+        if guest:
+            alerts.dispatch(store, sender=sender)
+        else:
+            email.digest(store, aid, jobs, sender=sender)
+
+    issue(db, guest_first, interrupted)
+    with closing(Database(db._url, public_origin=ORIGIN)) as restarted:
+        restarted.email = db.email
+        issue(restarted, not guest_first)
+        issue(restarted, guest_first)
+    expected = ["scout" if guest_first else "guest"] if failure is ConnectionRefusedError else []
+    assert attempts == [1] and [kind for kind, _, _ in sent] == expected
+    assert "private-reply" not in caplog.text and "@example.test" not in caplog.text
+    with db.read_tx() as tx:
+        assert tx.one("SELECT COUNT(*) n FROM digest_roles_v1")["n"] == 1
+
+
+@pytest.mark.parametrize("stop_guest", [True, False])
+def test_cross_channel_opt_out_preserves_other_subscription(db, dual_digest, monkeypatch, stop_guest):
+    aid, jobs, sent = dual_digest
+    if stop_guest:
+        alerts.dispatch(db)
+        with db.tx() as tx:
+            tx.run("UPDATE email_alerts SET unsub_token_hash=?", (data.token_hash("stop"),))
+        monkeypatch.setattr(RUNTIME, "db", db)
+        assert alerts.unsubscribe("stop", Request({"type": "http", "method": "POST"})).status_code == 200
+    else:
+        email.digest(db, aid, jobs)
+        data.update_profile(db, aid, 2, {"email_alerts_enabled": False})
+    jobs[0]["title"] = "Previously sent"
+    jobs.append({**jobs[0], "job_hash": "new", "title": "New role", "url": "https://jobs.example.test/new"})
+    email.digest(db, aid, jobs)
+    alerts.dispatch(db)
+    assert [kind for kind, _, _ in sent] == (["guest", "scout"] if stop_guest else ["scout", "guest"])
+    assert "New role" in sent[1][2] and "Previously sent" not in sent[1][2]
+
+
+def test_cross_channel_scout_title_limit_does_not_claim_unlisted_roles(db, dual_digest):
+    aid, jobs, sent = dual_digest
+    jobs[:] = [{**jobs[0], "job_hash": str(i), "url": f"https://jobs.example.test/{i}"} for i in range(26)]
+    email.digest(db, aid, jobs)
+    alerts.dispatch(db)
+    assert [kind for kind, _, _ in sent] == ["scout", "guest"]
+    assert sent[0][2].count("Engineer at Fixture") == 25
+    assert sent[1][2].count("https://jobs.example.test/") == 1 and jobs[-1]["url"] in sent[1][2]
+
+
+def test_cross_channel_v7_upgrade_independent_mailboxes_and_expiry(db, dual_digest, monkeypatch):
+    aid, jobs, sent = dual_digest
+    moment = datetime.now(UTC)
+    monkeypatch.setattr(storage, "now", lambda: moment)
+    with db.tx() as tx:
+        tx.run("DROP TABLE digest_roles_v1")  # An existing v7 store from before the additive table.
+        tx.run("INSERT INTO email_alert_sent VALUES ('alert','role',?)", (iso_now(),))
+    assert db.migrate() == db.migrate() == 7
+    email.digest(db, aid, jobs)
+    assert not sent
+    other = data.sign_in(db, "https://issuer.test", "another")["account_id"]
+    email.confirm_primary(db, other, "other@example.test", new_account=True)
+    data.update_profile(db, other, 1, {"email_alerts_enabled": True})
+    email.digest(db, other, jobs)
+    assert len(sent) == 1
+    data.delete_account(db, other)
+    moment += timedelta(days=7) - timedelta(seconds=1)
+    db.migrate()
+    with db.read_tx() as tx:
+        [mark] = tx.all("SELECT * FROM digest_roles_v1")
+        assert set(mark) == {"role_key", "sent_at"} and mark["role_key"] != email.canonical_email_hash("other@example.test")
+        assert tx.one("SELECT COUNT(*) n FROM email_alerts")["n"] == 1
+    moment += timedelta(seconds=1)
+    alerts.dispatch(db, recipient_keys=())
+    with db.read_tx() as tx:
+        assert not tx.one("SELECT 1 FROM digest_roles_v1") and not tx.one("SELECT 1 FROM email_alert_sent")
 
 
 def test_guest_digest_recovers_after_pre_dispatch_crash(db, guest_digest, monkeypatch):

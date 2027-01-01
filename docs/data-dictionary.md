@@ -9,6 +9,7 @@ an HR system sync. Confirm availability on the official listing.
 | Field or term | Definition |
 | --- | --- |
 | `active` / `active_jobs` | Visible jobs whose stored status is `NEW`, including flagged and undated listings. Public live views exclude synthetic rows. A failed source check retains the last observations, not a guarantee of availability. |
+| `companies_indexed` / report `active_companies` | Employers with visible listings, including retained observations. This is not a count of successful ATS checks. In `/api/stats`, `ats_breakdown` counts careers-only employers under `link_only`, not their former ATS. Find them via `/api/companies?ats=link_only`. Failed feeds remain under their configured provider. |
 | `first_seen_at` | Time Ghostless first observed this listing identity. Used for index order and Scout baselines. It is never substituted for a publication date. |
 | `first_published_at` | Original ATS publication timestamp when supplied. Unavailable is not “today”. On repeat crawls retain the original publication evidence. |
 | `updated_at` | ATS update timestamp when available. Some adapters repeat publication when no update is given. The URL checker shows missing updates as Unknown. |

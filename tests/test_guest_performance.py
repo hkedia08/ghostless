@@ -2,6 +2,7 @@
 
 import csv
 import io
+import zlib
 from collections import Counter
 from concurrent.futures import Future
 from contextlib import closing
@@ -277,6 +278,48 @@ def test_guest_jobs_cache_miss_error_releases_key(guest, monkeypatch):
     assert guest.get("/api/jobs").json() == {}
     assert guest.get("/api/jobs").json() == {}
     assert compute.call_count == 2
+
+
+def test_guest_jobs_cache_compression_is_opt_in_and_preserves_responses(guest, monkeypatch):
+    monkeypatch.delenv("JOBOS_COMPRESS_JOBS_CACHE", raising=False)
+    monkeypatch.setattr(server, "time", SimpleNamespace(monotonic=lambda: 60))
+    cache = server._cached_jobs
+    entries = []
+
+    def capture(*key):
+        entries.append(cache(*key))
+        return entries[-1]
+
+    monkeypatch.setattr(server, "_cached_jobs", capture)
+    original = guest.get("/api/jobs")
+    assert original.status_code == 200 and entries == [(original.content, 2)]
+    monkeypatch.setenv("JOBOS_COMPRESS_JOBS_CACHE", "1")
+    first = guest.get("/api/jobs")
+    stored, total = entries[-1]
+    assert total == 2 and len(stored) < len(original.content)
+    assert zlib.decompress(stored) == first.content == original.content
+    assert first.headers["etag"] == original.headers["etag"] and "content-encoding" not in first.headers
+    tags = {"If-None-Match": original.headers["etag"]}
+    hits = cache.cache_info().hits
+    assert guest.get("/api/jobs", headers=tags).status_code == 304
+    assert cache.cache_info().hits == hits + 1
+
+    reads = len(entries)
+    for header in ({"Cookie": "visitor=fixture"}, {"Authorization": "Bearer fixture"}):
+        private = guest.get("/api/jobs", headers={**tags, **header})
+        assert private.status_code == 200 and private.content == original.content
+        assert private.headers["cache-control"] == "private, no-store" and "etag" not in private.headers
+    monkeypatch.setitem(server.LIVE_INDEX_STATE, "running", True)
+    assert guest.get("/api/jobs").content == original.content
+    monkeypatch.setitem(server.LIVE_INDEX_STATE, "running", False)
+    with closing(db.get_conn()) as conn, conn:
+        conn.execute("UPDATE jobs SET title='Revised' WHERE job_hash='b'")
+    dirty = guest.get("/api/jobs", headers=tags)
+    assert dirty.status_code == 200 and b"Revised" in dirty.content and len(entries) == reads
+    seo.rebuild_seo_snapshot()
+    published = guest.get("/api/jobs", headers=tags)
+    assert published.status_code == 200 and published.content == dirty.content
+    assert published.headers["etag"] != original.headers["etag"] and len(entries) == reads + 1
 
 
 def test_guest_boot_and_warmup_pause_coalesce_and_refresh_equal_counts(guest, monkeypatch):

@@ -151,6 +151,35 @@ def test_careers_only_retains_old_evidence_without_ats_checks_or_alerts(live_env
         assert role["last_seen_at"] == first and role["source_retained"] and not alerts._fresh_jobs()
 
 
+def test_link_only_retains_inventory_without_counting_as_a_greenhouse_feed(live_env):
+    failed = {**LEGACY, "name": "Down", "slug": "down"}
+    healthy = {**LEGACY, "name": "Healthy", "slug": "healthy"}
+    boards = [LEGACY, failed, healthy]
+    live.ensure_catalog_companies(boards)
+    stamp = history._stamp(datetime.now(UTC) - timedelta(hours=1))
+    live._persist_batch_results([
+        (board, [dict(title="Data Engineer", url=f"https://example.test/{board['slug']}", first_published_at=stamp)], True)
+        for board in boards
+    ], checked_at=stamp)
+    live._persist_batch_results([(LEGACY, [], False), (failed, [], False)])
+    live.ensure_catalog_companies([COURSERA])
+    snap = seo.rebuild_seo_snapshot()
+
+    with closing(TestClient(app)) as client:
+        stats = client.get("/api/stats").json()
+        assert stats["ats_breakdown"] == {"greenhouse": 2, "link_only": 1}
+        assert stats["api_companies"] == client.get("/api/companies?ats=greenhouse").json()["total"] == 2
+        [link] = client.get("/api/companies?ats=link_only").json()["items"]
+        assert link["name"] == "Coursera" and link["career_url"] == COURSERA["career_url"]
+        assert stats["companies_indexed"] == snap.report.active_companies == 3
+        assert stats["retained_jobs"] == 2 and stats["fresh_72h_jobs"] == 1
+        assert snap.companies["coursera"].grade_limit == "Careers link only"
+        assert snap.companies["down"].grade_limit == "Check failed"
+        page = client.get("/report").text
+        assert "3 indexed listings across 3 employers. Fully checked ATS feeds: 1." in page
+        assert "3 active feeds" not in page and "3 ATS feeds" not in page
+
+
 def test_current_observation_is_required_for_search_and_email_but_their_date_windows_differ(live_env, monkeypatch):
     now = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=5)
     monkeypatch.setattr(alerts, "now", lambda: now)

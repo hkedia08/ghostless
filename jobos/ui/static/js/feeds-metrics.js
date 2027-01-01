@@ -132,6 +132,15 @@ export function atsLabel(type) {
   return {greenhouse:'Greenhouse', ashby:'Ashby', lever:'Lever', smartrecruiters:'SmartRecruiters', workday:'Workday'}[type] || type || 'Company ATS';
 }
 
+export function companySourceLabel(company) {
+  if (company.check_status === 'link_only') return 'Careers link only';
+  const source = atsLabel(company.ats_type);
+  if (company.check_status === 'skipped') return `${source} · Check skipped`;
+  if (company.check_status === 'failed' || company.fail_streak > 0) return `${source} · Check failed`;
+  if (company.check_status === 'partial_error') return `${source} · Partial check stopped early`;
+  return company.truncated || company.check_status === 'partial' ? `${source} · Partial feed` : source;
+}
+
 const careers = new Map(Object.entries(JSON.parse(document.querySelector('meta[name="ghostless-careers"]')?.content || '{}')));
 
 export function workdayReference(job) {
@@ -350,12 +359,12 @@ async function refreshLiveMetrics(poll) {
   if (S.mode === 'live_index') {
     if (idx.running) {
       dot.classList.add('warming');
-      note.textContent = `Indexing live ATS… ${idx.boards_done || 0}/${idx.boards_total || liveRes.companies}`;
+      note.textContent = `Indexing employers… ${idx.boards_done || 0}/${idx.boards_total || liveRes.companies}`;
     } else {
       dot.classList.remove('warming');
-      const liveCount = liveRes.companies_indexed || liveRes.companies;
+      const liveCount = liveRes.companies_indexed ?? liveRes.companies;
       note.textContent = liveRes.active_jobs
-        ? `Index · ${liveCount} ATS · ${liveRes.active_jobs.toLocaleString()} listings`
+        ? `Index · Employers: ${liveCount} · Listings: ${liveRes.active_jobs.toLocaleString()}`
         : 'Live listings unavailable';
     }
   } else if (S.mode === 'demo') {

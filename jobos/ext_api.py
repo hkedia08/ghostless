@@ -67,6 +67,7 @@ _ROLE_LEVEL_TOKENS = frozenset(
         "lead",
     }
 )
+_NO_LEVELS: frozenset[str] = frozenset()
 
 
 def norm_company(name: str) -> str:
@@ -202,7 +203,8 @@ class _TitleGroup:
 
     def add(self, tokens, job):
         bit = 1 << len(self.entries)
-        self.entries.append((tokens, job))
+        # Postings already encode every token. Only role levels are needed to veto a match.
+        self.entries.append((tokens & _ROLE_LEVEL_TOKENS or _NO_LEVELS, job))
         for token in tokens:
             self.postings[token] = self.postings.get(token, 0) | bit
 
@@ -221,8 +223,8 @@ class _TitleGroup:
             matches = hits[overlap]
             while matches:
                 bit = matches & -matches
-                candidate, job = self.entries[bit.bit_length() - 1]
-                if not has_role_level_conflict(tokens, candidate):
+                levels, job = self.entries[bit.bit_length() - 1]
+                if not has_role_level_conflict(tokens, levels):
                     return overlap / (len(tokens) + size - overlap), job
                 matches ^= bit
         return 0, None

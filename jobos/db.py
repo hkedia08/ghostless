@@ -447,7 +447,8 @@ def get_stats() -> dict:
     res["api_companies"] = cur.execute("SELECT COUNT(*) FROM companies WHERE ats_type != 'portal_only'"
                                       " AND check_status != 'link_only'").fetchone()[0]
     res["ats_breakdown"] = dict(
-        cur.execute("SELECT ats_type, COUNT(*) FROM companies GROUP BY ats_type ORDER BY COUNT(*) DESC").fetchall()
+        cur.execute("SELECT CASE WHEN check_status='link_only' THEN 'link_only' ELSE ats_type END AS source, "
+                    "COUNT(*) FROM companies GROUP BY source ORDER BY COUNT(*) DESC").fetchall()
     )
     visible = visible_jobs_sql()
     res["total_jobs"] = cur.execute(f"SELECT COUNT(*) FROM jobs WHERE {visible}").fetchone()[0]

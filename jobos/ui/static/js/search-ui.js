@@ -72,17 +72,18 @@ export function renderHero() {
   } else if (S.view === 'companies') {
     el.innerHTML = `
       <div>
-        <h1 class="hero-title">Direct ATS Directory</h1>
-        <p class="hero-sub">Explore employers with public career feeds. Go straight to their openings.</p>
+        <h1 class="hero-title">Company search</h1>
+        <p class="hero-sub">Find indexed listings and official careers pages.</p>
       </div>
       <a class="pill-btn" href="/companies">Company directory ${ICON.ext}</a>`;
   } else {
     const filtered = S.freshness === 'no_ghost';
     const count = filtered ? m.ghost_jobs : m.fresh_72h_jobs;
-    const feeds = m.companies_indexed ?? m.companies;
+    const companies = m.companies_indexed ?? m.companies;
+    const source = m.retained_jobs === 0 && Number.isFinite(m.companies_indexed) ? 'ATS feed' : 'employer';
     const status = S.mode === 'demo' ? 'Demo sandbox · illustrative listings'
       : !Number.isFinite(m.active_jobs) ? 'Direct from company career feeds'
-      : `${m.active_jobs.toLocaleString()} indexed${Number.isFinite(feeds) ? ` · ${feeds.toLocaleString()} ATS feeds` : ''}
+      : `${m.active_jobs.toLocaleString()} indexed${Number.isFinite(companies) ? ` · ${companies.toLocaleString()} ${source}${companies === 1 ? '' : 's'}` : ''}
          ${Number.isFinite(count) ? `<span>${count.toLocaleString()} ${filtered ? 'older/flagged hidden' : 'fresh ≤3d'}</span>` : ''}`;
     el.innerHTML = `
       <div class="gl-firstlight">
@@ -430,7 +431,7 @@ export function renderDock() {
             <input id="searchInput" class="search-input" aria-label="Search companies" placeholder="Company or domain" value="${esc(S.compQ)}" />
             <span class="kbd">/</span>
           </div>
-          <button class="chip ${S.compHasJobs?'active':''}" aria-pressed="${S.compHasJobs}" data-command="open-only">With Open Roles</button>
+          <button class="chip ${S.compHasJobs?'active':''}" aria-pressed="${S.compHasJobs}" data-command="open-only">With indexed roles</button>
         </div>
       </div>`;
     sb.innerHTML = `<span id="resultMeta" class="tnum"></span><span class="privacy-note">Greenhouse · Ashby · Lever · SmartRecruiters · Workday</span>`;

@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import uuid
+import zlib
 from functools import lru_cache
 from contextlib import asynccontextmanager, closing, contextmanager
 from datetime import datetime, UTC
@@ -245,11 +246,12 @@ async def _running_app(_app: FastAPI):
         LIVE_INDEX_STATE["inventory"] = {"revision": 0, "last_successful_check_at": None, "synchronized": False}
         age = await inventory.blocking(inventory.follow, db, startup=True) if db else None
         LIVE_INDEX_STATE.update(hydrated_from_history=age is not None, hydrated_at=utc_now() if age is not None else None)
-        snap = seo.get_seo_snapshot() if age is not None else await asyncio.to_thread(seo.rebuild_seo_snapshot)
+        # Keep only the warmup decision across the lifespan yield, not the startup index.
+        warming = age is None and not (await asyncio.to_thread(seo.rebuild_seo_snapshot)).total_jobs
         if os.environ.get("JOBOS_DISABLE_SCHEDULER") != "1" and (os.getenv("SAAS_ENABLED", "").strip() != "1" or saas.RUNTIME.ready):
             interval_h = float(os.environ.get("JOBOS_REFRESH_HOURS", "6") or "6")
             # The initial delay is part of warmup, not a cacheable empty crawl.
-            LIVE_INDEX_STATE["running"] = age is None and not snap.total_jobs
+            LIVE_INDEX_STATE["running"] = warming
             missing = unattempted_boards() if age is not None else frozenset()
             scheduler_task = asyncio.create_task(live_index_background_loop(
                 interval_hours=interval_h, snapshot_age=age, missing_boards=missing))
@@ -1433,8 +1435,9 @@ def _job_cache_lock(key: tuple):
 
 
 @lru_cache(maxsize=128)
-def _cached_jobs(path: Path, generation: int, minute: int, query: tuple) -> tuple[bytes, int]:
-    return _jobs_body(*query)
+def _cached_jobs(path: Path, generation: int, minute: int, query: tuple, compress: bool) -> tuple[bytes, int]:
+    content, total = _jobs_body(*query)
+    return (zlib.compress(content, level=1) if compress else content), total
 
 
 @app.get("/api/jobs")
@@ -1479,9 +1482,12 @@ def api_jobs(
         with closing(get_conn()) as conn:
             generation, dirty = conn.execute("SELECT generation, dirty FROM index_cache WHERE id=1").fetchone()
         if not dirty and not LIVE_INDEX_STATE["running"]:
-            cache_key = (active_db_path(), generation, int(time.monotonic() // 60), query)
+            compress = os.getenv("JOBOS_COMPRESS_JOBS_CACHE") == "1"
+            cache_key = (active_db_path(), generation, int(time.monotonic() // 60), query, compress)
             with _job_cache_lock(cache_key):
-                body = _cached_jobs(*cache_key)
+                content, total = _cached_jobs(*cache_key)
+            # Compression is private to the LRU. Serve and hash the original JSON outside the lock.
+            body = (zlib.decompress(content) if compress else content), total
     if body is None:
         body = _jobs_body(*query)
     content, total = body
@@ -1564,6 +1570,8 @@ def api_companies(
         params.append(f"{tier}%")
     if ats == "api":
         where.append("ats_type != 'portal_only' AND check_status!='link_only'")
+    elif ats == "link_only":
+        where.append("check_status='link_only'")
     elif ats == "portal_only":
         where.append("(ats_type = 'portal_only' OR check_status='link_only')")
     elif ats:

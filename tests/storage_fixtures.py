@@ -26,7 +26,7 @@ def empty_db(request, tmp_path: Path, monkeypatch):
                               "company_request_votes", "company_requests", "analytics_daily_salts", "funnel_daily_visitors",
                               "funnel_query_daily", "funnel_daily_rollups", "company_daily_metrics", "job_observations",
                               "crawl_pauses_v1", "board_refresh_v1", "board_crawl_state", "public_daily_events",
-                              "discovered_boards", "email_alert_sent", "email_alerts",
+                              "discovered_boards", "digest_roles_v1", "email_alert_sent", "email_alerts",
                               "alert_deliveries", "digest_deliveries", "billing_events", "subscriptions", "feedback",
                               "action_counts", "activity_days", "tracked_roles", "inbox_items", "scout_seen", "scouts",
                               "profiles", "login_states", "sessions", "accounts", "schema_migrations"):

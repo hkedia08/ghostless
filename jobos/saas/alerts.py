@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import smtplib
+from collections.abc import Callable
 from contextlib import closing
 from datetime import timedelta
 from html import escape
@@ -25,6 +26,7 @@ from ..http_policy import client_ip, require_origin
 from ..scanner import is_tech_student, search_match, search_terms
 from . import email
 from .data import token_hash
+from .email import rejected as _rejected
 from .routes import NO_STORE, RUNTIME, _json, _on_current_host
 from .storage import Database, iso_now, now
 
@@ -200,26 +202,8 @@ def _verified(tx, key: str) -> list[dict]:
     return tx.all("SELECT * FROM email_alerts WHERE email_hash=? AND verified_at IS NOT NULL", (key,))
 
 
-def _sent_jobs(tx, key: str) -> set[str]:
-    return {row["job_hash"] for row in tx.all(
-        "SELECT job_hash FROM email_alert_sent s JOIN email_alerts a ON a.id=s.alert_id WHERE a.email_hash=?", (key,))}
-
-
-def _rejected(exc: Exception) -> bool:
-    # An interrupted response (including an SMTP disconnect on QUIT) is not a rejection.
-    if isinstance(exc, httpx.HTTPStatusError):
-        return exc.response.is_client_error and exc.response.status_code not in (408, 409)
-    if isinstance(exc, smtplib.SMTPDataError):
-        # After sending the body, smtplib can report a truncated 250 as 25 or a malformed reply as -1.
-        return 400 <= exc.smtp_code < 600
-    return type(exc) is ValueError or isinstance(exc, (
-        ConnectionRefusedError, httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout,
-        smtplib.SMTPConnectError, smtplib.SMTPHeloError, smtplib.SMTPAuthenticationError,
-        smtplib.SMTPNotSupportedError, smtplib.SMTPSenderRefused, smtplib.SMTPRecipientsRefused,
-    ))
-
-
-def _deliver(db: Database, key: str, jobs: list[dict], *, initial: str = "", check_owner=None) -> bool:
+def _deliver(db: Database, key: str, jobs: list[dict], *, initial: str = "", check_owner=None,
+             sender: Callable[..., None] | None = None) -> bool:
     if not jobs or not db.email:
         return False
     unsub = secrets.token_urlsafe(32)
@@ -237,24 +221,10 @@ def _deliver(db: Database, key: str, jobs: list[dict], *, initial: str = "", che
             alerts = [a for a in alerts if a["id"] == initial]
         if not alerts:
             return False
-        seen = _sent_jobs(tx, key)
-        selected = []
-        matches: dict[str, list[str]] = {}
-        for job in jobs:
-            if job["job_hash"] in seen:
-                continue
-            matching = [a for a in alerts if _matches(a, job)]
-            if not matching:
-                continue
-            for alert in matching:
-                matches.setdefault(alert["id"], []).append(job["job_hash"])
-            seen.add(job["job_hash"])
-            selected.append(job)
-            if len(selected) == (3 if initial else 10):
-                break
+        candidates = (job for job in jobs if any(_matches(a, job) for a in alerts))
+        selected = email.unsent_roles(tx, key, candidates, limit=3 if initial else 10)
         if not selected:
             return False
-        alerts = [a for a in alerts if a["id"] in matches]
         # A new writer can supersede an unfinished draft immediately. Persist only
         # hashes and a timestamp, not the message, quota charge or sent marks.
         tx.run("DELETE FROM alert_deliveries WHERE email_hash=? AND kind='digest_pending'", (key,))
@@ -262,15 +232,6 @@ def _deliver(db: Database, key: str, jobs: list[dict], *, initial: str = "", che
                (claim, key, iso_now(), recipient))
     base = seo._public_base_url()
     stop = f"{base}/alerts/unsubscribe/{unsub}"
-    lines = ["New matches on Ghostless. Check availability on the employer’s site.", ""]
-    for job in selected:
-        label = " ".join(f"{job['title']} at {job['company_name']}".split())[:180]
-        lines.extend([f"{label} · {job['hours']}h ago", job["url"], ""])
-    slug = selected[0]["slug"]
-    link = f"/companies/{slug}" if slug and len({j["company_name"] for j in selected}) == 1 else "/report"
-    lines.extend(["Share this public listing-age report with a friend:", base + link, "",
-                  "Stop all current guest alerts for this address:", stop])
-    body = "\n".join(lines)
     if check_owner:
         check_owner()
     with db.tx() as tx:
@@ -280,20 +241,37 @@ def _deliver(db: Database, key: str, jobs: list[dict], *, initial: str = "", che
         config = db.email
         if not config or _used(tx, recipient, "digest", iso_now(-_TTL)) >= 2:
             return False
-        # Consent can be revoked, or a v7 writer can deliver while we prepare.
+        # A Scout or a v7 guest writer can claim just part of this draft.
         current = _verified(tx, key)
-        if any(a not in current for a in alerts) or not _sent_jobs(tx, key).isdisjoint(j["job_hash"] for j in selected):
+        selected = email.unsent_roles(tx, key, selected)
+        if not selected:
             return False
+        matches = {a["id"]: [job["job_hash"] for job in selected if _matches(a, job)] for a in alerts}
+        alerts = [a for a in alerts if matches[a["id"]]]
+        if not alerts or any(a not in current for a in alerts):
+            return False
+        lines = ["New matches on Ghostless. Check availability on the employer’s site.", ""]
+        for job in selected:
+            label = " ".join(f"{job['title']} at {job['company_name']}".split())[:180]
+            lines.extend([f"{label} · {job['hours']}h ago", job["url"], ""])
+        slug = selected[0]["slug"]
+        link = f"/companies/{slug}" if slug and len({j["company_name"] for j in selected}) == 1 else "/report"
+        lines.extend(["Share this public listing-age report with a friend:", base + link, "",
+                      "Stop all current guest alerts for this address:", stop])
+        body = "\n".join(lines)
         stamp = iso_now()
-        for alert_id, hashes in matches.items():
-            for job_hash in hashes:
+        keys = email.reserve_roles(tx, key, selected, stamp)
+        for alert in alerts:
+            alert_id = alert["id"]
+            for job_hash in matches[alert_id]:
                 tx.run("INSERT INTO email_alert_sent VALUES (?,?,?)", (alert_id, job_hash, stamp))
             tx.run("UPDATE email_alerts SET last_sent_at=? WHERE id=?", (stamp, alert_id))
         tx.run("INSERT INTO alert_deliveries(token_hash,email_hash,kind,sent_at,recipient_hash) VALUES (?,?,'digest',?,?)",
                (claim, key, stamp, recipient))
     # From this commit on, a crash cannot be distinguished from provider acceptance.
     try:
-        email.send(config, alerts[0]["email"], "Fresh Ghostless job matches", body, unsubscribe=stop)
+        deliver = email.send if sender is None else sender
+        deliver(config, alerts[0]["email"], "Fresh Ghostless job matches", body, unsubscribe=stop)
     except _MAIL_ERRORS as exc:
         if not _rejected(exc):
             logger.warning("Guest digest delivery uncertain; not retrying (%s)", type(exc).__name__)
@@ -303,6 +281,7 @@ def _deliver(db: Database, key: str, jobs: list[dict], *, initial: str = "", che
             tx.lock_recipient(recipient)
             if tx.run("DELETE FROM alert_deliveries WHERE token_hash=? AND kind='digest'", (claim,)) != 1:
                 return False
+            email.release_roles(tx, keys, stamp)
             for alert in alerts:
                 for job_hash in matches[alert["id"]]:
                     tx.run("DELETE FROM email_alert_sent WHERE alert_id=? AND job_hash=? AND sent_at=?",
@@ -314,21 +293,25 @@ def _deliver(db: Database, key: str, jobs: list[dict], *, initial: str = "", che
     return True
 
 
-def dispatch(db: Database, *, check_owner=None) -> None:
+def dispatch(db: Database, *, check_owner=None, recipient_keys: tuple[str, ...] | None = None,
+             sender: Callable[..., None] | None = None) -> None:
     if not db.email:
         return
     with db.tx() as tx:
         tx.run("DELETE FROM email_alerts WHERE verified_at IS NULL AND created_at<=?", (iso_now(-_TTL),))
         tx.run("DELETE FROM alert_deliveries WHERE (kind IN ('verify','reserved','digest_pending') AND sent_at<=?) OR sent_at<=?",
                (iso_now(-_TTL), iso_now(-timedelta(days=30))))
-        tx.run("DELETE FROM email_alert_sent WHERE sent_at<=?", (iso_now(-timedelta(days=7)),))
-        recipients = tx.all("SELECT DISTINCT email_hash FROM email_alerts WHERE verified_at IS NOT NULL")
-    if recipients:
+        tx.run("DELETE FROM email_alert_sent WHERE sent_at<=?", (iso_now(-email.DIGEST_RETENTION),))
+        email.expire_digest_roles(tx)
+        if recipient_keys is None:
+            recipient_keys = tuple(r["email_hash"] for r in tx.all(
+                "SELECT DISTINCT email_hash FROM email_alerts WHERE verified_at IS NOT NULL"))
+    if recipient_keys:
         jobs = _fresh_jobs()
-        for recipient in recipients:
+        for key in recipient_keys:
             if check_owner:
                 check_owner()
-            _deliver(db, recipient["email_hash"], jobs, check_owner=check_owner)
+            _deliver(db, key, jobs, check_owner=check_owner, sender=sender)
 
 
 def _page(title: str, message: str, status: int = 200, *, action: str = "", recovery: bool = False) -> HTMLResponse:

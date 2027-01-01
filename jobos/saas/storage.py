@@ -496,6 +496,13 @@ class Database:
                 tx.run("""CREATE TABLE IF NOT EXISTS crawl_pauses_v1 (
                     provider TEXT NOT NULL, cluster TEXT NOT NULL, deadline TEXT NOT NULL,
                     PRIMARY KEY(provider, cluster))""")
+                # Existing v7 deployments also need the shared digest limit on startup.
+                tx.run("""CREATE TABLE IF NOT EXISTS digest_roles_v1 (
+                    role_key TEXT NOT NULL PRIMARY KEY, sent_at TEXT NOT NULL)""")
+                tx.run("CREATE INDEX IF NOT EXISTS digest_roles_expiry_v1 ON digest_roles_v1(sent_at)")
+                from .email import expire_digest_roles
+
+                expire_digest_roles(tx)
             if self.public_origin:
                 from .outcome_insights import OutcomeInsights
 

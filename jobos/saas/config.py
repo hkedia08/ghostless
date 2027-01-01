@@ -1,8 +1,8 @@
 """Deployment-local configuration for optional Ghostless accounts.
 
 Accounts are off unless ``SAAS_ENABLED=1`` *and* every required setting is present and valid.
-A partial or invalid configuration never simulates sign-in: the feature stays disabled and only
-the names of the problematic settings (never their values) are reported to the operator log.
+Invalid settings disable accounts by default and block startup if the OIDC registration is pinned.
+Only the names of problematic settings (never their values) are reported to the operator log.
 """
 
 from __future__ import annotations
@@ -20,6 +20,11 @@ REQUIRED_VARS = (
     "SAAS_OIDC_CLIENT_SECRET",
     "SAAS_PUBLIC_ORIGIN",
     "SAAS_DATABASE_URL",
+)
+
+_OIDC_PINS = (
+    ("SAAS_EXPECTED_OIDC_ISSUER", "SAAS_OIDC_ISSUER"),
+    ("SAAS_EXPECTED_OIDC_CLIENT_ID", "SAAS_OIDC_CLIENT_ID"),
 )
 
 # Browsers resolve *.localhost to loopback and treat it as a secure context, so Secure host-only
@@ -114,14 +119,24 @@ def _valid_database_url(value: str) -> bool:
     return False
 
 
+def oidc_pinned() -> bool:
+    return any(pin in os.environ for pin, _ in _OIDC_PINS)
+
+
 def load() -> tuple[SaasConfig | None, list[str]]:
     """Return (config, problems). ``config`` is None unless accounts are fully and validly configured."""
     if os.environ.get("SAAS_ENABLED", "").strip() != "1":
-        return None, []
+        return None, ["SAAS_ENABLED must be 1"] if oidc_pinned() else []
     if os.environ.get("JOBOS_DEMO") == "1" and os.environ.get("JOBOS_LIVE_INDEX") != "1":
         return None, ["accounts are unavailable in demo sandbox mode"]
     values = {name: os.environ.get(name, "").strip() for name in REQUIRED_VARS}
     problems = [f"{name} is missing" for name, value in values.items() if not value]
+    if oidc_pinned():
+        for pin, name in _OIDC_PINS:
+            # Legacy parsing trims whitespace. Pins must match both the raw and effective registration.
+            expected = os.getenv(pin)
+            if not expected or expected != os.getenv(name) or expected != values[name]:
+                problems.append(f"{pin} must be set and match {name} exactly")
     if values["SAAS_OIDC_ISSUER"] and not clean_url(values["SAAS_OIDC_ISSUER"], allow_path=True):
         problems.append("SAAS_OIDC_ISSUER must be an HTTPS URL (HTTP only for loopback) without query or fragment")
     origin = (

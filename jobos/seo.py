@@ -1034,8 +1034,14 @@ def _history_report(r: Report) -> str:
 
 def _study(snap: SeoSnapshot) -> str:
     r = snap.report
-    audited = f"{r.total_roles:,} active roles audited directly across {r.active_companies:,} public company ATS feeds"
-    summary = (f"Ghostless: {r.total_roles:,} roles across {r.active_companies:,} ATS feeds. "
+    complete = sum(p.board_count for p in r.platforms)
+    employers = f"{r.active_companies:,} employer{'s' if r.active_companies != 1 else ''}"
+    inventory = f"{r.total_roles:,} indexed listing{'s' if r.total_roles != 1 else ''} across {employers}"
+    if complete == r.active_companies:
+        audited = f"{r.total_roles:,} active roles audited directly across {r.active_companies:,} public company ATS feeds"
+    else:
+        audited = f"{inventory}. Fully checked ATS feeds: {complete:,}."
+    summary = (f"Ghostless: {inventory}. "
                f"{r.fresh_pct:.1f}% fresh within 7 days. {_split_text(r)} ATS dates, not hiring verdicts.")
     buckets = [
         ("fresh", "Fresh ≤3d", r.fresh_72h_count), ("active", "Active 4–21d", r.active_count),
@@ -1047,7 +1053,7 @@ def _study(snap: SeoSnapshot) -> str:
     if r.unknown_count:
         buckets.append(("unknown", "Undated", r.unknown_count))
     kpis = "".join([
-        stat("Total indexed roles", f"{r.total_roles:,}", note=f"{r.active_companies:,} active feeds"),
+        stat("Total indexed roles", f"{r.total_roles:,}", note=employers),
         stat("Fresh ≤3d / ≤7d", f"{r.fresh_72h_count:,} / {r.fresh_count:,}", "fresh",
              f"{r.fresh_72h_pct:.1f}% / {r.fresh_pct:.1f}% · unflagged"),
         stat("Open >45d", f"{r.stale_over45_count:,}", "bad", f"{r.stale_over45_pct:.1f}% of all listings"),

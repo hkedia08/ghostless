@@ -24,6 +24,12 @@ the full refresh, public observations, rollups and revision commit together.
 Followers check for a new revision every 15 seconds, even with a warm index.
 A failed publication leaves the last committed inventory available.
 
+On memory-constrained live replicas, set `JOBOS_COMPRESS_JOBS_CACHE=1` to
+compress the 128-entry anonymous `/api/jobs` response cache in memory. This
+trades CPU for smaller cached bodies, not smaller HTTP responses. The default
+is uncompressed. Cookies and authorization headers still bypass the cache;
+the setting does not change polling, freshness, response bytes or ETags.
+
 The 72-hour restore limit also applies to retained observations on warm readers;
 leaving that window is not a closure. A snapshot under four hours old defers the
 next crawl when every catalog board has a restored check or a recorded cooldown

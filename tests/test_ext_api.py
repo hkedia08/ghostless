@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import weakref
 from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock
 
@@ -187,7 +188,13 @@ def test_fuzzy_threshold_and_role_conflicts(client):
     group = ext_api._TitleGroup()
     job = next(iter(snap.ext_index.ids.values()))
     common = "backend engineer payments cloud services python platform"
-    group.add(ext_api.tokenize("senior " + common), job)
+    tokens = ext_api.tokenize("senior " + common)
+    original = weakref.ref(tokens)
+    group.add(tokens, job)
+    del tokens
+    assert original() is None
+    assert group.best(ext_api.tokenize(common), 8) == (7 / 8, job)
+    assert group.best(ext_api.tokenize("senior lead " + common), 8) == (8 / 9, job)
     assert group.best(ext_api.tokenize("intern " + common), 8)[1] is None
 
 
